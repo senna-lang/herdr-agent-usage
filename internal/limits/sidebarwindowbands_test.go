@@ -111,3 +111,18 @@ func TestSidebarPaneColoursAndWarnings(t *testing.T) {
 		t.Fatal("disabled bars changed legacy output")
 	}
 }
+func TestSidebarBarsFractionalPaneColourParity(t *testing.T) {
+	SetSidebarBars(true)
+	t.Cleanup(func() { SetSidebarBars(false) })
+	for _, mode := range []core.LimitPercent{core.LimitPercentUsed, core.LimitPercentRemaining} {
+		for _, tc := range []struct {
+			used float64
+			want core.LimitBand
+		}{{50.4, core.LimitHigh}, {80.4, core.LimitMid}} {
+			got := FormatSidebarWindowBands(ProviderLimits{Primary: &LimitWindow{UsedPercentage: tc.used}}, mode, sidebarNowMs)[0]
+			if got.Band != tc.want {
+				t.Errorf("used=%v mode=%s band=%s, want %s", tc.used, mode, got.Band, tc.want)
+			}
+		}
+	}
+}

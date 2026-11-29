@@ -270,9 +270,9 @@ Example sidebar rows (used mode):
 ```
 
 These are account-wide rolling quotas, not conversation-specific token budgets.
-Bar mode uses the same thresholds as the Agent Usage pane: green at ≥50%
-remaining, yellow at ≥20%, red below 20%. Legacy non-bar sidebar thresholds
-remain unchanged. Herdr colours each token as a whole; the sidebar cannot
+Bar mode uses the same rounded and clamped remaining percentage as the Agent
+Usage pane for colour: green at ≥50%, yellow at ≥20%, red below 20%. Legacy
+non-bar sidebar thresholds remain unchanged. Herdr colours each token as a whole; the sidebar cannot
 reproduce the pane's independently coloured bar, percentage and dim countdown.
 
 Example Herdr layout (merge into the existing sidebar configuration):

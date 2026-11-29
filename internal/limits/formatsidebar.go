@@ -198,7 +198,7 @@ func FormatSidebarWindowBands(p ProviderLimits, percent core.LimitPercent, nowMs
 			fill := percent.DisplayPercent(remainingOf(window.UsedPercentage))
 			// Let Herdr apply the existing warning colour to the entire row.
 			text = fmt.Sprintf("%s %s %s", windowTag(window, tag), bar.RenderBar(float64(fill), 8), text)
-			switch bar.ToneForRemaining(remaining) {
+			switch bar.ToneForRemaining(float64(remainingOf(window.UsedPercentage))) {
 			case bar.ToneHigh:
 				band = core.LimitHigh
 			case bar.ToneMid:
