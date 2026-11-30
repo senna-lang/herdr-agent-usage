@@ -90,6 +90,13 @@ func TestExtractLatestUsage_OmitWindow(t *testing.T) {
 	}
 }
 
+func TestExtractLatestUsage_ZeroWindowKeepsTokenCount(t *testing.T) {
+	got := ExtractLatestUsageFromLines([]string{tokenCountLine(1000, 0, false)})
+	if got == nil || got.ContextTokens != 1000 || got.WindowTokens != nil {
+		t.Fatalf("got %+v, want 1000 tokens with no window", got)
+	}
+}
+
 func TestExtractLatestUsage_NoTokenCount(t *testing.T) {
 	other, _ := json.Marshal(map[string]any{"type": "response_item"})
 	if got := ExtractLatestUsageFromLines([]string{string(other), string(other)}); got != nil {

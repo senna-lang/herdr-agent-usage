@@ -61,3 +61,33 @@ func TestResolveProfiles_RejectsDuplicateHomesAndIDs(t *testing.T) {
 		t.Fatalf("profiles = %+v", profiles)
 	}
 }
+
+func TestResolveProfiles_TildeAndInvalidSpecsKeepOnlyDistinctValidHomes(t *testing.T) {
+	home := "/home/u"
+	specs := []ProfileSpec{
+		{ID: "tilde", GrokHome: "~/profiles/tilde"},
+		{ID: "absolute", GrokHome: "/profiles/absolute"},
+		{ID: "", GrokHome: "/profiles/empty-id"},
+		{ID: "empty-home", GrokHome: ""},
+		{ID: "relative-home", GrokHome: "relative/home"},
+		{ID: "tilde", GrokHome: "/profiles/duplicate-id"},
+		{ID: "duplicate-home", GrokHome: "~/profiles/tilde/."},
+	}
+	profiles := ResolveProfiles(specs, map[string]string{}, home)
+
+	if len(profiles) != 2 {
+		t.Fatalf("profile count = %d, want 2", len(profiles))
+	}
+	if got := profiles[0]; got.ID != "tilde" || got.Home != filepath.Join(home, "profiles", "tilde") || got.Implicit {
+		t.Fatalf("tilde profile = %+v", got)
+	}
+	if got := profiles[1]; got.ID != "absolute" || got.Home != "/profiles/absolute" || got.Implicit {
+		t.Fatalf("absolute profile = %+v", got)
+	}
+	if profiles[0].Home == profiles[1].Home {
+		t.Fatalf("profile homes collapsed to %q", profiles[0].Home)
+	}
+	if got := ValidProfileSpecCount(specs, home); got != 2 {
+		t.Fatalf("ValidProfileSpecCount = %d, want 2", got)
+	}
+}

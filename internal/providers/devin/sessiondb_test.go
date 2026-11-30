@@ -115,6 +115,20 @@ func TestResolveUsageIn_ReadsNewestMetricsRow(t *testing.T) {
 	}
 }
 
+func TestResolveUsageIn_ZeroTimestampKeepsCacheActivityUnknown(t *testing.T) {
+	dir := writeStore(t, []storeSession{{
+		id:    "pane-a",
+		nodes: []storeNode{requestNode("req-1", 0, oneRequest)},
+	}})
+	usage := ResolveUsageIn(dir, "pane-a")
+	if usage == nil || usage.Cache == nil {
+		t.Fatalf("expected cache counters, got %+v", usage)
+	}
+	if activity := usage.Cache.LastActivityUnix; activity != nil {
+		t.Fatalf("cache activity = %d, want unknown", *activity)
+	}
+}
+
 func TestResolveUsageIn_LatestMetricsFollowRowOrder(t *testing.T) {
 	// node_id ordering is unreliable across tree branches; recency must come
 	// from insertion order, so the older-created row inserted last wins.

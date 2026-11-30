@@ -322,3 +322,61 @@ func TestSortAPIProviderUsage_RichestFirst(t *testing.T) {
 		t.Fatalf("got %#v", blocks)
 	}
 }
+
+func TestSumAPIWindows_InclusiveBoundaries(t *testing.T) {
+	// 5m window: [apiNowMs-300000, apiNowMs]; 60m window: [apiNowMs-3600000, apiNowMs].
+	rows := DecodeAPIUsageRows([]OpenCodeTokenRow{
+		// At 5m start: in 5m and 60m.
+		apiRow(apiNowMs-5*60_000, "deepseek", "a", 1, 0.5),
+		// 1ms before 5m start: 60m only.
+		apiRow(apiNowMs-5*60_000-1, "deepseek", "a", 10, 1),
+		// At now: in 5m and 60m.
+		apiRow(apiNowMs, "deepseek", "a", 100, 8),
+		// 1ms after now: in neither.
+		apiRow(apiNowMs+1, "deepseek", "a", 1000, 64),
+		// At 60m start: 60m only.
+		apiRow(apiNowMs-60*60_000, "deepseek", "a", 50000, 4),
+		// 1ms before 60m start: neither.
+		apiRow(apiNowMs-60*60_000-1, "deepseek", "a", 10000, 2),
+	}, "deepseek")
+	got := SumAPIWindows(rows, apiNowMs, []int{5, 60})
+	if len(got) != 2 {
+		t.Fatalf("got %d windows: %#v", len(got), got)
+	}
+	if got[0].Tokens != 101 || got[0].CostUSD != 8.5 {
+		t.Fatalf("5m: %#v want 101 tokens $8.5", got[0])
+	}
+	if got[1].Tokens != 50111 || got[1].CostUSD != 13.5 {
+		t.Fatalf("60m: %#v want 50111 tokens $13.5", got[1])
+	}
+	models := SumAPIModels(rows, apiNowMs, 5)
+	if len(models) != 1 || models[0].Tokens != 101 || models[0].CostUSD != 8.5 {
+		t.Fatalf("5m models: %#v, want 101 tokens $8.5", models)
+	}
+}
+
+func TestSumAPIModels_OrderAndDrops(t *testing.T) {
+	rows := DecodeAPIUsageRows([]OpenCodeTokenRow{
+		apiRow(minutesAgo(10), "deepseek", "tie-b", 100, 1),
+		apiRow(minutesAgo(10), "deepseek", "tie-a", 100, 1),
+		apiRow(minutesAgo(10), "deepseek", "mid", 300, 1),
+		apiRow(minutesAgo(10), "deepseek", "costly", 10, 2),
+		// Zero cost but real tokens: kept, sorted last by cost.
+		apiRow(minutesAgo(10), "deepseek", "free", 50, 0),
+		// No tokens and no cost: dropped.
+		apiRow(minutesAgo(10), "deepseek", "zero", 0, 0),
+		// Empty model ID: dropped.
+		apiRow(minutesAgo(10), "deepseek", "", 500, 5),
+	}, "deepseek")
+	got := SumAPIModels(rows, apiNowMs, APIShareWindowMinutes)
+	// Cost desc, then tokens desc, then ModelID asc.
+	want := []string{"costly", "mid", "tie-a", "tie-b", "free"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d models: %#v", len(got), got)
+	}
+	for i, w := range want {
+		if got[i].ModelID != w {
+			t.Fatalf("position %d: got %q want %q", i, got[i].ModelID, w)
+		}
+	}
+}

@@ -174,3 +174,44 @@ func TestOpenCodeProfileReport_ListsProfilesAndWarnsWhenDefaultUncovered(t *test
 		t.Fatalf("missing uncovered-default warning: %q", report)
 	}
 }
+
+func TestGrokProfileReport_CountsDroppedEntries(t *testing.T) {
+	home := "/home/u"
+	report := func(specs []grok.ProfileSpec) string {
+		profiles := grok.ResolveProfiles(specs, map[string]string{}, home)
+		return strings.Join(grokProfileReportLines(specs, profiles, home), "\n")
+	}
+	if got := report([]grok.ProfileSpec{{ID: "work", GrokHome: "/accounts/work"}}); strings.Contains(got, "ignored") {
+		t.Fatalf("no entry was dropped, report = %q", got)
+	}
+	got := report([]grok.ProfileSpec{{ID: "work", GrokHome: "/accounts/work"}, {ID: ""}})
+	if !strings.Contains(got, "1 entry ignored") {
+		t.Fatalf("missing dropped count: %q", got)
+	}
+}
+
+func TestOpenCodeProfileReport_CountsDroppedEntries(t *testing.T) {
+	home := "/home/u"
+	report := func(specs []opencode.ProfileSpec) string {
+		profiles := opencode.ResolveProfiles(specs, map[string]string{}, home)
+		return strings.Join(openCodeProfileReportLines(specs, profiles, map[string]string{}, home), "\n")
+	}
+	if got := report([]opencode.ProfileSpec{{ID: "work", DataDir: "/accounts/work"}}); strings.Contains(got, "ignored") {
+		t.Fatalf("no entry was dropped, report = %q", got)
+	}
+	got := report([]opencode.ProfileSpec{{ID: "work", DataDir: "/accounts/work"}, {ID: ""}})
+	if !strings.Contains(got, "1 entry ignored") {
+		t.Fatalf("missing dropped count: %q", got)
+	}
+}
+
+func TestOpenCodeProfileReport_UsesXDGDataHomeForDefault(t *testing.T) {
+	home := "/home/u"
+	env := map[string]string{"XDG_DATA_HOME": "/xdg/data"}
+	specs := []opencode.ProfileSpec{{ID: "work", DataDir: "/xdg/data/opencode"}}
+	profiles := opencode.ResolveProfiles(specs, env, home)
+	report := strings.Join(openCodeProfileReportLines(specs, profiles, env, home), "\n")
+	if !strings.Contains(report, "(default account)") || strings.Contains(report, "no profile has data_dir") {
+		t.Fatalf("report = %q", report)
+	}
+}

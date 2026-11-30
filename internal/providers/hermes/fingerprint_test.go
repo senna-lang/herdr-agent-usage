@@ -20,6 +20,7 @@ func TestCanonicalJSONGoldenEncoding(t *testing.T) {
 		{"unicode", map[string]any{"content": "café"}, `{"content":"caf\u00e9"}`},
 		{"astral", map[string]any{"content": "🚀"}, `{"content":"\ud83d\ude80"}`},
 		{"control", map[string]any{"content": "a\nb\tc\x01"}, `{"content":"a\nb\tc\u0001"}`},
+		{"del_and_bmp_end", map[string]any{"content": "\x7f\uffff"}, `{"content":"\u007f\uffff"}`},
 		{"key_order", map[string]any{"b": 1.0, "a": 2.0}, `{"a":2,"b":1}`},
 	} {
 		if got := canonicalJSON(tc.value); got != tc.want {

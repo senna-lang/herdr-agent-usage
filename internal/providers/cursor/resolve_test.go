@@ -7,6 +7,8 @@ package cursor
 import (
 	"path/filepath"
 	"testing"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 )
 
 const now int64 = 1_000_000_000
@@ -101,6 +103,19 @@ func TestResolve_SupersessionIsScopedToTheSamePane(t *testing.T) {
 	}
 }
 
+// A snapshot tied with the reported one on the same pane is not newer, so it
+// must not supersede the reported session: only a strictly newer one can.
+func TestResolve_TiedPaneSnapshotDoesNotSupersedeReported(t *testing.T) {
+	dir := seed(t,
+		Snapshot{SessionID: "reported", PaneID: "w1:p1", Cwd: "/repo", ContextTokens: 26368, WindowTokens: windowOf(256000), UpdatedAtMs: now},
+		Snapshot{SessionID: "same-instant", PaneID: "w1:p1", Cwd: "/repo", ContextTokens: 20736, WindowTokens: windowOf(256000), UpdatedAtMs: now},
+	)
+	usage := ResolveUsageIn(dir, strPtr("reported"), strPtr("w1:p1"), strPtr("/repo"), now)
+	if usage == nil || usage.ContextTokens != 26368 {
+		t.Fatalf("got %+v, want the reported session's own count 26368", usage)
+	}
+}
+
 // Two Cursor panes in one repository must never borrow each other's context.
 // cwd alone cannot tell them apart, which is why resolution is pane-keyed.
 func TestResolve_TwoPanesSharingCwdDoNotCrossAttribute(t *testing.T) {
@@ -192,18 +207,39 @@ func TestResolve_NoIdentifiersReturnsNoUsage(t *testing.T) {
 }
 
 func TestResolve_MissingWindowYieldsTokenOnlyUsage(t *testing.T) {
-	dir := seed(t, Snapshot{SessionID: "s1", PaneID: "w1:p1", ContextTokens: 900, UpdatedAtMs: now})
-	usage := ResolveUsageIn(dir, strPtr("s1"), nil, nil, now)
-	if usage == nil || usage.ContextTokens != 900 {
-		t.Fatalf("got %+v", usage)
-	}
-	if usage.WindowTokens != nil {
-		t.Fatalf("WindowTokens = %v, want nil", usage.WindowTokens)
+	for _, tc := range []struct {
+		name   string
+		window *int
+	}{{"absent", nil}, {"zero", windowOf(0)}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := seed(t, Snapshot{SessionID: "s1", PaneID: "w1:p1", ContextTokens: 900, WindowTokens: tc.window, UpdatedAtMs: now})
+			usage := ResolveUsageIn(dir, strPtr("s1"), nil, nil, now)
+			if usage == nil || usage.ContextTokens != 900 {
+				t.Fatalf("got %+v, want 900 absolute tokens", usage)
+			}
+			if usage.WindowTokens != nil {
+				t.Fatalf("WindowTokens = %v, want nil", *usage.WindowTokens)
+			}
+		})
 	}
 }
 
 func TestResolve_EmptyDirectory(t *testing.T) {
 	if usage := ResolveUsageIn(filepath.Join(t.TempDir(), "absent"), strPtr("s1"), strPtr("w1:p1"), nil, now); usage != nil {
 		t.Fatalf("got %+v, want nil", usage)
+	}
+}
+
+// The provider entrypoint must resolve snapshots from USAGEBAR_STATE_DIR.
+func TestProvider_ResolveUsageReadsConfiguredStateDir(t *testing.T) {
+	dir := seed(t, Snapshot{SessionID: "live", PaneID: "w1:p1", Cwd: "/repo", ContextTokens: 31337, WindowTokens: windowOf(256000), UpdatedAtMs: nowUnixMs() - 60_000})
+	t.Setenv("USAGEBAR_STATE_DIR", filepath.Dir(dir))
+	usage := Provider.ResolveUsage(provider.UsageResolveInput{
+		Session: &provider.AgentSession{Kind: "id", Value: "live"},
+		PaneID:  strPtr("w1:p1"),
+		Cwd:     strPtr("/repo"),
+	})
+	if usage == nil || usage.ContextTokens != 31337 {
+		t.Fatalf("got %+v, want 31337 tokens", usage)
 	}
 }

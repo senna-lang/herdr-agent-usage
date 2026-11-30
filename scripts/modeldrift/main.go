@@ -94,15 +94,19 @@ func (f *flexInt) UnmarshalJSON(b []byte) error {
 }
 
 func main() {
-	url := os.Getenv("LITELLM_URL")
+	os.Exit(run(os.Getenv("LITELLM_URL"), os.Stdout, os.Stderr))
+}
+
+// run checks the model map at url. The report goes to stdout and checker
+// failures to stderr; the returned value is the process exit code.
+func run(url string, stdout, stderr io.Writer) int {
 	if url == "" {
 		url = defaultLiteLLMURL
 	}
-
 	entries, err := fetch(url)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "model-drift: checker failed: %v\n", err)
-		os.Exit(1)
+		_, _ = fmt.Fprintf(stderr, "model-drift: checker failed: %v\n", err)
+		return 1
 	}
 
 	var mismatches, uncovered []string
@@ -125,12 +129,12 @@ func main() {
 	}
 
 	if len(mismatches) == 0 && len(uncovered) == 0 {
-		fmt.Println("No model-window drift: all tracked Anthropic models match LiteLLM.")
-		return
+		_, _ = fmt.Fprintln(stdout, "No model-window drift: all tracked Anthropic models match LiteLLM.")
+		return 0
 	}
 
-	fmt.Print(report(mismatches, uncovered))
-	os.Exit(2)
+	_, _ = fmt.Fprint(stdout, report(mismatches, uncovered))
+	return 2
 }
 
 func fetch(url string) (map[string]modelEntry, error) {

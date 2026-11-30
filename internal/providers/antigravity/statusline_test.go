@@ -187,19 +187,32 @@ func TestSnapshotFromStatusLine_Rejections(t *testing.T) {
 // window size; the token count is still usable, and a zero window is not a
 // window.
 func TestSnapshotFromStatusLine_MissingWindowSize(t *testing.T) {
-	payload := `{
+	cases := []struct {
+		name    string
+		payload string
+	}{
+		{"absent", `{
 		"conversation_id": "11111111-2222-3333-4444-555555555555",
 		"context_window": { "total_input_tokens": 500 }
-	}`
-	snap, err := SnapshotFromStatusLine([]byte(payload), "", 0)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	}`},
+		{"explicit zero", `{
+		"conversation_id": "11111111-2222-3333-4444-555555555555",
+		"context_window": { "total_input_tokens": 500, "context_window_size": 0 }
+	}`},
 	}
-	if snap.ContextTokens != 500 {
-		t.Errorf("ContextTokens = %d, want 500", snap.ContextTokens)
-	}
-	if snap.WindowTokens != nil {
-		t.Errorf("WindowTokens = %v, want nil", snap.WindowTokens)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, err := SnapshotFromStatusLine([]byte(tc.payload), "", 0)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if snap.ContextTokens != 500 {
+				t.Errorf("ContextTokens = %d, want 500", snap.ContextTokens)
+			}
+			if snap.WindowTokens != nil {
+				t.Errorf("WindowTokens = %v, want nil", snap.WindowTokens)
+			}
+		})
 	}
 }
 

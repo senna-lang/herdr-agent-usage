@@ -12,7 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func setupOpenCodeDB(t *testing.T) {
+func setupOpenCodeDB(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "opencode.db")
@@ -70,6 +70,14 @@ func setupOpenCodeDB(t *testing.T) {
 			'm2', 'ses_abc', 2, 100,
 			'{"role":"assistant","modelID":"minimax-m3","providerID":"opencode-go","tokens":{"input":100,"output":20,"cache":{"read":400,"write":0}}}'
 		);
+		INSERT INTO session VALUES (
+			'ses_child', 'p1', 'slug2', '/proj/app/sub', 'title2', '1',
+			2, 200, NULL, 0, 0, 0, 0, 0, 0
+		);
+		INSERT INTO message VALUES (
+			'm3', 'ses_child', 3, 200,
+			'{"role":"assistant","modelID":"minimax-m3","providerID":"opencode-go","tokens":{"input":30,"output":9,"cache":{"read":670,"write":0}}}'
+		);
 	`)
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +90,7 @@ func setupOpenCodeDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("OPENCODE_MODELS_PATH", modelsPath)
+	return dir
 }
 
 func TestResolveUsageForOpenCode_BySession(t *testing.T) {
@@ -107,5 +116,76 @@ func TestResolveUsageForOpenCode_Unknown(t *testing.T) {
 	sid := "ses_missing"
 	if ResolveUsageForOpenCode(&sid, nil) != nil {
 		t.Fatal("expected nil")
+	}
+}
+
+func TestResolveUsageForOpenCode_ByCwdPrefixSelectsNewestChild(t *testing.T) {
+	setupOpenCodeDB(t)
+	cwd := "/proj"
+	usage := ResolveUsageForOpenCode(nil, &cwd)
+	if usage == nil || usage.ContextTokens != 700 || usage.WindowTokens == nil || *usage.WindowTokens != 1_000_000 {
+		t.Fatalf("got %+v", usage)
+	}
+}
+
+func TestResolveUsageForOpenCode_ByCwdDeeperExactSelectsChild(t *testing.T) {
+	setupOpenCodeDB(t)
+	cwd := "/proj/app/sub"
+	usage := ResolveUsageForOpenCode(nil, &cwd)
+	if usage == nil || usage.ContextTokens != 700 {
+		t.Fatalf("got %+v", usage)
+	}
+}
+
+func TestResolveUsageForOpenCode_StaleIDRecoversByCwd(t *testing.T) {
+	setupOpenCodeDB(t)
+	sid := "ses_stale"
+	cwd := "/proj/app"
+	usage := ResolveUsageForOpenCode(&sid, &cwd)
+	if usage == nil || usage.ContextTokens != 500 {
+		t.Fatalf("got %+v", usage)
+	}
+}
+
+func TestResolveUsageForOpenCodeIn_Table(t *testing.T) {
+	dataDir := setupOpenCodeDB(t)
+	missing := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("OPENCODE_DB", filepath.Join(missing, "opencode.db"))
+	t.Setenv("OPENCODE_DATA_DIR", missing)
+
+	sid := "ses_abc"
+	missingSID := "ses_missing"
+	proj := "/proj"
+	projApp := "/proj/app"
+	blank := ""
+	other := "/elsewhere"
+	cases := []struct {
+		name string
+		dir  string
+		sid  *string
+		cwd  *string
+		want int
+	}{
+		{"explicit id", dataDir, &sid, nil, 500},
+		{"nil id prefix newest child", dataDir, nil, &proj, 700},
+		{"missing id refuses ambient fallback", dataDir, &missingSID, &projApp, 0},
+		{"nil id nil cwd", dataDir, nil, nil, 0},
+		{"nil id blank cwd", dataDir, nil, &blank, 0},
+		{"unrelated cwd", dataDir, nil, &other, 0},
+		{"missing dir", missing, &sid, nil, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveUsageForOpenCodeIn(tc.dir, tc.sid, tc.cwd)
+			if tc.want == 0 {
+				if got != nil {
+					t.Fatalf("expected nil, got %+v", got)
+				}
+				return
+			}
+			if got == nil || got.ContextTokens != tc.want {
+				t.Fatalf("got %+v", got)
+			}
+		})
 	}
 }

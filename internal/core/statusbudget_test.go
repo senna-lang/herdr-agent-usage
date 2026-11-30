@@ -10,6 +10,11 @@ func TestEstimateStatusMaxColumns(t *testing.T) {
 		t.Fatal("expected nil when width unknown")
 	}
 
+	w0 := 0
+	if EstimateStatusMaxColumns(&w0) != nil {
+		t.Fatal("expected nil when width is explicit zero")
+	}
+
 	w26 := 26
 	budget := EstimateStatusMaxColumns(&w26)
 	if budget == nil || *budget != 26-SidebarRowOverheadColumns {

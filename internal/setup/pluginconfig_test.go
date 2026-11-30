@@ -268,7 +268,52 @@ func TestProviderListReport(t *testing.T) {
 		t.Fatalf("partial = %q", partial)
 	}
 	none := strings.Join(providerListReportLines(nil, []string{"codx"}), "\n")
-	if !strings.Contains(none, "every provider is collected") {
+	if !strings.Contains(none, "every provider is collected") || strings.Contains(none, "ui providers:") {
 		t.Fatalf("all-unknown = %q", none)
+	}
+}
+
+func TestParsePluginConfigTOML_ThresholdBounds(t *testing.T) {
+	cases := []struct {
+		name, raw string
+		want      []int
+	}{
+		{"edges accepted", "[notify]\nremaining_thresholds = [1, 100]\n", []int{1, 100}},
+		{"zero falls back", "[notify]\nremaining_thresholds = [0, 10]\n", DefaultRemainingThresholds},
+		{"over 100 falls back", "[notify]\nremaining_thresholds = [10, 101]\n", DefaultRemainingThresholds},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ParsePluginConfigTOML(tc.raw).RemainingThresholds; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("thresholds = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolvePluginConfigDir_Precedence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := ResolvePluginConfigDir(map[string]string{"HERDR_PLUGIN_CONFIG_DIR": "/explicit", "XDG_CONFIG_HOME": "/xdg"}); got != "/explicit" {
+		t.Fatalf("explicit override: got %q", got)
+	}
+	if got := ResolvePluginConfigDir(map[string]string{"XDG_CONFIG_HOME": "/xdg"}); got != filepath.Join("/xdg", "herdr", "plugins", "config", "usagebar") {
+		t.Fatalf("XDG: got %q", got)
+	}
+	if got := ResolvePluginConfigDir(map[string]string{}); got != filepath.Join(home, ".config", "herdr", "plugins", "config", "usagebar") {
+		t.Fatalf("home default: got %q", got)
+	}
+}
+
+func TestLoadPluginConfig_ReadsConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(PluginConfigPath(dir), []byte("[notify]\nremaining_thresholds = [30, 10]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadPluginConfig(dir).RemainingThresholds; !reflect.DeepEqual(got, []int{30, 10}) {
+		t.Fatalf("file thresholds = %v, want [30 10]", got)
+	}
+	if got := LoadPluginConfig(t.TempDir()).RemainingThresholds; !reflect.DeepEqual(got, DefaultRemainingThresholds) {
+		t.Fatalf("missing file thresholds = %v, want defaults", got)
 	}
 }

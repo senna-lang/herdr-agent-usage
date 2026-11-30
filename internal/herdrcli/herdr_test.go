@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 )
 
 func TestBuildOpenAgentPanes_TabFallback(t *testing.T) {
@@ -65,6 +67,65 @@ func TestBuildOpenAgentPanes_SharedTab(t *testing.T) {
 		if deref(p.RowLabel) != "Task B" {
 			t.Fatalf("%+v", p)
 		}
+	}
+}
+
+func TestPaneSessionCwd_ChoosesProjectDirectory(t *testing.T) {
+	str := func(s string) *string { return &s }
+	session := &provider.AgentSession{Kind: "uuid", Value: "s-1"}
+	cases := []struct {
+		name string
+		pane PaneInfo
+		want *string
+	}{
+		{"OMP without session uses pane cwd", PaneInfo{Agent: str("omp"), Cwd: str("/pane"), ForegroundCwd: str("/fg")}, str("/pane")},
+		{"Pi without session uses pane cwd", PaneInfo{Agent: str("pi"), Cwd: str("/pane"), ForegroundCwd: str("/fg")}, str("/pane")},
+		{"OMP with session uses foreground cwd", PaneInfo{Agent: str("omp"), AgentSession: session, Cwd: str("/pane"), ForegroundCwd: str("/fg")}, str("/fg")},
+		{"other harness uses foreground cwd", PaneInfo{Agent: str("claude"), Cwd: str("/pane"), ForegroundCwd: str("/fg")}, str("/fg")},
+		{"missing agent uses foreground cwd", PaneInfo{Cwd: str("/pane"), ForegroundCwd: str("/fg")}, str("/fg")},
+		{"OMP without pane cwd uses foreground cwd", PaneInfo{Agent: str("omp"), ForegroundCwd: str("/fg")}, str("/fg")},
+		{"ordinary pane without foreground uses pane cwd", PaneInfo{Agent: str("claude"), Cwd: str("/pane")}, str("/pane")},
+		{"pane without any cwd is nil", PaneInfo{Agent: str("claude")}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := PaneSessionCwd(tc.pane)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %q (nil=%t) want %q (nil=%t)", deref(got), got == nil, deref(tc.want), tc.want == nil)
+			}
+		})
+	}
+}
+
+func TestBuildOpenAgentPanes_SessionAndCwdNeedCompleteFields(t *testing.T) {
+	panes := []RawPaneListEntry{
+		{PaneID: "w6:p1", Agent: "omp", Cwd: "/repo", ForegroundCwd: "/repo/.venv", SessionKind: "path", SessionValue: "/s/a.jsonl"},
+		{PaneID: "w6:p2", Agent: "claude", SessionKind: "uuid"},
+		{PaneID: "w6:p3", Agent: "codex", Cwd: "/other", SessionValue: "s-3"},
+		{Agent: "grok", SessionKind: "uuid", SessionValue: "s-4"},
+	}
+	out := BuildOpenAgentPanes(panes, nil)
+	if len(out) != 3 {
+		t.Fatalf("got %d panes want 3: %+v", len(out), out)
+	}
+	first := out[0]
+	if deref(first.Cwd) != "/repo" || deref(first.ForegroundCwd) != "/repo/.venv" {
+		t.Fatalf("cwd=%q foreground=%q", deref(first.Cwd), deref(first.ForegroundCwd))
+	}
+	want := provider.AgentSession{Kind: "path", Value: "/s/a.jsonl"}
+	if first.AgentSession == nil || *first.AgentSession != want {
+		t.Fatalf("session %+v want %+v", first.AgentSession, want)
+	}
+	for _, p := range out[1:] {
+		if p.AgentSession != nil {
+			t.Fatalf("pane %s session %+v want nil", p.PaneID, p.AgentSession)
+		}
+	}
+	if out[1].Cwd != nil || out[1].ForegroundCwd != nil {
+		t.Fatalf("pane without cwd got launch=%v foreground=%v", out[1].Cwd, out[1].ForegroundCwd)
+	}
+	if got := deref(PaneSessionCwd(out[2].PaneInfo)); got != "/other" {
+		t.Fatalf("pane without foreground cwd: got %q, want /other", got)
 	}
 }
 

@@ -114,6 +114,11 @@ func TestFormatCacheStatus_HourTTL(t *testing.T) {
 	if got != "cache hit 10.0% · ttl≈1h" {
 		t.Fatalf("got %q", got)
 	}
+	expires = 1_700_007_200
+	got = FormatCacheStatus(CacheUsage{HitPercent: 10, ExpiresAtUnix: &expires}, 1_700_000_000)
+	if got != "cache hit 10.0% · ttl≈2h" {
+		t.Fatalf("got %q", got)
+	}
 }
 
 func TestSidebarCache_PrefersSessionHitRateKeepsLatestTTL(t *testing.T) {
@@ -128,6 +133,32 @@ func TestSidebarCache_PrefersSessionHitRateKeepsLatestTTL(t *testing.T) {
 	}
 	if FormatCacheStatus(*got, 1_700_000_000) != "cache hit 43.1% · ttl≈5m" {
 		t.Fatalf("got %q", FormatCacheStatus(*got, 1_700_000_000))
+	}
+}
+
+func TestSidebarCache_LatestTTLOverlayKeepsSessionHitRate(t *testing.T) {
+	sessionTTL := int64(600)
+	sessionLast := int64(1000)
+	session := &CacheUsage{HitPercent: 43.1, TTLSeconds: &sessionTTL, LastActivityUnix: &sessionLast}
+	const now = int64(1120)
+
+	noTTL := SidebarCache(ContextUsage{Cache: &CacheUsage{}, SessionCache: session})
+	if noTTL == nil {
+		t.Fatal("expected sidebar cache without latest TTL metadata")
+	}
+	if got := FormatCacheStatus(*noTTL, now); got != "cache hit 43.1% · ttl≈8m" {
+		t.Fatalf("got %q", got)
+	}
+
+	latestTTL := int64(300)
+	latestLast := int64(1120)
+	latest := &CacheUsage{TTLSeconds: &latestTTL, LastActivityUnix: &latestLast}
+	withLatest := SidebarCache(ContextUsage{Cache: latest, SessionCache: session})
+	if withLatest == nil {
+		t.Fatal("expected sidebar cache with latest TTL metadata")
+	}
+	if got := FormatCacheStatus(*withLatest, now); got != "cache hit 43.1% · ttl≈5m" {
+		t.Fatalf("got %q", got)
 	}
 }
 

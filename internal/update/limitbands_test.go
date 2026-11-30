@@ -146,3 +146,36 @@ func TestWindowWarningClearsOnRecoveryAndMissingWindow(t *testing.T) {
 		t.Fatal("warning not published")
 	}
 }
+
+// Negative headroom (pay-as-you-go burn or account label) renders in the
+// default band; exactly zero headroom is the lowest real band, not the default.
+func TestWriteLimitBandTokens_NegativeHeadroomIsDefaultBandZeroIsLow(t *testing.T) {
+	rec := newBandRecorder()
+	writeLimitBandTokensWith(rec.writer(), nil, "w1:p1", "burn", -0.5, false, false)
+	if rec.set["w1:p1/"+string(core.LimitHigh)] != "burn" {
+		t.Fatalf("negative headroom not in default band: %v", rec.set)
+	}
+	rec = newBandRecorder()
+	writeLimitBandTokensWith(rec.writer(), nil, "w1:p1", "0%", 0, false, false)
+	if rec.set["w1:p1/"+string(core.LimitBandFor(0))] != "0%" {
+		t.Fatalf("zero headroom not in LimitBandFor(0) band: %v", rec.set)
+	}
+	if core.LimitBandFor(0) == core.LimitHigh {
+		t.Fatal("zero headroom must not map to the default band")
+	}
+}
+
+// Only subscription providers with limits report a remaining percentage; a
+// missing snapshot or session billing reports -1 so no band is derived.
+func TestLimitBandSource_ReportsRemainingOnlyForSubscriptionLimits(t *testing.T) {
+	provider := limits.ProviderLimits{ProviderID: "claude", Primary: window(28, 300)}
+	if got := limitBandSource(nil, false); got != -1 {
+		t.Fatalf("nil limits = %v, want -1", got)
+	}
+	if got := limitBandSource(&provider, true); got != -1 {
+		t.Fatalf("session billing = %v, want -1", got)
+	}
+	if got := limitBandSource(&provider, false); got != 72 {
+		t.Fatalf("subscription remaining = %v, want 72", got)
+	}
+}

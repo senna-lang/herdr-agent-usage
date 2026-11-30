@@ -139,6 +139,67 @@ func TestAnchoredContextUsesOnlyActiveMatchingPrefixAndDelta(t *testing.T) {
 	}
 }
 
+// Wire shadows Hermes ships for the delta. On user and assistant rows a
+// non-empty api_content displaces content; a NULL api_content keeps the
+// stored content. Costs are (bytes+3)/4 over the serialized JSON:
+//
+//	user      {"content":"123456","role":"user"}          34 bytes -> 9
+//	assistant {"content":"123456789","role":"assistant"}  42 bytes -> 11
+//	user      {"content":"no override","role":"user"}     39 bytes -> 10
+//
+// The first delta row is a user message, so nothing is skipped as a priced
+// assistant: 100 + 5 + 9 + 11 + 10 = 135.
+func TestAnchoredContextCountsEveryDeltaWireShadow(t *testing.T) {
+	home := t.TempDir()
+	db := openFixture(t, home)
+	base := []message{{Role: "user", Content: text("prefix")}}
+	cfg := anchorConfig(t, base, 100, 5)
+	if _, err := db.Exec(`INSERT INTO sessions (id,model,model_config,input_tokens,output_tokens) VALUES ('s','m',?,900,100)`, cfg); err != nil {
+		t.Fatal(err)
+	}
+	// Stored content on the first two delta rows is far longer than their
+	// api_content, so counting stored content instead would change the total.
+	if _, err := db.Exec(`INSERT INTO messages (session_id,role,content,api_content,active) VALUES
+ ('s','user','prefix',NULL,1),
+ ('s','user','stored user text that is much longer than its api_content shadow','123456',1),
+ ('s','assistant','stored assistant text that is much longer than its api_content shadow','123456789',1),
+ ('s','user','no override',NULL,1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	got := ResolveUsageIn(home, "s")
+	if got == nil || got.ContextUnavailable || got.ContextTokens != 135 {
+		t.Fatalf("delta context = %#v, want 135 available", got)
+	}
+	if sessionTokens(t, got) != 1000 {
+		t.Fatalf("lifetime tokens = %d, want 1000", sessionTokens(t, got))
+	}
+}
+
+// estimateMessage rounds the serialized wire bytes up to whole 4-byte tokens.
+// The wire strings are written out by hand for user messages with ASCII
+// content, so their byte counts do not depend on canonicalJSON.
+func TestEstimateMessageRoundsWireBytesUpToTokens(t *testing.T) {
+	for _, tc := range []struct {
+		content string
+		wire    string
+		want    int
+	}{
+		// 32 bytes: exact multiple of 4, so rounding must not add a token.
+		{"1234", `{"content":"1234","role":"user"}`, 8},
+		// 33 bytes.
+		{"12345", `{"content":"12345","role":"user"}`, 9},
+		// 36 bytes: exact multiple of 4.
+		{"12345678", `{"content":"12345678","role":"user"}`, 9},
+		// 37 bytes.
+		{"123456789", `{"content":"123456789","role":"user"}`, 10},
+	} {
+		if got := estimateMessage(message{Role: "user", Content: text(tc.content)}); got != tc.want {
+			t.Errorf("%d-byte wire %s: estimate = %d, want %d", len(tc.wire), tc.wire, got, tc.want)
+		}
+	}
+}
+
 func TestStaleAnchorDoesNotUseLifetimeAsContext(t *testing.T) {
 	home := t.TempDir()
 	db := openFixture(t, home)
