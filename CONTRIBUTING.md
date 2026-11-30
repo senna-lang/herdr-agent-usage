@@ -56,6 +56,12 @@ go build ./...
 CI runs these checks on both Linux and macOS and also runs golangci-lint and
 govulncheck.
 
+Pull requests also run [gokaiju](https://github.com/senna-lang/gokaiju) on
+changed Go source lines. Check the `mutation` job log for the summary and
+download the `gokaiju-report-*` artifact for individual results. Surviving
+mutants are reported without failing the job; tool and baseline test errors
+fail it. Test-only changes and deletions do not select mutants.
+
 ### Commit messages
 
 Commit messages and pull request titles follow the
