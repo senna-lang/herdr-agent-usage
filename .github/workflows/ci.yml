@@ -1,6 +1,6 @@
-# Runs on every push/PR: vet/build/test (linux, macOS), golangci-lint, and
-# govulncheck. Separate from release.yml, which only builds and publishes
-# tagged binaries.
+# Runs vet/build/test (Linux, macOS), golangci-lint, and govulncheck
+# on pushes and PRs, plus diff-based mutation testing on PRs. Separate
+# from release.yml, which only builds and publishes tagged binaries.
 #
 # go-version is pinned to Go 1.26.11, which fixes GO-2026-6859. Keep this
 # explicit: a minor-only selector can resolve an older vulnerable patch and
@@ -71,3 +71,35 @@ jobs:
 
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+
+  mutation:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # gokaiju uses the merge base to find changed lines.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+
+      - name: Install gokaiju
+        run: GOBIN="$RUNNER_TEMP" go install github.com/senna-lang/gokaiju@v0.2.0
+
+      - name: Mutation test changed Go lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          "$RUNNER_TEMP/gokaiju" --diff "$BASE_SHA" --workers 2 \
+            -o "$RUNNER_TEMP/gokaiju-report.json" ./...
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gokaiju-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gokaiju-report.json
+          if-no-files-found: error
+          retention-days: 14
