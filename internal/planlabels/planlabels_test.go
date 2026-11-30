@@ -46,3 +46,41 @@ func TestOpencodePlanLabel_Go(t *testing.T) {
 		t.Fatalf("got %#v, want Go", got)
 	}
 }
+
+func TestClaudePlanLabel_EmptyOrganizationWithNilTierIsNil(t *testing.T) {
+	got := ClaudePlanLabel(strPtr(""), nil)
+	if got != nil {
+		t.Fatalf("got %q, want nil", *got)
+	}
+}
+
+func TestClaudePlanLabel_UnknownOrganizationFallsBackToHumanizedName(t *testing.T) {
+	got := ClaudePlanLabel(strPtr("CLAUDE_CUSTOM--TIER"), nil)
+	if got == nil {
+		t.Fatalf("got nil, want Custom Tier")
+	}
+	if *got != "Custom Tier" {
+		t.Fatalf("got %q, want Custom Tier", *got)
+	}
+}
+
+func TestGrokPlanLabel_Free(t *testing.T) {
+	got := GrokPlanLabel(strPtr("SUBSCRIPTION_TIER_FREE"))
+	if got == nil {
+		t.Fatalf("got nil, want Free")
+	}
+	if *got != "Free" {
+		t.Fatalf("got %q, want Free", *got)
+	}
+}
+
+func TestOpencodePlanLabel_UnknownPlanHumanizesUnicodeDigitsAndSeparators(t *testing.T) {
+	got := OpencodePlanLabel(strPtr("\u00e9QUIPE__PLUS-2026"))
+	want := "\u00c9quipe Plus 2026"
+	if got == nil {
+		t.Fatalf("got nil, want %q", want)
+	}
+	if *got != want {
+		t.Fatalf("got %q, want %q", *got, want)
+	}
+}

@@ -61,4 +61,62 @@ func TestRunSetup_WriteToast(t *testing.T) {
 	if !strings.Contains(strings.Join(report.Lines, "\n"), "appended toast config") {
 		t.Fatal("missing append message")
 	}
+	if text := strings.Join(report.Lines, "\n"); strings.Contains(text, "--write-toast") {
+		t.Fatalf("tip shown while writing toast:\n%s", text)
+	}
+}
+
+func TestRunSetup_ToastStatusLine(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cases := []struct {
+		name, raw, want string
+	}{
+		{"missing", "[theme]\nname = \"x\"\n", "  toast: NOT configured (notifications may not appear)"},
+		{"section without delivery", "[ui.toast]\n", "  toast: section present, delivery not set"},
+		{"delivery set", "[ui.toast]\ndelivery = \"system\"\n", "  toast: delivery=system"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			herdrConfig := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(herdrConfig, []byte(tc.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			report := RunSetup(SetupOptions{Env: map[string]string{
+				"HERDR_PLUGIN_CONFIG_DIR": t.TempDir(),
+				"HERDR_CONFIG":            herdrConfig,
+			}})
+			if text := strings.Join(report.Lines, "\n"); !strings.Contains(text, tc.want) {
+				t.Fatalf("missing %q in:\n%s", tc.want, text)
+			}
+		})
+	}
+}
+
+func TestRunSetup_StatuslineCommandRoot(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cases := []struct {
+		name, root, want string
+	}{
+		{"explicit root", "/opt/plugin", `"command": "bash /opt/plugin/bin/run-statusline.sh"`},
+		{"default root", "", `"command": "bash /path/to/herdr-agent-usage/bin/run-statusline.sh"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			report := RunSetup(SetupOptions{Env: map[string]string{
+				"HERDR_PLUGIN_CONFIG_DIR": t.TempDir(),
+				"HERDR_CONFIG":            filepath.Join(t.TempDir(), "config.toml"),
+				"HERDR_PLUGIN_ROOT":       tc.root,
+			}})
+			if text := strings.Join(report.Lines, "\n"); !strings.Contains(text, tc.want) {
+				t.Fatalf("missing %q in:\n%s", tc.want, text)
+			}
+		})
+	}
+}
+
+func TestEnvFromOS_SplitsOnFirstEquals(t *testing.T) {
+	t.Setenv("USAGEBAR_SETUP_TEST_KV", "a=b=c")
+	if got := envFromOS()["USAGEBAR_SETUP_TEST_KV"]; got != "a=b=c" {
+		t.Fatalf("value = %q, want %q", got, "a=b=c")
+	}
 }

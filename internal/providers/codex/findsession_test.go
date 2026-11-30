@@ -226,3 +226,93 @@ func TestReadSessionMeta_RetriesUnflushedRollout(t *testing.T) {
 		t.Fatalf("flushed rollout got %q", got)
 	}
 }
+
+// writeMetaRollout writes a rollout whose filename ends with fileSuffix and
+// whose session_meta payload is exactly payload, then pins its mtime.
+func writeMetaRollout(t *testing.T, home, fileSuffix, dayRel string, payload map[string]any, mtime time.Time) string {
+	t.Helper()
+	dayPath := filepath.Join(home, "sessions", dayRel)
+	if err := os.MkdirAll(dayPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dayPath, "rollout-2026-07-12T11-12-23-"+fileSuffix+".jsonl")
+	meta, err := json.Marshal(map[string]any{"type": "session_meta", "payload": payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(meta, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestFindSessionFile_DefaultsToHomeDotCodex(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	sessionID := "019f5418-dda2-7cc1-bb2a-3f6051591b8d"
+	expected := writeRollout(t, filepath.Join(home, ".codex"), sessionID, "2026/07/12", time.Date(2026, 7, 12, 12, 0, 0, 0, time.UTC))
+	if got := FindSessionFile(sessionID); got != expected {
+		t.Fatalf("got %q want %q", got, expected)
+	}
+}
+
+func TestFindSessionFileByMetaIDIn_PrefersNewestIDMatch(t *testing.T) {
+	home := t.TempDir()
+	queryID := "dddddddd-dddd-dddd-dddd-dddddddddddd"
+	_ = writeMetaRollout(t, home, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "2026/07/10",
+		map[string]any{"session_id": "11111111-1111-1111-1111-111111111111", "id": queryID},
+		time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC))
+	newer := writeMetaRollout(t, home, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "2026/07/12",
+		map[string]any{"session_id": "22222222-2222-2222-2222-222222222222", "id": queryID},
+		time.Date(2026, 7, 12, 12, 0, 0, 0, time.UTC))
+	_ = writeMetaRollout(t, home, "cccccccc-cccc-cccc-cccc-cccccccccccc", "2026/07/15",
+		map[string]any{"session_id": "33333333-3333-3333-3333-333333333333", "id": "44444444-4444-4444-4444-444444444444"},
+		time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC))
+	if got := FindSessionFileByMetaIDIn(home, queryID); got != newer {
+		t.Fatalf("got %q want %q", got, newer)
+	}
+}
+
+func TestResolveProfileForSession(t *testing.T) {
+	homeWork := t.TempDir()
+	homePersonal := t.TempDir()
+	mtime := time.Date(2026, 7, 12, 12, 0, 0, 0, time.UTC)
+	fileSID := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	metaSID := "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	_ = writeRollout(t, homeWork, fileSID, "2026/07/12", mtime)
+	_ = writeMetaRollout(t, homePersonal, "cccccccc-cccc-cccc-cccc-cccccccccccc", "2026/07/12",
+		map[string]any{"session_id": "dddddddd-dddd-dddd-dddd-dddddddddddd", "id": metaSID}, mtime)
+	homes := map[string]string{"work": homeWork, "personal": homePersonal, "unset": ""}
+	if got, ok := ResolveProfileForSession(fileSID, homes); got != "work" || !ok {
+		t.Fatalf("filename match: got (%q, %v) want (\"work\", true)", got, ok)
+	}
+	if got, ok := ResolveProfileForSession(metaSID, homes); got != "personal" || !ok {
+		t.Fatalf("metadata match: got (%q, %v) want (\"personal\", true)", got, ok)
+	}
+	unknown := "00000000-0000-0000-0000-000000000000"
+	if got, ok := ResolveProfileForSession(unknown, homes); got != "" || ok {
+		t.Fatalf("unknown: got (%q, %v) want (\"\", false)", got, ok)
+	}
+	if got, ok := ResolveProfileForSession("", homes); got != "" || ok {
+		t.Fatalf("empty id: got (%q, %v) want (\"\", false)", got, ok)
+	}
+}
+
+func TestResolveProfileForSession_IgnoresEmptyHome(t *testing.T) {
+	homeWork := t.TempDir()
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	mtime := time.Date(2026, 7, 12, 12, 0, 0, 0, time.UTC)
+	relSID := "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+	_ = writeRollout(t, homeWork, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "2026/07/12", mtime)
+	// An empty home must be skipped, not resolved against the process cwd.
+	_ = writeRollout(t, cwd, relSID, "2026/07/12", mtime)
+	homes := map[string]string{"work": homeWork, "unset": ""}
+	if got, ok := ResolveProfileForSession(relSID, homes); got != "" || ok {
+		t.Fatalf("empty home matched cwd rollout: got (%q, %v) want (\"\", false)", got, ok)
+	}
+}

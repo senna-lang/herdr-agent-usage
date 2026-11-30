@@ -109,3 +109,39 @@ func TestDecideBucketWithThresholds_UsesConfiguredBuckets(t *testing.T) {
 		t.Fatalf("bucketToNotify = %#v, want 10", second.BucketToNotify)
 	}
 }
+
+func TestDecideBucketWithThresholds_AcceptsBoundaryThresholds(t *testing.T) {
+	cases := []struct {
+		name string
+		used float64
+		want Bucket
+	}{
+		{name: "0% used fires 100", used: 0, want: Bucket("100")},
+		{name: "99% used fires 1", used: 99, want: Bucket("1")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := DecideBucketWithThresholds(
+				WindowInput{UsedPercentage: tc.used, ResetsAt: resetsAt},
+				nil,
+				[]int{1, 100},
+			)
+			if result.BucketToNotify == nil || *result.BucketToNotify != tc.want {
+				t.Fatalf("bucketToNotify = %#v, want %s", result.BucketToNotify, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecideBucketWithThresholds_ObsoleteNotifiedBucketDoesNotOutrank(t *testing.T) {
+	b := Bucket50
+	prev := &WindowState{ResetsAt: resetsAt, NotifiedBucket: &b}
+	result := DecideBucketWithThresholds(
+		WindowInput{UsedPercentage: 78, ResetsAt: resetsAt},
+		prev,
+		[]int{30},
+	)
+	if result.BucketToNotify == nil || *result.BucketToNotify != Bucket("30") {
+		t.Fatalf("bucketToNotify = %#v, want 30", result.BucketToNotify)
+	}
+}

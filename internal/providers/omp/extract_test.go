@@ -195,6 +195,10 @@ func TestExtractLatestUsageFromLines_SessionCacheAndExplicitAnthropicTTL(t *test
 	if got.Cache.LastActivityUnix == nil || *got.Cache.LastActivityUnix != 1_700_000_060 {
 		t.Fatalf("last activity %+v", got.Cache.LastActivityUnix)
 	}
+	hourUsage := ExtractLatestUsageFromLines(lines[:1])
+	if hourUsage == nil || hourUsage.Cache == nil || hourUsage.Cache.TTLSeconds == nil || *hourUsage.Cache.TTLSeconds != 3600 {
+		t.Fatalf("explicit 1h bucket must set a 3600s TTL, got %+v", hourUsage)
+	}
 }
 
 func TestExtractLatestUsageFromLines_AnthropicCacheWithoutTTLEvidenceHasNoTTL(t *testing.T) {

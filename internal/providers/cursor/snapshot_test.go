@@ -159,3 +159,19 @@ func TestSnapshot_JSONShapeIsStable(t *testing.T) {
 		}
 	}
 }
+
+// A snapshot exactly at the freshness bound is kept; one millisecond older is removed.
+func TestPruneStale_FreshnessBoundary(t *testing.T) {
+	dir := seed(t,
+		Snapshot{SessionID: "edge", ContextTokens: 111, UpdatedAtMs: now - SnapshotFreshnessMs},
+		Snapshot{SessionID: "old", ContextTokens: 222, UpdatedAtMs: now - SnapshotFreshnessMs - 1},
+	)
+	PruneStale(dir, now, SnapshotFreshnessMs)
+	got, err := ReadSnapshot(dir, "edge")
+	if err != nil || got.ContextTokens != 111 {
+		t.Fatalf("edge: got %+v, err %v, want kept with 111 tokens", got, err)
+	}
+	if _, err := ReadSnapshot(dir, "old"); !os.IsNotExist(err) {
+		t.Fatalf("old: err = %v, want not-exist after pruning", err)
+	}
+}

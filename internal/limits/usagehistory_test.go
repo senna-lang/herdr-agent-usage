@@ -65,6 +65,46 @@ func TestRecordSample_CapsCount(t *testing.T) {
 	}
 }
 
+func TestRecordSample_KeepsHorizonAndSameInstantSamples(t *testing.T) {
+	opts := HistoryOptions{HorizonMs: 10 * histMin, MinGapMs: 5_000, MaxSamples: 100}
+	h := UsageHistory{"k": {
+		{T: histNow - 10*histMin - 1, Used: 1},
+		{T: histNow - 10*histMin, Used: 2},
+		{T: histNow - 5*histMin, Used: 3},
+		{T: histNow, Used: 4},
+	}}
+	h = RecordSample(h, "k", UsageSample{T: histNow, Used: 5}, opts)
+	requireUsed(t, h["k"], 2, 3, 4)
+}
+
+func TestRecordSample_MinGapBoundary(t *testing.T) {
+	opts := HistoryOptions{HorizonMs: 90 * histMin, MinGapMs: 5_000, MaxSamples: 100}
+	h := UsageHistory{"k": {{T: histNow, Used: 10}}}
+	requireUsed(t, RecordSample(h, "k", UsageSample{T: histNow + 5_000, Used: 11}, opts)["k"], 10, 11)
+	requireUsed(t, RecordSample(h, "k", UsageSample{T: histNow + 4_999, Used: 11}, opts)["k"], 10)
+}
+
+func TestRecordSample_CapKeepsNewestSamples(t *testing.T) {
+	opts := HistoryOptions{HorizonMs: 999 * histMin, MaxSamples: 3}
+	h := UsageHistory{}
+	for i := range 4 {
+		h = RecordSample(h, "k", UsageSample{T: histNow + int64(i)*10_000, Used: float64(i + 1)}, opts)
+	}
+	requireUsed(t, h["k"], 2, 3, 4)
+}
+
+func requireUsed(t *testing.T, got []UsageSample, want ...float64) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("got %d samples %#v, want used %v", len(got), got, want)
+	}
+	for i, s := range got {
+		if s.Used != want[i] {
+			t.Fatalf("sample %d used=%v want %v", i, s.Used, want[i])
+		}
+	}
+}
+
 func TestRecentRatePerMin_NotEnough(t *testing.T) {
 	if RecentRatePerMin(nil, histNow, rateOpts) != nil {
 		t.Fatal("expected nil")
@@ -115,5 +155,37 @@ func TestRecentRatePerMin_IgnoresOldLookback(t *testing.T) {
 	samples := append(old, recentFlat...)
 	if RecentRatePerMin(samples, histNow, rateOpts) != nil {
 		t.Fatal("expected nil")
+	}
+}
+
+func TestRecentRatePerMin_LookbackAndNowAreInclusive(t *testing.T) {
+	// The oldest sample sits exactly on the lookback cutoff and the newest
+	// exactly at now; a sample after now must not feed the slope.
+	samples := []UsageSample{
+		{T: histNow - 20*histMin, Used: 10},
+		{T: histNow - 10*histMin, Used: 20},
+		{T: histNow, Used: 30},
+		{T: histNow + histMin, Used: 1000},
+	}
+	got := RecentRatePerMin(samples, histNow, rateOpts)
+	if got == nil || math.Abs(*got-1) > 1e-9 {
+		t.Fatalf("rate=%v want 1", got)
+	}
+}
+
+func TestRecentRatePerMin_MinSamplesAndSpanAreInclusive(t *testing.T) {
+	exact := []UsageSample{
+		{T: histNow - 3*histMin, Used: 10},
+		{T: histNow - 3*histMin/2, Used: 13},
+		{T: histNow, Used: 16},
+	}
+	got := RecentRatePerMin(exact, histNow, rateOpts)
+	if got == nil || math.Abs(*got-2) > 1e-6 {
+		t.Fatalf("rate=%v want 2", got)
+	}
+	short := append([]UsageSample{}, exact...)
+	short[0].T++
+	if RecentRatePerMin(short, histNow, rateOpts) != nil {
+		t.Fatal("expected nil when span is below MinSpanMs")
 	}
 }

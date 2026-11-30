@@ -9,6 +9,17 @@ import (
 	"testing"
 )
 
+func TestNormalizeNonexistentRelativePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := Normalize("missing/../project"), filepath.Join(wd, "project"); got != want {
+		t.Fatalf("Normalize returns %q, want %q", got, want)
+	}
+}
+
 func TestEqualExact(t *testing.T) {
 	if !Equal("/a/b", "/a/b") {
 		t.Fatal("exact")

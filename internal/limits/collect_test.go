@@ -418,6 +418,57 @@ func TestCollectAllProviderLimitsExpiresElapsedWindows(t *testing.T) {
 	}
 }
 
+// Expiry hinges on the exact reset instant: a window whose reset has arrived
+// is zeroed only when its usage was observed before that reset.
+func TestCollectAllProviderLimitsExpiryBoundaries(t *testing.T) {
+	nowMs := int64(1_000_000_000_000)
+	now := nowMs / 1000
+	future := now + 3600
+	win := 300
+	cases := []struct {
+		name      string
+		resetSec  int64
+		fetchedMs int64
+		expired   bool
+	}{
+		{"reset ahead keeps usage", now + 1, nowMs - 60_000, false},
+		{"reset now, observed before reset expires", now, nowMs - 60_000, true},
+		{"reset now, observed at reset keeps usage", now, nowMs, false},
+		{"reset passed, observed before reset expires", now - 1, nowMs - 60_000, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetsAt := tc.resetSec
+			opts := CollectOptions{
+				Codex: []CodexProfileCollector{{ID: "codex", Label: "Codex", Collector: func(_ *string, _ int64) ProviderLimits {
+					return ProviderLimits{
+						ProviderID:  "codex",
+						Primary:     &LimitWindow{UsedPercentage: 96, ResetsAt: &resetsAt, WindowMinutes: &win},
+						Secondary:   &LimitWindow{UsedPercentage: 18, ResetsAt: &future},
+						FetchedAtMs: tc.fetchedMs,
+					}
+				}}},
+				Only: map[string]bool{"codex": true},
+			}
+			got := CollectAllProviderLimits(nil, nowMs, opts)
+			if len(got) != 1 {
+				t.Fatalf("want 1 provider, got %d", len(got))
+			}
+			p := got[0].Primary
+			if tc.expired {
+				if p.UsedPercentage != 0 || p.ResetsAt != nil || p.WindowMinutes == nil || *p.WindowMinutes != win {
+					t.Fatalf("primary not expired: %+v", *p)
+				}
+			} else if p.UsedPercentage != 96 || p.ResetsAt == nil || *p.ResetsAt != tc.resetSec {
+				t.Fatalf("primary changed: %+v", *p)
+			}
+			if s := got[0].Secondary; s.UsedPercentage != 18 {
+				t.Fatalf("live secondary changed: %+v", *s)
+			}
+		})
+	}
+}
+
 // A rolling estimate computed now must keep its usage even when the oldest
 // event is about to leave the window and resetsAt rounds down to now.
 func TestCollectAllProviderLimitsKeepsFreshRollingWindow(t *testing.T) {

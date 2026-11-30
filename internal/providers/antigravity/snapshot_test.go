@@ -197,3 +197,27 @@ func TestPruneStale_RemovesOnlyStaleSnapshots(t *testing.T) {
 		t.Errorf("still-resolvable snapshot was pruned: %v", err)
 	}
 }
+
+// The freshness bound is inclusive: a snapshot exactly SnapshotFreshnessMs old
+// is kept, and one millisecond older is pruned.
+func TestPruneStale_FreshnessBoundary(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sessions")
+	const now int64 = 1_700_000_000_000
+	if err := WriteSnapshot(dir, Snapshot{SessionID: "edge", ContextTokens: 7, UpdatedAtMs: now - SnapshotFreshnessMs}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := WriteSnapshot(dir, Snapshot{SessionID: "over", ContextTokens: 9, UpdatedAtMs: now - SnapshotFreshnessMs - 1}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	PruneStale(dir, now, SnapshotFreshnessMs)
+	edge, err := ReadSnapshot(dir, "edge")
+	if err != nil {
+		t.Fatalf("snapshot at the freshness bound was pruned: %v", err)
+	}
+	if edge.ContextTokens != 7 {
+		t.Errorf("ContextTokens = %d, want 7", edge.ContextTokens)
+	}
+	if _, err := ReadSnapshot(dir, "over"); !os.IsNotExist(err) {
+		t.Errorf("one ms past the freshness bound: err = %v, want not-exist", err)
+	}
+}

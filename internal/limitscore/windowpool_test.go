@@ -84,6 +84,10 @@ func TestSlotForLimitID(t *testing.T) {
 		{"opencode weekly", "opencode", "weekly", slotSecondary, 10080},
 		{"opencode monthly", "opencode", "monthly", slotTertiary, 43200},
 
+		// devin is absent from LimitIDSlotTables, so only the registered
+		// adapter's LimitWindowSlot can resolve its window.
+		{"devin daily via registered adapter", "devin", "devin:daily", slotPrimary, 1440},
+
 		{"unknown id is never guessed", "claude", "anthropic:3h", slotNone, 0},
 		{"empty id", "claude", "", slotNone, 0},
 		{"unknown provider", "gemini", "anthropic:5h", slotNone, 0},
@@ -290,6 +294,34 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 					t.Fatalf("%s: ObservedAtMs = %d, want %d (newest of the merged rows)", c.name, o.ObservedAtMs, c.wantObservedAtMs)
 				}
 			})
+		}
+	})
+
+	t.Run("a row without identity folds into the account it names", func(t *testing.T) {
+		// The newer row carries only an opaque key that names the same
+		// account. Missing account id and email must not erase the identity
+		// the older row verified.
+		known := omp.UsageWindow{
+			Provider: "anthropic", AccountKey: wpKeyOAuthSecret, AccountID: "account-1",
+			LimitID: "anthropic:5h", UsedFraction: 0.28, ResetsAtMs: wpResetsAtMs, RecordedAtMs: 1785110000000,
+		}
+		bare := omp.UsageWindow{
+			Provider: "anthropic", AccountKey: "account-1",
+			LimitID: "anthropic:7d", UsedFraction: 0.61, ResetsAtMs: 1785600000000, RecordedAtMs: 1785110500000,
+		}
+		got := AccountWindowsFromOMP([]omp.UsageWindow{known, bare})
+		if len(got) != 1 {
+			t.Fatalf("bare newer row: got %d observations, want 1: %+v", len(got), got)
+		}
+		o := got[0]
+		if o.AccountID != "account-1" {
+			t.Fatalf("bare newer row: AccountID = %q, want %q", o.AccountID, "account-1")
+		}
+		if o.Primary == nil || !wpNearly(o.Primary.UsedPercentage, 28) {
+			t.Fatalf("bare newer row: Primary = %+v, want the anthropic:5h window at 28%%", o.Primary)
+		}
+		if o.Secondary == nil || !wpNearly(o.Secondary.UsedPercentage, 61) {
+			t.Fatalf("bare newer row: Secondary = %+v, want the anthropic:7d window at 61%%", o.Secondary)
 		}
 	})
 

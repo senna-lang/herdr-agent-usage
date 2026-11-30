@@ -29,16 +29,9 @@ func TestRenderBar_0And100(t *testing.T) {
 	}
 }
 
-func TestRenderBar_50RoughlyHalf(t *testing.T) {
-	bar := RenderBar(50, 10)
-	filled := 0
-	for _, r := range bar {
-		if r == '█' {
-			filled++
-		}
-	}
-	if filled < 4 || filled > 6 {
-		t.Fatalf("filled=%d bar=%q", filled, bar)
+func TestRenderBar_FractionalFill(t *testing.T) {
+	if got := RenderBar(37.5, 5); got != "█▉░░░" {
+		t.Fatalf("RenderBar(37.5, 5) = %q, want %q", got, "█▉░░░")
 	}
 }
 

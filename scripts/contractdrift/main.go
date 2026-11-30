@@ -66,36 +66,40 @@ type publicDrift struct {
 }
 
 func main() {
+	os.Exit(run(contractsJSON, providerContractsJSON, os.Getenv("NPM_REGISTRY_URL"), os.Stdout, os.Stderr))
+}
+
+func run(upstreamManifest, providerManifest []byte, registryURLInput string, stdout, stderr io.Writer) int {
 	var contracts []upstreamContract
-	if err := json.Unmarshal(contractsJSON, &contracts); err != nil {
-		fmt.Fprintf(os.Stderr, "contract-drift: invalid manifest: %v\n", err)
-		os.Exit(1)
+	if err := json.Unmarshal(upstreamManifest, &contracts); err != nil {
+		_, _ = fmt.Fprintf(stderr, "contract-drift: invalid manifest: %v\n", err)
+		return 1
 	}
 	var publicContracts []publicContract
-	if err := json.Unmarshal(providerContractsJSON, &publicContracts); err != nil {
-		fmt.Fprintf(os.Stderr, "contract-drift: invalid provider manifest: %v\n", err)
-		os.Exit(1)
+	if err := json.Unmarshal(providerManifest, &publicContracts); err != nil {
+		_, _ = fmt.Fprintf(stderr, "contract-drift: invalid provider manifest: %v\n", err)
+		return 1
 	}
-	registryURL := strings.TrimRight(os.Getenv("NPM_REGISTRY_URL"), "/")
+	registryURL := strings.TrimRight(registryURLInput, "/")
 	if registryURL == "" {
 		registryURL = defaultRegistryURL
 	}
 	drifts, err := check(&http.Client{Timeout: 30 * time.Second}, registryURL, contracts)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "contract-drift: checker failed: %v\n", err)
-		os.Exit(1)
+		_, _ = fmt.Fprintf(stderr, "contract-drift: checker failed: %v\n", err)
+		return 1
 	}
 	publicDrifts, err := checkPublicContracts(&http.Client{Timeout: 30 * time.Second}, publicContracts)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "contract-drift: provider checker failed: %v\n", err)
-		os.Exit(1)
+		_, _ = fmt.Fprintf(stderr, "contract-drift: provider checker failed: %v\n", err)
+		return 1
 	}
 	if len(drifts) == 0 && len(publicDrifts) == 0 {
-		fmt.Println("No upstream contract drift: harness releases and public provider semantics match their tested baselines.")
-		return
+		_, _ = fmt.Fprintln(stdout, "No upstream contract drift: harness releases and public provider semantics match their tested baselines.")
+		return 0
 	}
-	fmt.Print(report(drifts, publicDrifts))
-	os.Exit(2)
+	_, _ = fmt.Fprint(stdout, report(drifts, publicDrifts))
+	return 2
 }
 
 func check(client *http.Client, registryURL string, contracts []upstreamContract) ([]drift, error) {

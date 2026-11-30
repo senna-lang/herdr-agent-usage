@@ -89,3 +89,74 @@ func TestPaneHeartbeatFresh_LegacyFormatIsStale(t *testing.T) {
 		t.Fatal("legacy unfingerprinted heartbeat must not look fresh")
 	}
 }
+
+// Freshness is inclusive at both ends of the window: a heartbeat exactly
+// heartbeatFreshFor old still counts, one millisecond older does not.
+func TestPaneHeartbeatFresh_WindowBoundaries(t *testing.T) {
+	isolateHeartbeat(t)
+	now := time.UnixMilli(1_700_000_000_000)
+	path := paneHeartbeatPath()
+	touchPaneHeartbeatWith(path, now, "build-A")
+	if !paneHeartbeatFreshWith(path, now, heartbeatFreshFor, "build-A") {
+		t.Fatal("zero-age heartbeat must be fresh")
+	}
+	if !paneHeartbeatFreshWith(path, now.Add(heartbeatFreshFor), heartbeatFreshFor, "build-A") {
+		t.Fatal("heartbeat exactly heartbeatFreshFor old must still be fresh")
+	}
+	if paneHeartbeatFreshWith(path, now.Add(heartbeatFreshFor+time.Millisecond), heartbeatFreshFor, "build-A") {
+		t.Fatal("heartbeat one millisecond past the window must be stale")
+	}
+}
+
+func TestPaneHeartbeatFresh_FutureDatedIsStale(t *testing.T) {
+	isolateHeartbeat(t)
+	now := time.UnixMilli(1_700_000_000_000)
+	path := paneHeartbeatPath()
+	touchPaneHeartbeatWith(path, now.Add(time.Second), "build-A")
+	if paneHeartbeatFreshWith(path, now, heartbeatFreshFor, "build-A") {
+		t.Fatal("heartbeat written after now must not look fresh")
+	}
+}
+
+func TestPaneHeartbeatFresh_MalformedContentIsStale(t *testing.T) {
+	isolateHeartbeat(t)
+	now := time.UnixMilli(1_700_000_000_000)
+	path := paneHeartbeatPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"", "0|build-A\n"} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if paneHeartbeatFreshWith(path, now, heartbeatFreshFor, "build-A") {
+			t.Fatalf("heartbeat %q must not look fresh", content)
+		}
+	}
+}
+
+func TestPaneHeartbeatPath_DefaultsUnderHomeClaudeDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USAGEBAR_STATE_DIR", "")
+	t.Setenv("USAGEBAR_PANE_HEARTBEAT_PATH", "")
+	want := filepath.Join(home, ".claude", "herdr-usagebar", heartbeatFileName)
+	if got := paneHeartbeatPath(); got != want {
+		t.Fatalf("paneHeartbeatPath() = %q, want %q", got, want)
+	}
+}
+
+func TestPaneHeartbeatPath_OverridesTakePrecedence(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stateDir := t.TempDir()
+	t.Setenv("USAGEBAR_STATE_DIR", stateDir)
+	t.Setenv("USAGEBAR_PANE_HEARTBEAT_PATH", "")
+	if got, want := paneHeartbeatPath(), filepath.Join(stateDir, heartbeatFileName); got != want {
+		t.Fatalf("state-dir path = %q, want %q", got, want)
+	}
+	explicit := filepath.Join(t.TempDir(), "explicit.heartbeat")
+	t.Setenv("USAGEBAR_PANE_HEARTBEAT_PATH", explicit)
+	if got := paneHeartbeatPath(); got != explicit {
+		t.Fatalf("explicit path = %q, want %q", got, explicit)
+	}
+}

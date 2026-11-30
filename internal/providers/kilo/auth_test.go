@@ -7,7 +7,11 @@
  */
 package kilo
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 const storeWithBothKinds = `{
 	"kilo": {"type":"oauth","refresh":"rt_secret","access":"st_access","expires":999},
@@ -152,5 +156,33 @@ func TestParseAuthJSON_SkipsUnparsableEntries(t *testing.T) {
 	}
 	if got := CredentialTypeIn(auth, "opencode-go"); got != "api" {
 		t.Fatalf("sibling entry lost: %q", got)
+	}
+}
+
+// CredentialType must read the real store the collector would read, and must
+// answer empty before Kilo has written one. Only the kind is compared; the
+// values in the fixture never leave this test.
+func TestCredentialType_ReadsTheStoreOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KILO_DATA_DIR", dir)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	if got := CredentialType("kilo"); got != "" {
+		t.Fatalf("absent store produced kind %q, want empty", got)
+	}
+
+	path := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(path, []byte(storeWithBothKinds), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := CredentialType("kilo"); got != "oauth" {
+		t.Fatalf("kilo kind from disk = %q, want oauth", got)
+	}
+	if got := CredentialType("opencode-go"); got != "api" {
+		t.Fatalf("opencode-go kind from disk = %q, want api", got)
+	}
+	if got := CredentialType("absent"); got != "" {
+		t.Fatalf("absent provider from disk = %q, want empty", got)
 	}
 }

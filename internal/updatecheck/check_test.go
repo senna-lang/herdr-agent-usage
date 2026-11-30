@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,6 +24,36 @@ func TestParseVersion(t *testing.T) {
 	}
 }
 
+func TestCompareVersions(t *testing.T) {
+	tests := []struct {
+		name string
+		a    string
+		b    string
+		want int
+	}{
+		{name: "older major is smaller even with larger minor and patch", a: "v1.9.9", b: "v2.0.0", want: -1},
+		{name: "newer major is greater even with smaller minor and patch", a: "v2.0.0", b: "v1.9.9", want: 1},
+		{name: "identical releases are equal", a: "v1.2.3", b: "v1.2.3", want: 0},
+		{name: "newer minor is greater even with smaller patch", a: "v1.3.0", b: "v1.2.9", want: 1},
+		{name: "older minor is smaller even with larger patch", a: "v1.2.9", b: "v1.3.0", want: -1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, err := ParseVersion(tt.a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := ParseVersion(tt.b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := CompareVersions(a, b); got != tt.want {
+				t.Fatalf("CompareVersions(%s, %s) = %d, want %d", tt.a, tt.b, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRunSkipsFreshAutomaticCheck(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
@@ -36,6 +67,72 @@ func TestRunSkipsFreshAutomaticCheck(t *testing.T) {
 	}})
 	if result.Checked || called || result.Err != nil {
 		t.Fatalf("result=%+v called=%v", result, called)
+	}
+}
+
+func TestRunChecksAutomaticallyAtIntervalBoundary(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	if err := writeState(dir, State{LastCheckedAt: now.Add(-24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	notified := false
+	result := Run(Options{CurrentVersion: "0.1.1", StateDir: dir, Now: now, FetchLatest: func(context.Context) (Release, error) {
+		return Release{TagName: "v0.1.1"}, nil
+	}, Notify: func(_, _ string) bool {
+		notified = true
+		return true
+	}})
+	if !result.Checked || result.Update || result.Notification || notified || result.Err != nil {
+		t.Fatalf("result=%+v notified=%v", result, notified)
+	}
+	if result.Current != "v0.1.1" || result.Latest != "v0.1.1" {
+		t.Fatalf("Current=%q Latest=%q", result.Current, result.Latest)
+	}
+	if want := "https://github.com/senna-lang/herdr-agent-usage/releases/latest"; result.ReleaseURL != want {
+		t.Fatalf("ReleaseURL=%q want %q", result.ReleaseURL, want)
+	}
+}
+
+func TestRunCoalescesWithCurrentLockAndReclaimsStaleLock(t *testing.T) {
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		lockAge   time.Duration
+		wantFetch bool
+	}{
+		{name: "current lock", lockAge: 2 * time.Minute, wantFetch: false},
+		{name: "stale lock", lockAge: 2*time.Minute + time.Second, wantFetch: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := lockPath(dir)
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mtime := now.Add(-tt.lockAge)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+			fetches := 0
+			result := Run(Options{CurrentVersion: "0.1.1", StateDir: dir, Now: now, FetchLatest: func(context.Context) (Release, error) {
+				fetches++
+				return Release{TagName: "v0.2.0", HTMLURL: "https://example.test/v0.2.0"}, nil
+			}})
+			if tt.wantFetch {
+				if fetches != 1 || !result.Checked || result.Latest != "v0.2.0" || result.Err != nil {
+					t.Fatalf("result=%+v fetches=%d", result, fetches)
+				}
+				return
+			}
+			if fetches != 0 || result.Checked || result.Err != nil {
+				t.Fatalf("result=%+v fetches=%d", result, fetches)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("current lock was removed: %v", err)
+			}
+		})
 	}
 }
 
@@ -89,6 +186,9 @@ func TestStatePathUsesPluginConfigDirectory(t *testing.T) {
 
 func TestFetchLatestRelease(t *testing.T) {
 	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
 		if got := r.Header.Get("Accept"); got != "application/vnd.github+json" {
 			t.Fatalf("Accept=%q", got)
 		}
