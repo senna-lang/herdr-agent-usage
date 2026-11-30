@@ -98,6 +98,9 @@ func TestResolveSignalsPath_Direct(t *testing.T) {
 	home := withTempGrokHome(t)
 	sid := "019f6555-e217-7671-9679-7d72d0aba6ba"
 	path := writeSession(t, home, sid, map[string]any{"contextTokensUsed": 100}, time.Now())
+	if got := FindSignalsPathBySessionID(sid); got != path {
+		t.Fatalf("lookup without cwd = %q, want %q", got, path)
+	}
 	cwd := testCwd
 	if got := ResolveSignalsPath(&sid, &cwd); got != path {
 		t.Fatalf("got %q want %q", got, path)

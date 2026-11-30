@@ -58,14 +58,48 @@ func TestResolveProfiles_InvalidEntriesCannotCaptureAnotherDataDir(t *testing.T)
 }
 
 func TestResolveProfiles_RejectsDuplicateDataDirsAndIDs(t *testing.T) {
-	profiles := ResolveProfiles([]ProfileSpec{
+	specs := []ProfileSpec{
 		{ID: "personal", DataDir: "/data/personal"},
 		{ID: "personal", DataDir: "/data/work"},
 		{ID: "work", DataDir: "/data/personal"},
 		{ID: "other", DataDir: "/data/other"},
-	}, map[string]string{}, "/home/u")
+	}
+	profiles := ResolveProfiles(specs, map[string]string{}, "/home/u")
 
 	if len(profiles) != 2 || profiles[0].ID != "personal" || profiles[1].ID != "other" {
 		t.Fatalf("profiles = %+v", profiles)
+	}
+	if got := ValidProfileSpecCount(specs, "/home/u"); got != 2 {
+		t.Fatalf("valid spec count = %d, want 2", got)
+	}
+}
+
+func TestResolveProfiles_NormalizesAndSkipsInvalidVariants(t *testing.T) {
+	home := "/home/u"
+	specs := []ProfileSpec{
+		{ID: "tilde", DataDir: "~/data/tilde"},
+		{ID: "good", Label: "Good", DataDir: "/data/good"},
+		{ID: "", DataDir: "/data/empty-id"},
+		{ID: "empty-dir", DataDir: ""},
+		{ID: "relative", DataDir: "data/relative"},
+		{ID: "tilde", DataDir: "/data/dup-id"},
+		{ID: "dup-dir", DataDir: "/home/u/data/tilde/."},
+	}
+
+	want := []OpenCodeProfile{
+		{ID: "tilde", Label: "tilde", DataDir: "/home/u/data/tilde"},
+		{ID: "good", Label: "Good", DataDir: "/data/good"},
+	}
+	profiles := ResolveProfiles(specs, map[string]string{}, home)
+	if len(profiles) != len(want) {
+		t.Fatalf("profiles = %+v, want %+v", profiles, want)
+	}
+	for i := range want {
+		if profiles[i] != want[i] {
+			t.Fatalf("profile %d = %+v, want %+v", i, profiles[i], want[i])
+		}
+	}
+	if got := ValidProfileSpecCount(specs, home); got != 2 {
+		t.Fatalf("valid spec count = %d, want 2", got)
 	}
 }

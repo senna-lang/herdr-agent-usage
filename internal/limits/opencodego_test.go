@@ -356,3 +356,82 @@ func TestCollectOpenCodeLimits_BorrowsUnverifiedAccount(t *testing.T) {
 	checkOpenCodeWindow(t, "Primary", got.Primary, 50, 300, openCodeRollingReset)
 	checkOpenCodeWindow(t, "Tertiary", got.Tertiary, 12.5, 43200, openCodeMonthlyReset)
 }
+
+func TestProviderLimitsFromGoCostEvents_WindowBoundaries(t *testing.T) {
+	now := time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC)
+	utcMs := func(month time.Month, day, hour, minute, sec, ms int) int64 {
+		return time.Date(2026, month, day, hour, minute, sec, ms*1e6, time.UTC).UnixMilli()
+	}
+	costEv := func(createdMs int64, cost float64) CostEvent {
+		return CostEvent{CreatedMs: createdMs, CostUSD: cost, ProviderID: "opencode-go"}
+	}
+	events := []CostEvent{
+		// Earliest event: anchors the month start at 07-01 00:00.
+		costEv(utcMs(7, 1, 0, 0, 0, 0), 1),
+		// Month only.
+		costEv(utcMs(7, 10, 0, 0, 0, 0), 2),
+		// Month only: just before the week start.
+		costEv(utcMs(7, 12, 23, 59, 59, 999), 16),
+		// Week start (inclusive).
+		costEv(utcMs(7, 13, 0, 0, 0, 0), 1),
+		// 5h window start (inclusive).
+		costEv(utcMs(7, 15, 7, 0, 0, 0), 2),
+		// 1ms before 5h start: excluded from 5h.
+		costEv(utcMs(7, 15, 6, 59, 59, 999), 4),
+		// Exactly now: excluded from 5h, included in week and month.
+		costEv(now.UnixMilli(), 8),
+		// Future: excluded everywhere.
+		costEv(now.UnixMilli()+1, 64),
+	}
+	got := ProviderLimitsFromGoCostEvents(events, now.UnixMilli())
+	cases := []struct {
+		name        string
+		win         *LimitWindow
+		wantUsed    float64
+		wantMinutes int
+		wantReset   int64
+	}{
+		{"5h", got.Primary, 16.7, 300, now.Unix()},
+		{"week", got.Secondary, 50, 10_080, time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC).Unix()},
+		{"month", got.Tertiary, 56.7, 43_200, time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC).Unix()},
+	}
+	for _, c := range cases {
+		if c.win == nil || c.win.ResetsAt == nil {
+			t.Fatalf("%s: window or reset missing: %+v", c.name, c.win)
+		}
+		if math.Abs(c.win.UsedPercentage-c.wantUsed) > 1e-4 {
+			t.Fatalf("%s used=%v want %v", c.name, c.win.UsedPercentage, c.wantUsed)
+		}
+		if c.win.WindowMinutes == nil || *c.win.WindowMinutes != c.wantMinutes {
+			t.Fatalf("%s: want a %d-minute window, got %+v", c.name, c.wantMinutes, c.win)
+		}
+		if *c.win.ResetsAt != c.wantReset {
+			t.Fatalf("%s reset=%d want %d", c.name, *c.win.ResetsAt, c.wantReset)
+		}
+	}
+}
+
+func TestRollingResetInSecFromEvents_Boundaries(t *testing.T) {
+	now := int64(1_000_000_000_000)
+	const h = 3600_000
+	cases := []struct {
+		name   string
+		starts []int64
+		want   int64
+	}{
+		{"no events", nil, 5 * 3600},
+		{"oldest exactly at window start", []int64{now - 5*h}, 0},
+		{"1ms before window start ignored", []int64{now - 5*h - 1}, 5 * 3600},
+		{"event at now ignored", []int64{now}, 5 * 3600},
+		{"oldest in-window event wins", []int64{now - h, now - 2*h}, 3 * 3600},
+	}
+	for _, c := range cases {
+		var events []CostEvent
+		for _, ms := range c.starts {
+			events = append(events, CostEvent{CreatedMs: ms, CostUSD: 1, ProviderID: "opencode-go"})
+		}
+		if got := RollingResetInSecFromEvents(events, now, 5*h); got != c.want {
+			t.Fatalf("%s: got %d want %d", c.name, got, c.want)
+		}
+	}
+}

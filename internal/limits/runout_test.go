@@ -225,3 +225,36 @@ func TestEnrichRunOut_LongWindow_NoHistoryRecorded(t *testing.T) {
 		t.Fatalf("history keys=%v", res.History)
 	}
 }
+
+// The 360-minute boundary picks recent-pace sampling (recorded in history);
+// longer windows take the elapsed-average path and record nothing.
+func TestEnrichRunOut_ShortWindowBoundaryRecordsHistory(t *testing.T) {
+	cases := []struct {
+		name       string
+		windowMin  int
+		wantRecord bool
+	}{
+		{"at short max", ShortWindowMaxMin, true},
+		{"past short max", ShortWindowMaxMin + 1, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wm := tc.windowMin
+			longWM := week
+			resetsAt := int64(math.Round(float64(runNow)/1000 + 120*60))
+			p := testProvider(
+				&LimitWindow{UsedPercentage: 60, WindowMinutes: &wm, ResetsAt: &resetsAt},
+				&LimitWindow{UsedPercentage: 10, WindowMinutes: &longWM, ResetsAt: &resetsAt},
+			)
+			res := EnrichRunOut([]ProviderLimits{p}, UsageHistory{}, runNow, runOpts)
+			_, recorded := res.History[keyFor("p", kindPrimary)]
+			wantKeys := 0
+			if tc.wantRecord {
+				wantKeys = 1
+			}
+			if recorded != tc.wantRecord || len(res.History) != wantKeys {
+				t.Fatalf("recorded=%v history=%v", recorded, res.History)
+			}
+		})
+	}
+}

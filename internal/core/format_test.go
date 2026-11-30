@@ -33,6 +33,31 @@ func TestDisplayWidth_WarningIcon(t *testing.T) {
 	}
 }
 
+func TestDisplayWidth_CodePointTable(t *testing.T) {
+	tests := []struct {
+		r    rune
+		want int
+	}{
+		// zero cells: C0 and C1 controls, combining marks
+		{0x001f, 0},
+		{0x007f, 0},
+		{0x009f, 0},
+		{0x0300, 0},
+		{0x036f, 0},
+		// two cells: Misc Symbols, Dingbats, emoji block start
+		{0x2600, 2},
+		{0x27bf, 2},
+		{0x1f300, 2},
+		// one cell: Symbols for Legacy Computing, outside the emoji ranges
+		{0x1fb00, 1},
+	}
+	for _, tc := range tests {
+		if got := DisplayWidth(string(tc.r)); got != tc.want {
+			t.Fatalf("DisplayWidth(%U) = %d, want %d", tc.r, got, tc.want)
+		}
+	}
+}
+
 func TestUsageStatusCandidates_WithWindow(t *testing.T) {
 	got := UsageStatusCandidates(usage(310_000, intPtr(1_000_000)))
 	want := []string{"⛁ 31% (310k)", "31% (310k)", "31%"}
@@ -195,6 +220,37 @@ func TestFormatUsageStatus_CompactedDegrades(t *testing.T) {
 
 func TestFormatUsageStatus_CompactedWithoutWindow(t *testing.T) {
 	if got := FormatUsageStatus(ContextUsage{ContextTokens: 13_820, Compacted: true}, FormatUsageOptions{}); got != "⛁ compacted (14k)" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestFormatUsageStatus_NoWindowTenThousandNoDecimal(t *testing.T) {
+	got := FormatUsageStatus(usage(10_000, nil), FormatUsageOptions{})
+	if got != "⛁ 10k" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestFormatUsageStatus_CompactedWarningWithWindow(t *testing.T) {
+	u := usage(900, intPtr(1_000))
+	u.Compacted = true
+	if got := FormatUsageStatus(u, FormatUsageOptions{}); got != "⚠️ compacted (900)" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestFormatUsageStatus_CompactedZeroWindowNormalIcon(t *testing.T) {
+	u := usage(900, intPtr(0))
+	u.Compacted = true
+	if got := FormatUsageStatus(u, FormatUsageOptions{}); got != "⛁ compacted (900)" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestFormatUsageStatus_PercentFallbackWhenNothingFits(t *testing.T) {
+	max := 1
+	got := FormatUsageStatus(usage(310_000, intPtr(1_000_000)), FormatUsageOptions{MaxColumns: &max})
+	if got != "31%" {
 		t.Fatalf("got %q", got)
 	}
 }

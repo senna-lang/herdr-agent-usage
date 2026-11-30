@@ -41,14 +41,19 @@ func TestRegistrations_EveryProviderHasACapability(t *testing.T) {
 func TestRegistrations_CapabilitiesArePartition(t *testing.T) {
 	partition := []Capability{CapOwnsSubscriptionQuota, CapRoutesToCollector, CapContextOnly}
 	for _, r := range Registrations {
+		id := r.Provider.AgentID()
 		declared := 0
 		for _, cap := range partition {
-			if r.Has(cap) {
+			want := r.Has(cap)
+			if got := ProviderHasCapability(id, cap); got != want {
+				t.Errorf("ProviderHasCapability(%q, %v) = %t, want %t", id, cap, got, want)
+			}
+			if want {
 				declared++
 			}
 		}
 		if declared != 1 {
-			t.Errorf("%s: must declare exactly one partition capability, declared %d", r.Provider.AgentID(), declared)
+			t.Errorf("%s: must declare exactly one partition capability, declared %d", id, declared)
 		}
 	}
 }

@@ -263,3 +263,33 @@ func TestExtractLatestUsageFromLines_CompactedHasNoCache(t *testing.T) {
 		t.Fatalf("compacted must not publish pre-compact cache: %+v", got)
 	}
 }
+
+func TestExtractLatestUsageFromLines_BalancedCountersAreRealUsage(t *testing.T) {
+	fallback := assistantLine(false, "", map[string]int{"input_tokens": 7, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 1})
+	cases := []struct {
+		name  string
+		usage map[string]int
+	}{
+		{"input equals cache read", map[string]int{"input_tokens": 10, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 0, "output_tokens": 0}},
+		{"input and cache read balance creation", map[string]int{"input_tokens": 10, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 20, "output_tokens": 0}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExtractLatestUsageFromLines([]string{fallback, assistantLine(false, "", tc.usage)})
+			if got == nil || got.InputTokens != 10 || got.CacheReadInputTokens != 10 || got.CacheCreationInputTokens != tc.usage["cache_creation_input_tokens"] || got.Compacted {
+				t.Fatalf("got %+v, want latest real assistant row %v", got, tc.usage)
+			}
+		})
+	}
+}
+
+func TestExtractLatestUsageFromLines_ZeroPostTokensBoundaryKeepsLatestUsage(t *testing.T) {
+	lines := []string{
+		assistantLine(false, "", map[string]int{"input_tokens": 5, "cache_read_input_tokens": 116000, "output_tokens": 9}),
+		compactBoundaryLine(0),
+	}
+	got := ExtractLatestUsageFromLines(lines)
+	if got == nil || got.InputTokens != 5 || got.Compacted {
+		t.Fatalf("got %+v, want latest real usage without compacted zero", got)
+	}
+}

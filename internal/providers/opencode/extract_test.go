@@ -28,12 +28,20 @@ func TestUsageFromMessageData(t *testing.T) {
 	}
 
 	got = UsageFromMessageData(map[string]any{
-		"role":   "assistant",
-		"model":  map[string]any{"modelID": "minimax-m3", "providerID": "opencode-go"},
-		"tokens": map[string]any{"input": float64(10), "cache": map[string]any{"read": float64(0)}},
+		"role":       "assistant",
+		"modelID":    "",
+		"providerID": "",
+		"model":      map[string]any{"modelID": "minimax-m3", "providerID": "opencode-go"},
+		"tokens":     map[string]any{"input": float64(10), "cache": map[string]any{"read": float64(0)}},
 	})
 	if got == nil || got.ContextTokens != 10 {
 		t.Fatalf("nested model got %+v", got)
+	}
+	if got.ModelID == nil || *got.ModelID != "minimax-m3" {
+		t.Fatalf("nested model ID got %+v", got)
+	}
+	if got.ProviderID == nil || *got.ProviderID != "opencode-go" {
+		t.Fatalf("nested provider ID got %+v", got)
 	}
 
 	if UsageFromMessageData(map[string]any{"role": "user", "tokens": map[string]any{"input": float64(100)}}) != nil {

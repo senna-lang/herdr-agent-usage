@@ -8,6 +8,10 @@ import (
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/codex"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/grok"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/opencode"
 )
 
 func intp(v int) *int { return &v }
@@ -410,5 +414,46 @@ func TestLimitPublishTargets_ConsecutivePublishesWithoutMeter(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Multi-profile identity applies only to the agent's own family with more than
+// one profile configured; other families never leak into it.
+func TestSidebarAccountIdentity_MultiOnlyForOwnFamilyWithSeveralProfiles(t *testing.T) {
+	claudeOne := []claude.ClaudeProfile{{ID: "c1", Label: "work"}}
+	claudeTwo := []claude.ClaudeProfile{{ID: "c1", Label: "work"}, {ID: "c2", Label: "home"}}
+	codexOne := []codex.CodexProfile{{ID: "x1", Label: "cx-a"}}
+	codexTwo := []codex.CodexProfile{{ID: "x1", Label: "cx-a"}, {ID: "x2", Label: "cx-b"}}
+	grokTwo := []grok.GrokProfile{{ID: "g1", Label: "gk-a"}, {ID: "g2", Label: "gk-b"}}
+	openCodeTwo := []opencode.OpenCodeProfile{{ID: "o1", Label: "oc-a"}, {ID: "o2", Label: "oc-b"}}
+	tests := []struct {
+		name             string
+		agent            string
+		providerID       string
+		claudeProfiles   []claude.ClaudeProfile
+		codexProfiles    []codex.CodexProfile
+		grokProfiles     []grok.GrokProfile
+		openCodeProfiles []opencode.OpenCodeProfile
+		wantMulti        bool
+		wantAccount      string
+	}{
+		{name: "claude single profile is not multi", agent: "claude", providerID: "c1", claudeProfiles: claudeOne, wantMulti: false, wantAccount: ""},
+		{name: "claude two profiles label the matched one", agent: "claude", providerID: "c2", claudeProfiles: claudeTwo, wantMulti: true, wantAccount: "home"},
+		{name: "claude unknown provider is multi without label", agent: "claude", providerID: "missing", claudeProfiles: claudeTwo, wantMulti: true, wantAccount: ""},
+		{name: "codex single profile is not multi", agent: "codex", providerID: "x1", codexProfiles: codexOne, wantMulti: false, wantAccount: ""},
+		{name: "codex two profiles label the matched one", agent: "codex", providerID: "x2", codexProfiles: codexTwo, wantMulti: true, wantAccount: "cx-b"},
+		{name: "grok two profiles label the matched one", agent: "grok", providerID: "g1", grokProfiles: grokTwo, wantMulti: true, wantAccount: "gk-a"},
+		{name: "opencode two profiles label the matched one", agent: "opencode", providerID: "o2", openCodeProfiles: openCodeTwo, wantMulti: true, wantAccount: "oc-b"},
+		{name: "codex agent ignores multi claude profiles", agent: "codex", providerID: "c2", claudeProfiles: claudeTwo, codexProfiles: codexOne, wantMulti: false, wantAccount: ""},
+		{name: "claude agent ignores multi codex profiles", agent: "claude", providerID: "x2", claudeProfiles: claudeOne, codexProfiles: codexTwo, wantMulti: false, wantAccount: ""},
+		{name: "unknown agent is never multi", agent: "gemini", providerID: "c1", claudeProfiles: claudeTwo, codexProfiles: codexTwo, grokProfiles: grokTwo, openCodeProfiles: openCodeTwo, wantMulti: false, wantAccount: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			multi, account := sidebarAccountIdentity(tc.agent, tc.providerID, tc.claudeProfiles, tc.codexProfiles, tc.grokProfiles, tc.openCodeProfiles)
+			if multi != tc.wantMulti || account != tc.wantAccount {
+				t.Fatalf("got (%v, %q), want (%v, %q)", multi, account, tc.wantMulti, tc.wantAccount)
+			}
+		})
 	}
 }

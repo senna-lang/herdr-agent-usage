@@ -31,3 +31,27 @@ func TestRunRateLimitCheckWithThresholdsInUsesConfiguredBuckets(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRunRateLimitCheckWithThresholdsInNotifiesWeeklyOnly ensures a seven_day-only
+// statusline update is delivered without a five_hour window. now is
+// 1_700_000_000 s and the weekly reset is 30 minutes later.
+func TestRunRateLimitCheckWithThresholdsInNotifiesWeeklyOnly(t *testing.T) {
+	dir := t.TempDir()
+	var notifications []string
+	RunRateLimitCheckWithThresholdsIn(
+		dir,
+		`{"rate_limits":{"seven_day":{"used_percentage":90,"resets_at":1700001800}}}`,
+		1_700_000_000_000,
+		nil,
+		func(title, body string) bool {
+			notifications = append(notifications, title+": "+body)
+			return true
+		},
+		"",
+	)
+
+	want := "Weekly limit: 10% remaining · resets in 30m"
+	if len(notifications) != 1 || notifications[0] != want {
+		t.Fatalf("notifications=%v, want [%s]", notifications, want)
+	}
+}

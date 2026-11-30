@@ -7,8 +7,10 @@ package antigravity
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 )
 
 const now int64 = 1_000_000_000
@@ -122,10 +124,16 @@ func TestResolve_StaleReturnsNoUsage(t *testing.T) {
 	}
 }
 
+// The bound is spelled out independently of SnapshotFreshnessMs, so a change
+// to the constant fails here instead of moving the fixture along with it.
 func TestResolve_FreshnessBoundaryIsInclusive(t *testing.T) {
-	dir := seed(t, Snapshot{SessionID: "live", ContextTokens: 1, UpdatedAtMs: now - SnapshotFreshnessMs})
+	fourHours := time.Hour.Milliseconds() * 4
+	dir := seed(t, Snapshot{SessionID: "live", ContextTokens: 1, UpdatedAtMs: now - fourHours})
 	if usage := ResolveUsageIn(dir, strPtr("live"), nil, nil, now); usage == nil {
-		t.Fatal("got nil, want usage exactly at the freshness bound")
+		t.Fatal("got nil, want usage exactly at the four-hour freshness bound")
+	}
+	if usage := ResolveUsageIn(dir, strPtr("live"), nil, nil, now+1); usage != nil {
+		t.Fatalf("got %+v, want nil one millisecond past the four-hour bound", usage)
 	}
 }
 
@@ -150,6 +158,22 @@ func TestResolve_AmbiguousPaneMatchReturnsNoUsage(t *testing.T) {
 	}
 }
 
+// A same-instant tie on the pane is ambiguous only when no session was
+// reported. With a reported id, that session's own snapshot is the answer, and
+// an equal timestamp must not count as a supersession.
+func TestResolve_ReportedSessionWinsSameInstantPaneTie(t *testing.T) {
+	dir := seed(t,
+		Snapshot{SessionID: "a", PaneID: "w1:p1", ContextTokens: 1, UpdatedAtMs: now},
+		Snapshot{SessionID: "b", PaneID: "w1:p1", ContextTokens: 2, UpdatedAtMs: now},
+	)
+	if usage := ResolveUsageIn(dir, strPtr("a"), strPtr("w1:p1"), nil, now); usage == nil || usage.ContextTokens != 1 {
+		t.Fatalf("reported a: got %+v, want its own count 1", usage)
+	}
+	if usage := ResolveUsageIn(dir, strPtr("b"), strPtr("w1:p1"), nil, now); usage == nil || usage.ContextTokens != 2 {
+		t.Fatalf("reported b: got %+v, want its own count 2", usage)
+	}
+}
+
 // A snapshot left by a previous occupant of a reused pane id is rejected when
 // its working directory contradicts the pane's.
 func TestResolve_PaneFallbackRequiresConsistentCwd(t *testing.T) {
@@ -166,11 +190,23 @@ func TestResolve_NoIdentifiersReturnsNoUsage(t *testing.T) {
 	}
 }
 
+// Antigravity may omit the window or report it as zero. Either way only the
+// absolute token count is displayable, so both must yield a token-only usage.
 func TestResolve_MissingWindowYieldsTokenOnlyUsage(t *testing.T) {
-	dir := seed(t, Snapshot{SessionID: "live", ContextTokens: 500, UpdatedAtMs: now})
-	usage := ResolveUsageIn(dir, strPtr("live"), nil, nil, now)
-	if usage == nil || usage.ContextTokens != 500 || usage.WindowTokens != nil {
-		t.Fatalf("got %+v", usage)
+	for _, tc := range []struct {
+		name   string
+		window *int
+	}{
+		{"absent", nil},
+		{"explicit zero", windowOf(0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := seed(t, Snapshot{SessionID: "live", ContextTokens: 500, WindowTokens: tc.window, UpdatedAtMs: now})
+			usage := ResolveUsageIn(dir, strPtr("live"), nil, nil, now)
+			if usage == nil || usage.ContextTokens != 500 || usage.WindowTokens != nil {
+				t.Fatalf("got %+v", usage)
+			}
+		})
 	}
 }
 
@@ -194,6 +230,24 @@ func TestResolve_CachePassesThrough(t *testing.T) {
 	}
 	if usage.Cache.FreshInputTokens != 10 || usage.Cache.ReadTokens != 20 || usage.Cache.CreationTokens != 5 {
 		t.Fatalf("Cache = %+v", usage.Cache)
+	}
+}
+
+// The registered provider reads its state directory from USAGEBAR_STATE_DIR
+// and resolves by the conversation id herdr reports, the same path a live
+// pane takes. The snapshot sits a minute behind the wall clock, well inside
+// the freshness bound, so no clock injection is needed.
+func TestProvider_ResolveUsageReadsStateDirOverride(t *testing.T) {
+	dir := seed(t, Snapshot{
+		SessionID: "live", ContextTokens: 4321,
+		UpdatedAtMs: time.Now().UnixMilli() - time.Minute.Milliseconds(),
+	})
+	t.Setenv("USAGEBAR_STATE_DIR", filepath.Dir(dir))
+	usage := Provider.ResolveUsage(provider.UsageResolveInput{
+		Session: &provider.AgentSession{Kind: "id", Value: "live"},
+	})
+	if usage == nil || usage.ContextTokens != 4321 {
+		t.Fatalf("got %+v, want the seeded count 4321", usage)
 	}
 }
 

@@ -64,3 +64,26 @@ func TestProjectRunOut_SlowHoldsUntilReset(t *testing.T) {
 		t.Fatalf("got %#v", est)
 	}
 }
+
+func TestProjectRunOut_ExactResetBoundaries(t *testing.T) {
+	rate := 1.0
+	// Empties exactly at reset: not before reset.
+	est := ProjectRunOut(windowAt(40, 60), &rate, burnNow)
+	if est == nil || est.EmptyBeforeReset || math.Abs(est.MinutesToEmpty-60) > 1e-9 {
+		t.Fatalf("got %#v", est)
+	}
+	// Reset is now: remaining usage outlasts it.
+	est = ProjectRunOut(windowAt(40, 0), &rate, burnNow)
+	if est == nil || est.EmptyBeforeReset {
+		t.Fatalf("got %#v", est)
+	}
+}
+
+func TestProjectRunOut_EpochZeroResetIsMissing(t *testing.T) {
+	rate := 1.0
+	zero := int64(0)
+	w := LimitWindow{UsedPercentage: 40, ResetsAt: &zero}
+	if ProjectRunOut(w, &rate, burnNow) != nil {
+		t.Fatal("expected nil for resetsAt=0")
+	}
+}

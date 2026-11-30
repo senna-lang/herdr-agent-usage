@@ -531,6 +531,94 @@ func TestResolveUsage_CwdFallbackRefusesWhenThePaneListCannotBeRead(t *testing.T
 	}
 }
 
+func TestResolveUsage_ExplicitDataDirIgnoresKiloDB(t *testing.T) {
+	dbPath := writeStore(t, []string{stepWithModel}, []string{assistantMessage}, "")
+	useStore(t, filepath.Join(t.TempDir(), "absent.db"))
+
+	usage := ResolveUsageForKiloIn(filepath.Dir(dbPath), strPtr("ses_test"), strPtr("/repo"))
+	if usage == nil {
+		t.Fatal("the configured data directory was not read")
+	}
+	if usage.ContextTokens != 1219+28833 {
+		t.Fatalf("context tokens = %d", usage.ContextTokens)
+	}
+}
+
+func TestResolveUsage_SessionCacheSumsTheScannedStepsNotTheNewest(t *testing.T) {
+	// The latest turn's own counters stay in Cache, while SessionCache sums the
+	// scanned step tail. A cost-only step and a step with no token block add
+	// nothing to either.
+	t.Setenv("KILO_MODELS_PATH", filepath.Join(t.TempDir(), "absent.json"))
+	ClearModelsCatalogCache()
+
+	dbPath := filepath.Join(t.TempDir(), "kilo.db")
+	db := openStoreDB(t, dbPath)
+	insertSession(t, db, storeSession{id: "ses_test", directory: "/repo", ageMs: liveSessionAge})
+	insertMessage(t, db, "msg_a", "ses_test", 1, assistantMessage)
+	insertPart(t, db, "prt_newest", "msg_a", "ses_test", 400,
+		`{"type":"step-finish","tokens":{"input":10,"output":0,"reasoning":0,"cache":{"read":20,"write":5}},"cost":0}`)
+	insertPart(t, db, "prt_cost", "msg_a", "ses_test", 300, costOnlyStep)
+	insertPart(t, db, "prt_previous", "msg_a", "ses_test", 200,
+		`{"type":"step-finish","tokens":{"input":30,"output":0,"reasoning":0,"cache":{"read":40,"write":7}},"cost":0}`)
+	insertPart(t, db, "prt_tokenless", "msg_a", "ses_test", 100, `{"type":"step-finish","cost":0}`)
+	closeStoreDB(t, db)
+	useStore(t, dbPath)
+
+	usage := ResolveUsageForKilo(strPtr("ses_test"), strPtr("/repo"))
+	if usage == nil {
+		t.Fatal("no usage")
+	}
+	// The newest valid step: 10 fresh + 20 read + 5 write.
+	if usage.ContextTokens != 35 {
+		t.Fatalf("context tokens = %d, want the newest step's 35", usage.ContextTokens)
+	}
+	if usage.Cache == nil || usage.Cache.FreshInputTokens != 10 || usage.Cache.ReadTokens != 20 || usage.Cache.CreationTokens != 5 {
+		t.Fatalf("latest cache = %+v, want the newest step's own counters", usage.Cache)
+	}
+	// Both valid steps summed: 10+30 fresh, 20+40 read, 5+7 write.
+	if usage.SessionCache == nil || usage.SessionCache.FreshInputTokens != 40 || usage.SessionCache.ReadTokens != 60 || usage.SessionCache.CreationTokens != 12 {
+		t.Fatalf("session cache = %+v, want the sum of both valid steps", usage.SessionCache)
+	}
+}
+
+func TestResolveUsage_CwdFallbackRecoversASessionWrittenSixHoursAgo(t *testing.T) {
+	// Six hours is well inside a working day, so a pane idle for that long is
+	// still live. The age is a literal rather than derived from
+	// liveSessionWindowMs, so the test fails if that window shrinks below it.
+	t.Setenv("KILO_MODELS_PATH", filepath.Join(t.TempDir(), "absent.json"))
+	ClearModelsCatalogCache()
+	useStore(t, writeSessionRows(t, storeSession{
+		id: "ses_six", directory: "/repo", ageMs: (6 * time.Hour).Milliseconds(),
+	}))
+
+	usage := ResolveUsageForKilo(strPtr("ses_gone"), strPtr("/repo"))
+	if usage == nil {
+		t.Fatal("a six-hour-old live session did not recover")
+	}
+	if usage.ContextTokens != 1219+28833 {
+		t.Fatalf("context tokens = %d", usage.ContextTokens)
+	}
+}
+
+func TestResolveUsage_CwdFallbackRefusesACandidateAnotherPaneHoldsElsewhere(t *testing.T) {
+	// Herdr reports ses_a as the session of a Kilo pane working in /elsewhere.
+	// Nothing else in /repo is open, so the directory is not shared and ses_a is
+	// its only live session. The pane asking from /repo has a stale id and must
+	// not borrow a session Herdr already attributes to another pane.
+	useStore(t, writeSessions(t, "/repo"))
+	ListOpenPanes = func() ([]OpenPaneClaim, bool) {
+		return []OpenPaneClaim{
+			{Agent: "kilo", Cwd: "/elsewhere", SessionID: "ses_a"},
+			{Agent: "kilo", Cwd: "/repo", SessionID: "ses_missing"},
+		}, true
+	}
+	t.Cleanup(func() { ListOpenPanes = nil })
+
+	if usage := ResolveUsageForKilo(strPtr("ses_stale"), strPtr("/repo")); usage != nil {
+		t.Fatalf("a pane in /repo borrowed a session another pane holds: %+v", usage)
+	}
+}
+
 func TestQueriesAreBoundedAndReadOnly(t *testing.T) {
 	// A whole-table scan would be a bug: the store is a live WAL database with
 	// hundreds of thousands of rows.

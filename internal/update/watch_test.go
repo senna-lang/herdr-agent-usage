@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -260,4 +261,122 @@ func alreadyStopped() <-chan struct{} {
 	ch := make(chan struct{})
 	close(ch)
 	return ch
+}
+
+func TestWatchLoop_LifecycleOrder(t *testing.T) {
+	now := time.UnixMilli(1_700_000_000_000)
+	lock := new(os.File)
+	var events []string
+	stop := make(chan struct{})
+	skips := 0
+	watchLoop{
+		now:   func() time.Time { return now },
+		sleep: func(time.Duration) { events = append(events, "sleep") },
+		stop:  stop,
+		acquire: func(time.Time) (*os.File, bool) {
+			events = append(events, "acquire")
+			return lock, true
+		},
+		release: func(f *os.File) {
+			if f != lock {
+				t.Error("released a handle other than the acquired lock")
+			}
+			events = append(events, "release")
+		},
+		owns: func(*os.File) bool {
+			events = append(events, "owns")
+			return true
+		},
+		touch: func(*os.File, time.Time) { events = append(events, "touch") },
+		skip: func(time.Time) bool {
+			skips++
+			events = append(events, "skip")
+			return skips == 1
+		},
+		beat: func(*os.File) func() {
+			events = append(events, "beat")
+			return func() { events = append(events, "beat-stop") }
+		},
+		tick: func() {
+			events = append(events, "tick")
+			close(stop)
+		},
+	}.run()
+	want := []string{"acquire", "owns", "touch", "skip", "sleep", "owns", "touch", "skip", "beat", "tick", "beat-stop", "release"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+}
+
+// Lock age is inclusive at watchLockStale: exactly that old, the holder still
+// counts as running and must not be reclaimed; one second later it is stale.
+func TestWatchLock_ExpiryBoundaryIsInclusive(t *testing.T) {
+	isolateWatch(t)
+	lockedAt := time.UnixMilli(1_700_000_000_000)
+	if err := os.WriteFile(watchLockPath(), []byte("held\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(watchLockPath(), lockedAt, lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	atExpiry := lockedAt.Add(watchLockStale)
+	if !WatchAlreadyRunning(atExpiry) {
+		t.Fatal("lock exactly watchLockStale old must still look running")
+	}
+	if _, ok := tryAcquireWatchLock(atExpiry); ok {
+		t.Fatal("lock exactly watchLockStale old must not be reclaimed")
+	}
+	info, err := os.Stat(watchLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(lockedAt) {
+		t.Fatalf("incumbent lock was modified: mtime=%v", info.ModTime())
+	}
+	pastExpiry := atExpiry.Add(time.Second)
+	if WatchAlreadyRunning(pastExpiry) {
+		t.Fatal("lock one second past watchLockStale must look stale")
+	}
+	lock, ok := tryAcquireWatchLock(pastExpiry)
+	if !ok {
+		t.Fatal("lock one second past watchLockStale must be reclaimed")
+	}
+	releaseWatchLock(lock)
+}
+
+func TestReleaseWatchLock_RemovesOwnedLock(t *testing.T) {
+	isolateWatch(t)
+	now := time.UnixMilli(1_700_000_000_000)
+	lock, ok := tryAcquireWatchLock(now)
+	if !ok {
+		t.Fatal("acquire")
+	}
+	releaseWatchLock(lock)
+	if _, err := os.Stat(watchLockPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("released lock still on disk: err=%v", err)
+	}
+	if WatchAlreadyRunning(now) {
+		t.Fatal("released lock must not look running")
+	}
+}
+
+func TestWatchLockPath_DefaultsAndOverrides(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USAGEBAR_STATE_DIR", "")
+	t.Setenv("USAGEBAR_WATCH_LOCK_PATH", "")
+	want := filepath.Join(home, ".claude", "herdr-usagebar", watchLockName)
+	if got := watchLockPath(); got != want {
+		t.Fatalf("default watchLockPath() = %q, want %q", got, want)
+	}
+	stateDir := t.TempDir()
+	t.Setenv("USAGEBAR_STATE_DIR", stateDir)
+	if got, want := watchLockPath(), filepath.Join(stateDir, watchLockName); got != want {
+		t.Fatalf("state-dir watchLockPath() = %q, want %q", got, want)
+	}
+	explicit := filepath.Join(t.TempDir(), "explicit.lock")
+	t.Setenv("USAGEBAR_WATCH_LOCK_PATH", explicit)
+	if got := watchLockPath(); got != explicit {
+		t.Fatalf("explicit watchLockPath() = %q, want %q", got, explicit)
+	}
 }

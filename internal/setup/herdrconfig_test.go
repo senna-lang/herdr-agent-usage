@@ -77,3 +77,68 @@ func TestToastConfigSnippet(t *testing.T) {
 		t.Fatalf("%q", s)
 	}
 }
+
+func TestResolveHerdrConfigPath_Precedence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := ResolveHerdrConfigPath(map[string]string{"HERDR_CONFIG": "/explicit.toml", "XDG_CONFIG_HOME": "/xdg"}); got != "/explicit.toml" {
+		t.Fatalf("explicit override: got %q", got)
+	}
+	if got := ResolveHerdrConfigPath(map[string]string{"XDG_CONFIG_HOME": "/xdg"}); got != filepath.Join("/xdg", "herdr", "config.toml") {
+		t.Fatalf("XDG: got %q", got)
+	}
+	if got := ResolveHerdrConfigPath(map[string]string{}); got != filepath.Join(home, ".config", "herdr", "config.toml") {
+		t.Fatalf("home default: got %q", got)
+	}
+}
+
+func TestAppendToastConfigIfMissing_Separators(t *testing.T) {
+	const marker = "# --- added by Agent Usage (usagebar) setup ---\n"
+	snippet := ToastConfigSnippet()
+	cases := []struct {
+		name, raw, want string
+	}{
+		{"empty file", "", marker + snippet},
+		{"no trailing newline", "[theme]\nname = \"x\"", "[theme]\nname = \"x\"\n\n" + marker + snippet},
+		{"single trailing newline", "[theme]\nname = \"x\"\n", "[theme]\nname = \"x\"\n\n" + marker + snippet},
+		{"blank line already", "[theme]\nname = \"x\"\n\n", "[theme]\nname = \"x\"\n\n" + marker + snippet},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(path, []byte(tc.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if res := AppendToastConfigIfMissing(path); !res.Wrote {
+				t.Fatalf("expected write, reason %q", res.Reason)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAppendToastConfigIfMissing_ReportsExistingSection(t *testing.T) {
+	cases := []struct {
+		name, raw, reason string
+	}{
+		{"delivery set", "[ui.toast]\ndelivery = \"system\"\n", "toast already configured (delivery=system)"},
+		{"section without delivery", "[ui.toast]\n", "toast section already present"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(path, []byte(tc.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if res := AppendToastConfigIfMissing(path); res.Wrote || res.Reason != tc.reason {
+				t.Fatalf("wrote=%v reason=%q, want reason %q", res.Wrote, res.Reason, tc.reason)
+			}
+		})
+	}
+}

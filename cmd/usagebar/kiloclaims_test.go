@@ -51,8 +51,9 @@ func TestKiloCwdFallbackDoesNotBorrowPaneWithForegroundDirectory(t *testing.T) {
 	if got := kilo.BackendForKilo(nil, &cwd); got != "" {
 		t.Fatalf("pane A borrowed an explicitly claimed backend %q", got)
 	}
-	// Pane A opens before it has a session. The next resolution must see it
-	// immediately, even though its shell cwd does not match /repo.
+	// Without an explicit ID claim, the two matching foreground directories
+	// alone must be enough to prevent attribution.
+	open[0].SessionValue = ""
 	open = append(open, herdrcli.RawPaneListEntry{
 		PaneID: "w1:a", Agent: "kilo", Cwd: "/launch/a", ForegroundCwd: "/repo",
 	})
