@@ -6,9 +6,11 @@
 ![herdr 0.7.5+](https://img.shields.io/badge/herdr-0.7.5%2B-6E56CF)
 ![platforms: linux | macOS](https://img.shields.io/badge/platforms-linux%20%7C%20macOS-lightgrey)
 
-Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev).
+Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app)) and a plugin for [Herdr TUI](https://herdr.dev/tui/).
 
-![Agent Usage pane showing Claude, Codex, OpenCode Go, and Grok subscription limits alongside a DeepSeek pay-as-you-go API spend block, with sidebar cache-hit bands and a low-cache warning](docs/assets/agent-usage-pane.png?v=d9937a2)
+![Herdr app with the Agent Usage panel showing Claude, Codex, and OpenCode quota windows](app/preview.png)
+
+*Herdr app with the Agent Usage panel. Design example with synthetic account data.*
 
 - **Per-pane context meters** — every agent pane's sidebar label shows how much of its context window the session is using (`⛁ 13% (130k)` = 130k tokens, 13% of the window), updated after each completed turn.
 - **Prompt-cache row** — session-cumulative hit rate (`cache hit 93.3%`) with remaining TTL only from a recorded expiry. ⚠️ when that TTL has already elapsed. ≥80% uses the default sidebar color; `$cache_mid` yellow ≥50%; `$cache_low` red otherwise.
@@ -191,6 +193,8 @@ separator of its own.
 
 
 ## Agent Usage pane
+
+![Agent Usage pane showing Claude, Codex, OpenCode Go, and Grok subscription limits alongside a DeepSeek pay-as-you-go API spend block, with sidebar cache-hit bands and a low-cache warning](docs/assets/agent-usage-pane.png?v=d9937a2)
 
 - Auto-refreshes every **15s**. The pane tick updates sidebar `$limit` on open subscription panes and `$cache_*` on every open agent pane. Press **`r`** to refresh, **`q`** to quit. With the pane closed, `$limit` and `$cache_*` still refresh every **60s**. `$context` stays event-driven after the initial restore. After a Herdr restart or live handoff, a `[[startup]]` hook republishes `$title` / `$provider` / `$limit` / `$cache_*` / `$context` for every open agent pane so the sidebar is not blank until the next focus or turn.
 - OpenCode Go may show three windows (**5h / 7d / 30d**). Other providers show whichever usage windows their data sources make available.
@@ -665,11 +669,9 @@ plugins; `app/` holds an Agent Usage panel for it instead: a `usage` panel in
 the right column beside Files and Changes, a Usage button in the tab bar, and
 rate-limit toasts through herdr-app's own notifications
 ([design](docs/design/herdr-app/SPEC.md)). It needs Go and herdr-app, not the
-herdr TUI or this plugin installed in it.
-
-![Herdr desktop with the Agent Usage panel showing Claude, Codex, and OpenCode quota windows](docs/design/herdr-app/a-window-usage-panel.png)
-
-*Design example with synthetic account data.*
+herdr TUI or this plugin installed in it. [`app/RECIPE.md`](app/RECIPE.md)
+describes the layout for the [Herdr gallery](https://herdr.dev/gallery/) and
+for agents that rebuild it.
 
 ```sh
 scripts/herdr-app-install.sh install     # build, copy, herdr-app check
