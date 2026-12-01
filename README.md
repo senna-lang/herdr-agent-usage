@@ -19,6 +19,20 @@ Monitor context usage and provider rate limits for agents running in [Herdr](htt
 - **Low-allowance warnings** — optional toasts fire when a window drops below your thresholds (default 50 / 20 / 10 / 5 % left), before you hit the wall mid-task.
 - **Pay-as-you-go API backends** — when a pane runs a direct API key instead of a subscription, there's no plan quota to show. Works with **any** provider a harness can reach (DeepSeek, OpenAI, Together, OpenRouter, Ollama, Bedrock, Vertex, a custom gateway, …), not just the one the screenshot happens to show. Detected across supported harnesses from what each records locally: OpenCode's per-message `providerID`, Codex's `model_provider`, Claude's deployment env (Bedrock / Vertex / Foundry / gateway), Grok custom models (`~/.grok/config.toml` `[model.*]` `base_url`), and OMP / Pi assistant `message.provider`. The sidebar shows the pane's current backend and what that backend spent in the session (e.g. `deepseek · Σ 425k $0.04`); the Agent Usage pane adds a per-backend block with rolling 24h / 7d / 30d totals for that provider, a per-model breakdown, and which open pane is spending it. Dollar cost is shown when the harness records it (OpenCode, OMP, and Pi today); otherwise the block is token-only.
 
+## Agent Usage pane
+
+![Agent Usage pane showing Claude, Codex, OpenCode Go, and Grok subscription limits alongside a DeepSeek pay-as-you-go API spend block, with sidebar cache-hit bands and a low-cache warning](docs/assets/agent-usage-pane.png?v=d9937a2)
+
+- Auto-refreshes every **15s**. The pane tick updates sidebar `$limit` on open subscription panes and `$cache_*` on every open agent pane. Press **`r`** to refresh, **`q`** to quit. With the pane closed, `$limit` and `$cache_*` still refresh every **60s**. `$context` stays event-driven after the initial restore. After a Herdr restart or live handoff, a `[[startup]]` hook republishes `$title` / `$provider` / `$limit` / `$cache_*` / `$context` for every open agent pane so the sidebar is not blank until the next focus or turn.
+- OpenCode Go may show three windows (**5h / 7d / 30d**). Other providers show whichever usage windows their data sources make available.
+- Open pane **token share** is local activity share within the shortest window (including a **closed / other** bucket for usage outside open panes). It is not account quota attribution.
+- Sidebar values ordinarily update after the agent has **settled** (not while `working`), so they match the last completed turn. `$cache_*` also refreshes on the periodic path to keep an evidence-backed TTL current. If the session cannot be resolved, the `$context` and `$cache_*` tokens are cleared rather than showing another session’s numbers.
+- After a Claude Code **compaction**, the meter shows `⛁ compacted (14k)` — the boundary’s own post-compaction estimate — instead of the stale pre-compact size, until the next completed turn reports real usage again. Its cache row clears until post-compaction cache counters exist.
+
+```bash
+herdr plugin action invoke usagebar.open-limits
+```
+
 ## Requirements
 
 - **Herdr ≥ 0.7.5**
@@ -191,20 +205,6 @@ For one colour per number, use the per-window tokens (`$limit_5h_*`,
 Herdr joins the tokens of one row with `·`, so the token text carries no
 separator of its own.
 
-
-## Agent Usage pane
-
-![Agent Usage pane showing Claude, Codex, OpenCode Go, and Grok subscription limits alongside a DeepSeek pay-as-you-go API spend block, with sidebar cache-hit bands and a low-cache warning](docs/assets/agent-usage-pane.png?v=d9937a2)
-
-- Auto-refreshes every **15s**. The pane tick updates sidebar `$limit` on open subscription panes and `$cache_*` on every open agent pane. Press **`r`** to refresh, **`q`** to quit. With the pane closed, `$limit` and `$cache_*` still refresh every **60s**. `$context` stays event-driven after the initial restore. After a Herdr restart or live handoff, a `[[startup]]` hook republishes `$title` / `$provider` / `$limit` / `$cache_*` / `$context` for every open agent pane so the sidebar is not blank until the next focus or turn.
-- OpenCode Go may show three windows (**5h / 7d / 30d**). Other providers show whichever usage windows their data sources make available.
-- Open pane **token share** is local activity share within the shortest window (including a **closed / other** bucket for usage outside open panes). It is not account quota attribution.
-- Sidebar values ordinarily update after the agent has **settled** (not while `working`), so they match the last completed turn. `$cache_*` also refreshes on the periodic path to keep an evidence-backed TTL current. If the session cannot be resolved, the `$context` and `$cache_*` tokens are cleared rather than showing another session’s numbers.
-- After a Claude Code **compaction**, the meter shows `⛁ compacted (14k)` — the boundary’s own post-compaction estimate — instead of the stale pre-compact size, until the next completed turn reports real usage again. Its cache row clears until post-compaction cache counters exist.
-
-```bash
-herdr plugin action invoke usagebar.open-limits
-```
 
 ## Configuration
 
