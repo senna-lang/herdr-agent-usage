@@ -172,7 +172,7 @@ func readClaudeStateIn(dir string) ClaudeNotifyState {
 	}
 }
 
-func writeClaudeStateIn(dir string, state ClaudeNotifyState) {
+func writeClaudeStateIn(dir string, state ClaudeNotifyState) error {
 	wire := map[string]any{
 		"fiveHour": toWire(state.FiveHour),
 		"sevenDay": toWire(state.SevenDay),
@@ -180,9 +180,9 @@ func writeClaudeStateIn(dir string, state ClaudeNotifyState) {
 	path := stateFilePathIn(dir)
 	b, err := json.Marshal(wire)
 	if err != nil {
-		return
+		return err
 	}
-	_ = fsutil.WritePrivateFile(path, b)
+	return fsutil.WritePrivateFile(path, b)
 }
 
 // WithLockedState runs read→update→write under lock for Claude statusLine state.
@@ -201,7 +201,7 @@ func WithLockedStateIn(dir string, update func(current ClaudeNotifyState) Claude
 
 	current := readClaudeStateIn(dir)
 	next := update(current)
-	writeClaudeStateIn(dir, next)
+	_ = writeClaudeStateIn(dir, next)
 	return next
 }
 

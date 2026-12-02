@@ -14,26 +14,23 @@ type ShowNotificationFn func(title, body string) bool
 // returns whether the toast was shown (and so may be recorded as such).
 type DeliverFn func(bucket Bucket, text NotificationText) bool
 
-// ProcessWindow applies the configured bucket decision and notification for one Claude window.
-func ProcessWindow(
-	key WindowKey,
+func decideWindow(
 	input *RateWindowInput,
 	previous *WindowState,
-	nowMs int64,
 	thresholds []int,
-	notify ShowNotificationFn,
-	percent core.LimitPercent,
-) *WindowState {
-	return ProcessWindowWith(key, input, previous, nowMs, thresholds, func(_ Bucket, text NotificationText) bool {
-		if notify == nil {
-			return false
-		}
-		return notify(text.Title, text.Body)
-	}, percent)
+) (*WindowState, *Bucket) {
+	if input == nil {
+		return previous, nil
+	}
+	decision := DecideBucketWithThresholds(WindowInput{
+		UsedPercentage: input.UsedPercentage,
+		ResetsAt:       input.ResetsAt,
+	}, previous, thresholds)
+	return &decision.NewState, decision.BucketToNotify
 }
 
-// ProcessWindowWith is ProcessWindow for callers that also need the fired
-// bucket (e.g. to choose a toast level).
+// ProcessWindowWith applies the configured bucket decision for one Claude
+// window and passes any fired bucket to the delivery callback.
 func ProcessWindowWith(
 	key WindowKey,
 	input *RateWindowInput,
@@ -43,19 +40,12 @@ func ProcessWindowWith(
 	deliver DeliverFn,
 	percent core.LimitPercent,
 ) *WindowState {
-	if input == nil {
-		return previous
+	next, bucket := decideWindow(input, previous, thresholds)
+	if bucket == nil {
+		return next
 	}
-	decision := DecideBucketWithThresholds(WindowInput{
-		UsedPercentage: input.UsedPercentage,
-		ResetsAt:       input.ResetsAt,
-	}, previous, thresholds)
-	if decision.BucketToNotify == nil {
-		next := decision.NewState
-		return &next
-	}
-	text := FormatNotificationBody(key, *decision.BucketToNotify, input.ResetsAt, nowMs, percent)
-	return ApplyNotifyResult(previous, decision.NewState, deliver(*decision.BucketToNotify, text))
+	text := FormatNotificationBody(key, *bucket, input.ResetsAt, nowMs, percent)
+	return ApplyNotifyResult(previous, *next, deliver(*bucket, text))
 }
 
 // RunRateLimitCheck parses stdin JSON and updates Claude notify state under lock
@@ -80,6 +70,9 @@ func RunRateLimitCheckWithThresholdsIn(
 	notify ShowNotificationFn,
 	percent core.LimitPercent,
 ) {
+	if notify == nil {
+		return
+	}
 	rateLimits := ParseRateLimits(stdinJSON)
 	if rateLimits == nil {
 		return
@@ -87,10 +80,27 @@ func RunRateLimitCheckWithThresholdsIn(
 	if rateLimits.FiveHour == nil && rateLimits.SevenDay == nil {
 		return
 	}
-	WithLockedStateIn(stateDir, func(current ClaudeNotifyState) ClaudeNotifyState {
-		return ClaudeNotifyState{
-			FiveHour: ProcessWindow(WindowFiveHour, rateLimits.FiveHour, current.FiveHour, nowMs, thresholds, notify, percent),
-			SevenDay: ProcessWindow(WindowSevenDay, rateLimits.SevenDay, current.SevenDay, nowMs, thresholds, notify, percent),
-		}
-	})
+	release, ok := acquireLock(stateDir)
+	if !ok {
+		return
+	}
+	defer release()
+
+	current := readClaudeStateIn(stateDir)
+	fiveHour, fiveHourBucket := decideWindow(rateLimits.FiveHour, current.FiveHour, thresholds)
+	sevenDay, sevenDayBucket := decideWindow(rateLimits.SevenDay, current.SevenDay, thresholds)
+	if err := writeClaudeStateIn(stateDir, ClaudeNotifyState{FiveHour: fiveHour, SevenDay: sevenDay}); err != nil {
+		return
+	}
+
+	// A false result does not prove the toast was never shown. Keep both
+	// buckets recorded so the same threshold is not delivered again.
+	if fiveHourBucket != nil {
+		text := FormatNotificationBody(WindowFiveHour, *fiveHourBucket, rateLimits.FiveHour.ResetsAt, nowMs, percent)
+		notify(text.Title, text.Body)
+	}
+	if sevenDayBucket != nil {
+		text := FormatNotificationBody(WindowSevenDay, *sevenDayBucket, rateLimits.SevenDay.ResetsAt, nowMs, percent)
+		notify(text.Title, text.Body)
+	}
 }

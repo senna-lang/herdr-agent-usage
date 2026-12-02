@@ -589,6 +589,11 @@ Thresholds fire once per window at the configured remaining levels (default **50
 2. **Claude** — statusLine (above) caches utilization and notifies.
 3. **Codex / OpenCode / Grok** — after a settled agent turn, the plugin can display a toast based on the shortest available limit window without the Claude status line.
 
+Claude statusLine records each threshold before requesting its toast. If that
+save fails, it skips the toast and can retry on a later update. If the process
+stops after saving or delivery is unconfirmed, the toast may be missed rather
+than repeated.
+
 ## Releasing (maintainers)
 
 1. Update `version` in `herdr-plugin.toml`, commit it, and push `main`.
