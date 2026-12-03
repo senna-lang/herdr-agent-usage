@@ -338,6 +338,8 @@ every provider is collected as before. Unknown ids are ignored and named by `usa
 for a host that posts toasts itself: the herdr hooks and the Claude statusLine
 bridge stay silent, and `usagebar notify --json` returns the toasts due now.
 
+For the direct statusLine path, see the [executable toast specification and verification guide](quint-specs/README.md).
+
 
 ### Multiple Claude accounts
 

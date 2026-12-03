@@ -73,32 +73,18 @@ jobs:
           java -version
 
       - name: Typecheck and run model scenarios
-        shell: bash
-        run: |
-          for suite in specs/rate_limit_toast{,_save_first}_test.qnt; do
-            quint typecheck "$suite"
-            quint test "$suite" --backend typescript
-          done
+        run: make toast-scenarios
 
       - name: Check save-first safety invariants with TLC
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/quint"
-          quint verify specs/rate_limit_toast_save_first.qnt --backend tlc \
-            --invariants atMostOneToast noToastWithoutSave --verbosity 3 \
-            </dev/null 2>&1 | tee "$RUNNER_TEMP/quint/tlc.log"
+          make toast-invariants 2>&1 | tee "$RUNNER_TEMP/quint/tlc.log"
 
       - name: Check Go MBT fixture against regenerated Quint traces
-        shell: bash
-        run: |
-          traces="$RUNNER_TEMP/quint/traces"
-          mkdir -p "$traces"
-          args=(--backend rust --n-threads 1 --seed 0x157 --max-samples 256 --max-steps 8 --n-traces 256 --mbt)
-          quint run specs/rate_limit_toast_save_first.qnt "${args[@]}" \
-            --out-itf "$traces/trace_{seq}.itf.json" --verbosity 1
-          jq -es --arg generator "Quint $QUINT_VERSION ${args[*]}" \
-            --slurpfile fixture internal/ratelimit/testdata/quint_save_first_traces.json \
-            -f specs/check_save_first_replay.jq "$traces"/trace_*.itf.json
+        env:
+          TMPDIR: ${{ runner.temp }}/quint
+        run: make toast-traces
 
       - uses: actions/upload-artifact@v7
         if: failure()
