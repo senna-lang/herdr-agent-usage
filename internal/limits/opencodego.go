@@ -140,45 +140,34 @@ func MonthBoundsMs(nowMs int64, earliestCreatedMs *int64) (startMs, endMs int64)
 	return start, end
 }
 
-// RollingResetInSecFromEvents returns seconds until oldest in-window cost expires.
-func RollingResetInSecFromEvents(events []CostEvent, nowMs, windowMs int64) int64 {
+// rollingExpiryMsFromEvents includes events at now for reset estimation, unlike
+// the half-open spend window. An empty window starts at now.
+func rollingExpiryMsFromEvents(events []CostEvent, nowMs, windowMs int64) (expiryMs int64, hasEvent bool) {
 	start := nowMs - windowMs
-	var oldest *int64
+	base := nowMs
 	for _, e := range events {
-		if e.CreatedMs >= start && e.CreatedMs < nowMs {
-			if oldest == nil || e.CreatedMs < *oldest {
-				v := e.CreatedMs
-				oldest = &v
-			}
+		if e.CreatedMs >= start && e.CreatedMs <= base {
+			base = e.CreatedMs
+			hasEvent = true
 		}
 	}
-	base := nowMs
-	if oldest != nil {
-		base = *oldest
-	}
-	sec := (base + windowMs - nowMs) / 1000
-	if sec < 0 {
-		return 0
-	}
-	return sec
+	return base + windowMs, hasEvent
+}
+
+// RollingResetInSecFromEvents returns seconds until oldest in-window cost expires.
+func RollingResetInSecFromEvents(events []CostEvent, nowMs, windowMs int64) int64 {
+	expiryMs, _ := rollingExpiryMsFromEvents(events, nowMs, windowMs)
+	return maxI64(0, (expiryMs-nowMs)/1000)
 }
 
 // EstimateRollingResetsAtEpochSeconds returns reset epoch when window has events.
 func EstimateRollingResetsAtEpochSeconds(events []CostEvent, nowMs, windowMs int64) *int64 {
-	start := nowMs - windowMs
-	has := false
-	for _, e := range events {
-		if e.CreatedMs >= start && e.CreatedMs <= nowMs {
-			has = true
-			break
-		}
-	}
-	if !has {
+	expiryMs, hasEvent := rollingExpiryMsFromEvents(events, nowMs, windowMs)
+	if !hasEvent {
 		return nil
 	}
-	resetIn := RollingResetInSecFromEvents(events, nowMs, windowMs)
-	v := nowMs/1000 + resetIn
-	return &v
+	resetAt := expiryMs / 1000
+	return &resetAt
 }
 
 func percentUsed(spentUSD, capUSD float64) float64 {
@@ -226,7 +215,8 @@ func ProviderLimitsFromGoCostEvents(events []CostEvent, nowMs int64) ProviderLim
 	week := SumCostInWindow(events, weekStart, minI64(weekEnd, nowMs+1))
 	monthSpend := SumCostInWindow(events, monthStart, minI64(monthEnd, nowMs+1))
 
-	fiveResetIn := RollingResetInSecFromEvents(events, nowMs, fiveHourMs)
+	fiveExpiryMs, _ := rollingExpiryMsFromEvents(events, nowMs, fiveHourMs)
+	fiveResetAt := fiveExpiryMs / 1000
 	weekResetIn := maxI64(0, (weekEnd-nowMs)/1000)
 	monthResetIn := maxI64(0, (monthEnd-nowMs)/1000)
 
@@ -239,7 +229,7 @@ func ProviderLimitsFromGoCostEvents(events []CostEvent, nowMs int64) ProviderLim
 		ProviderID:  "opencode",
 		Label:       "OpenCode",
 		PlanType:    plan,
-		Primary:     windowFromUsed(percentUsed(fiveH, OpenCodeGoCaps.FiveHourUsd), 300, resetsAtFromResetInSec(nowMs, fiveResetIn)),
+		Primary:     windowFromUsed(percentUsed(fiveH, OpenCodeGoCaps.FiveHourUsd), 300, &fiveResetAt),
 		Secondary:   windowFromUsed(percentUsed(week, OpenCodeGoCaps.WeeklyUsd), 10080, resetsAtFromResetInSec(nowMs, weekResetIn)),
 		Tertiary:    windowFromUsed(percentUsed(monthSpend, OpenCodeGoCaps.MonthlyUsd), 30*24*60, resetsAtFromResetInSec(nowMs, monthResetIn)),
 		Source:      "opencode.db local cost (Go caps, calendar week/month)",

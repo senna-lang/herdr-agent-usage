@@ -74,6 +74,72 @@ func TestCheckProviderPrimaryLimits_NoRenotify(t *testing.T) {
 	}
 }
 
+func TestCheckProviderPrimaryLimitsStartsFreshRetryBudgetAfterRollover(t *testing.T) {
+	const oldNowMs = notifyNowMs - 5*60*60*1000
+	oldWindow := []ProviderLimits{notifyTestProvider(func(p *ProviderLimits) {
+		*p.Primary.ResetsAt = notifyResetsAt - 5*60*60
+		p.FetchedAtMs = oldNowMs
+	})}
+	freshWindow := []ProviderLimits{notifyTestProvider(nil)}
+
+	newPoll := func(t *testing.T) func(providers []ProviderLimits, nowMs int64, shown bool, wantCalls int) {
+		var current ProviderNotifyState
+		return func(providers []ProviderLimits, nowMs int64, shown bool, wantCalls int) {
+			t.Helper()
+			calls := 0
+			current = CheckProviderPrimaryLimits(providers, current, nowMs, func(_, _ string) bool {
+				calls++
+				return shown
+			}, defaultClaudeProfiles)
+			if calls != wantCalls {
+				t.Fatalf("poll at %d: delivery calls = %d, want %d", nowMs, calls, wantCalls)
+			}
+		}
+	}
+
+	t.Run("RecoversAndDeduplicates", func(t *testing.T) {
+		poll := newPoll(t)
+		for i := range int64(4) {
+			poll(oldWindow, oldNowMs+i*1000, false, 1)
+		}
+		poll(freshWindow, notifyNowMs, false, 1)
+		poll(freshWindow, notifyNowMs+1000, true, 1)
+		poll(freshWindow, notifyNowMs+2000, true, 0)
+	})
+
+	t.Run("ExhaustsAfterFiveFailures", func(t *testing.T) {
+		poll := newPoll(t)
+		for i := range int64(4) {
+			poll(oldWindow, oldNowMs+i*1000, false, 1)
+		}
+		for i := range int64(5) {
+			poll(freshWindow, notifyNowMs+i*1000, false, 1)
+		}
+		poll(freshWindow, notifyNowMs+5000, true, 0)
+	})
+
+	delayedWindow := []ProviderLimits{notifyTestProvider(func(p *ProviderLimits) {
+		*p.Primary.ResetsAt = notifyResetsAt - 60*60
+		p.FetchedAtMs = notifyNowMs - 1000
+	})}
+	t.Run("DelayedOldFailurePreservesCurrentWarning", func(t *testing.T) {
+		poll := newPoll(t)
+		poll(freshWindow, notifyNowMs, true, 1)
+		poll(delayedWindow, notifyNowMs+1000, false, 1)
+		poll(freshWindow, notifyNowMs+2000, true, 0)
+	})
+
+	t.Run("DelayedOldFailureDoesNotRestartCurrentBudget", func(t *testing.T) {
+		poll := newPoll(t)
+		for i := range int64(3) {
+			poll(freshWindow, notifyNowMs+i*1000, false, 1)
+		}
+		poll(delayedWindow, notifyNowMs+3000, false, 1)
+		poll(freshWindow, notifyNowMs+4000, false, 1)
+		poll(freshWindow, notifyNowMs+5000, true, 0)
+	})
+}
+
 func TestCheckProviderPrimaryLimits_IgnoresClaudeAndSecondary(t *testing.T) {
 	wm := 300
 	r := notifyResetsAt

@@ -411,6 +411,22 @@ func TestProviderLimitsFromGoCostEvents_WindowBoundaries(t *testing.T) {
 	}
 }
 
+func TestProviderLimitsFromGoCostEvents_PrimaryResetStableAcrossPolls(t *testing.T) {
+	created := time.Date(2026, 7, 15, 10, 0, 0, 500_000_000, time.UTC)
+	events := []CostEvent{{CreatedMs: created.UnixMilli(), CostUSD: 1, ProviderID: "opencode-go"}}
+	want := created.Add(5 * time.Hour).Unix()
+	for _, offset := range []time.Duration{time.Hour - time.Millisecond, time.Hour + time.Millisecond} {
+		nowMs := created.Add(offset).UnixMilli()
+		primary := ProviderLimitsFromGoCostEvents(events, nowMs).Primary
+		if primary == nil || primary.ResetsAt == nil {
+			t.Fatalf("poll at %d: window or reset missing: %+v", nowMs, primary)
+		}
+		if got := *primary.ResetsAt; got != want {
+			t.Errorf("poll at %d: reset=%d want %d", nowMs, got, want)
+		}
+	}
+}
+
 func TestRollingResetInSecFromEvents_Boundaries(t *testing.T) {
 	now := int64(1_000_000_000_000)
 	const h = 3600_000
@@ -422,7 +438,7 @@ func TestRollingResetInSecFromEvents_Boundaries(t *testing.T) {
 		{"no events", nil, 5 * 3600},
 		{"oldest exactly at window start", []int64{now - 5*h}, 0},
 		{"1ms before window start ignored", []int64{now - 5*h - 1}, 5 * 3600},
-		{"event at now ignored", []int64{now}, 5 * 3600},
+		{"event at now leaves full duration", []int64{now}, 5 * 3600},
 		{"oldest in-window event wins", []int64{now - h, now - 2*h}, 3 * 3600},
 	}
 	for _, c := range cases {
