@@ -192,18 +192,54 @@ json_string() {
   printf '"%s"' "$s"
 }
 
-# local.json tells the panel where its binary and config are. openCommand is
-# written only when AGENT_USAGE_OPEN_COMMAND is set, for a layout whose tab bar
-# is not agent-usage-tabs; otherwise the mod's own default applies.
+# local.json tells the panel where its binary and config are. The panel runs
+# inside herdr-app, a native application, so it needs host-form paths: on
+# Windows, the MSYS root (/c/…) is not a path the OS can exec or open, and
+# the same holds for the binary path herdr-app checks when a toast opens the
+# panel (openCommand). to_host_form converts an MSYS absolute path to the
+# native form (C:/…); elsewhere it is a no-op, so POSIX installs keep the
+# POSIX spellings. openCommand is written only when AGENT_USAGE_OPEN_COMMAND
+# is set, for a layout whose tab bar is not agent-usage-tabs; otherwise the
+# mod's own default applies.
+to_host_form() {
+	local p="$1"
+	case "$p" in
+		/[a-zA-Z]/*) printf '%s:%s' "$(echo "${p:1:1}" | tr '[:lower:]' '[:upper:]')" "${p:2}" ;;
+		*) printf '%s' "$p" ;;
+	esac
+}
 write_local_json() {
   local out="$1/local.json"
   {
-    printf '{\n  "binary": %s,\n  "configDir": %s' "$(json_string "$bin")" "$(json_string "$config_dir")"
+    printf '{\n  "binary": %s,\n  "configDir": %s' "$(json_string "$(to_host_form "$bin")")" "$(json_string "$(to_host_form "$config_dir")")"
     if [[ -n "${AGENT_USAGE_OPEN_COMMAND:-}" ]]; then
       printf ',\n  "openCommand": %s' "$(json_string "$AGENT_USAGE_OPEN_COMMAND")"
     fi
     printf '\n}\n'
   } > "$out"
+}
+
+# resolve_link_stubs DST_DIR SRC_DIR: inside a staged copy, fix files that git
+# wrote as symlink stubs because this checkout cannot materialize symlinks
+# (core.symlinks=false, the Windows default without developer mode). A stub
+# is a regular file whose whole content is a relative path (no newline) that
+# names an existing file under SRC_DIR; cp -RL copied it as that text verbatim.
+# Each such stub is replaced by a copy of the file it names, which is what a
+# materialized symlink plus cp -RL would have produced. Anything else — real
+# files, files with a newline, targets outside SRC_DIR or missing targets —
+# is left untouched.
+resolve_link_stubs() {
+  local dst_root="$1" src_root="$2" f text target
+  [[ -d "$src_root" ]] || return 0
+  while IFS= read -r -d '' f; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    text="$(cat "$f" 2>/dev/null)" || continue
+    [[ "$text" == */* && "$text" != *$'\n'* ]] || continue
+    target="$src_root/$text"
+    if [[ -f "$target" ]]; then
+      cp "$target" "$f"
+    fi
+  done < <(find "$dst_root" -type f -print0)
 }
 
 stage_app() {
@@ -216,6 +252,12 @@ stage_app() {
     if [[ -d "$src" ]]; then
       mkdir -p "$tmp"
       cp -RL "$src/." "$tmp/"
+      # On a checkout that cannot materialize symlinks (core.symlinks=false,
+      # the Windows default without developer mode), git writes a stub file
+      # holding the link text instead. cp -RL then copies that text as file
+      # content; a stub whose text points inside app/ is resolved to the
+      # real file, the way a materialized symlink would be.
+      resolve_link_stubs "$tmp" "$src"
       # herdr-app writes its own gpui-kit.d.ts / jsconfig.json into mod folders;
       # the mods' tests are not part of what gets installed.
       find "$tmp" -type f \( -name gpui-kit.d.ts -o -name jsconfig.json -o -name '*.test.js' \) -delete
