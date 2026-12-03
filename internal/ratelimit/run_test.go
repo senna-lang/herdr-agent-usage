@@ -55,3 +55,55 @@ func TestRunRateLimitCheckWithThresholdsInNotifiesWeeklyOnly(t *testing.T) {
 		t.Fatalf("notifications=%v, want [%s]", notifications, want)
 	}
 }
+
+func TestRunRateLimitCheckWithThresholdsInStartsFreshRetryBudgetAfterRollover(t *testing.T) {
+	const (
+		oldWindow   = `{"rate_limits":{"five_hour":{"used_percentage":90,"resets_at":1700001800}}}`
+		freshWindow = `{"rate_limits":{"five_hour":{"used_percentage":90,"resets_at":1700019800}}}`
+		oldNowMs    = 1_700_000_000_000
+		freshNowMs  = 1_700_001_801_000
+	)
+	newPoll := func(t *testing.T) func(input string, nowMs int64, shown bool, wantCalls int) {
+		dir := t.TempDir()
+		thresholds := []int{20}
+		return func(input string, nowMs int64, shown bool, wantCalls int) {
+			t.Helper()
+			calls := 0
+			RunRateLimitCheckWithThresholdsIn(dir, input, nowMs, thresholds, func(_, _ string) bool {
+				calls++
+				return shown
+			}, "")
+			if calls != wantCalls {
+				t.Fatalf("poll at %d: delivery calls = %d, want %d", nowMs, calls, wantCalls)
+			}
+		}
+	}
+
+	t.Run("RecoversAndDeduplicates", func(t *testing.T) {
+		poll := newPoll(t)
+		for i := range int64(4) {
+			poll(oldWindow, oldNowMs+i*1000, false, 1)
+		}
+		poll(freshWindow, freshNowMs, false, 1)
+		poll(freshWindow, freshNowMs+1000, true, 1)
+		poll(freshWindow, freshNowMs+2000, true, 0)
+	})
+
+	t.Run("ExhaustsAfterFiveFailures", func(t *testing.T) {
+		poll := newPoll(t)
+		for i := range int64(4) {
+			poll(oldWindow, oldNowMs+i*1000, false, 1)
+		}
+		for i := range int64(5) {
+			poll(freshWindow, freshNowMs+i*1000, false, 1)
+		}
+		poll(freshWindow, freshNowMs+5000, true, 0)
+	})
+
+	t.Run("DelayedOldFailurePreservesCurrentWarning", func(t *testing.T) {
+		poll := newPoll(t)
+		poll(freshWindow, freshNowMs, true, 1)
+		poll(oldWindow, freshNowMs+1000, false, 1)
+		poll(freshWindow, freshNowMs+2000, true, 0)
+	})
+}

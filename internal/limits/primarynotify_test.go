@@ -74,6 +74,27 @@ func TestCheckProviderPrimaryLimits_NoRenotify(t *testing.T) {
 	}
 }
 
+func TestCheckProviderPrimaryLimitsStartsFreshRetryBudgetAfterRollover(t *testing.T) {
+	provider := notifyTestProvider(nil)
+	providers := []ProviderLimits{provider}
+	current := ProviderNotifyState{
+		provider.ProviderID: &ratelimit.WindowState{
+			ResetsAt:             notifyNowMs/1000 - 60,
+			FailedNotifyAttempts: 4,
+		},
+	}
+	for attempt, shown := range []bool{false, true} {
+		calls := 0
+		current = CheckProviderPrimaryLimits(providers, current, notifyNowMs+int64(attempt)*1000, func(_, _ string) bool {
+			calls++
+			return shown
+		}, defaultClaudeProfiles)
+		if calls != 1 {
+			t.Fatalf("fresh-window attempt %d: delivery calls = %d, want 1", attempt+1, calls)
+		}
+	}
+}
+
 func TestCheckProviderPrimaryLimits_IgnoresClaudeAndSecondary(t *testing.T) {
 	wm := 300
 	r := notifyResetsAt
