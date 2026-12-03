@@ -24,7 +24,7 @@ func codexHome() string {
 	if v := os.Getenv("CODEX_HOME"); v != "" {
 		return v
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
 func isolateWatch(t *testing.T) {
@@ -193,10 +193,10 @@ func TestReleaseWatchLock_SerializesReclaimAfterOwnershipCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer guard.Close()
-		// Nonblocking flock makes this interleaving observable without
-		// depending on goroutine scheduling or a timer.
-		if err := unix.Flock(int(guard.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
-			t.Fatalf("contender entered between ownership check and unlink: %v", err)
+		// Nonblocking exclusive lock makes this interleaving observable
+		// without depending on goroutine scheduling or a timer.
+		if fsutil.TryLockExclusive(guard) {
+			t.Fatal("contender entered between ownership check and unlink")
 		}
 	})
 	replacement, ok := tryAcquireWatchLock(now.Add(watchLockStale + time.Second))

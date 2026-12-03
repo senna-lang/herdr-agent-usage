@@ -198,7 +198,7 @@ func codexHome() string {
 	if v := os.Getenv("CODEX_HOME"); v != "" {
 		return v
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".codex")
 }
 

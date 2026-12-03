@@ -61,7 +61,7 @@ func ResolveClaudeLimitsCachePath() string {
 	if v := os.Getenv("USAGEBAR_CLAUDE_LIMITS_PATH"); v != "" {
 		return v
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".claude", "herdr-usagebar", "claude-limits-latest.json")
 }
 

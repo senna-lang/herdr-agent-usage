@@ -71,7 +71,9 @@ export default class AgentUsage extends View {
   }
 
   usagebar(args) {
-    return exec("/usr/bin/env", [`HERDR_PLUGIN_CONFIG_DIR=${this.paths.configDir}`, this.paths.binary, ...args]);
+    // --config-dir instead of an env var: herdr-app's exec cannot pass
+    // environment variables, and /usr/bin/env does not exist on Windows.
+    return exec(this.paths.binary, ["--config-dir", this.paths.configDir, ...args]);
   }
 
   // A filter change invalidates a collect. A slow same-selection refresh still

@@ -56,16 +56,6 @@ func herdrBin() string {
 	return "herdr"
 }
 
-// isRunnableFile reports whether path names an existing regular file with an
-// executable bit set.
-func isRunnableFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	return info.Mode().Perm()&0o111 != 0
-}
-
 func spawnHerdr(args ...string) (stdout string, ok bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), spawnTimeout)
 	defer cancel()

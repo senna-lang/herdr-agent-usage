@@ -11,6 +11,7 @@
 package devin
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 )
@@ -23,7 +24,7 @@ func ResolveDevinDataDir() string {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		return regularDir(filepath.Join(xdg, "devin"))
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

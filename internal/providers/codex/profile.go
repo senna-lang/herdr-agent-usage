@@ -10,8 +10,7 @@
 package codex
 
 import (
-	"path/filepath"
-	"strings"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
 // DefaultProfileID is the provider id used for the single implicit profile.
@@ -55,20 +54,16 @@ func firstNonEmpty(values ...string) string {
 // resolved against the cwd — the Codex process cwd is the user's project,
 // while the plugin action cwd is unrelated.
 func normalizePath(path, home string) string {
-	if path == "" {
-		return ""
-	}
-	if home != "" && (path == "~" || strings.HasPrefix(path, "~/")) {
-		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
-	}
-	return filepath.Clean(path)
+	// CleanHostForm keeps a host-supplied Unix path in Unix form on every
+	// OS, so validation and comparison never flip its separators.
+	return fsutil.CleanHostForm(path, home)
 }
 
 func synthesizeDefaultProfile(home string, implicit bool) CodexProfile {
 	return CodexProfile{
 		ID:       DefaultProfileID,
 		Label:    DefaultProfileLabel,
-		Home:     filepath.Join(home, ".codex"),
+		Home:     fsutil.JoinHostForm(home, ".codex"),
 		Implicit: implicit,
 	}
 }
@@ -83,7 +78,7 @@ func resolveSpec(spec ProfileSpec, home string) CodexProfile {
 
 func validateSpec(spec ProfileSpec, home string, seenID, seenDir map[string]bool) (codexHome string, ok bool) {
 	codexHome = normalizePath(spec.CodexHome, home)
-	if spec.ID == "" || codexHome == "" || !filepath.IsAbs(codexHome) {
+	if spec.ID == "" || codexHome == "" || !fsutil.IsAbsHostForm(codexHome) {
 		return "", false
 	}
 	if seenID[spec.ID] || seenDir[codexHome] {
@@ -156,10 +151,10 @@ func ResolveActiveProfile(profiles []CodexProfile, codexHome, home string) (Code
 		return profiles[0], true
 	}
 	if codexHome == "" {
-		codexHome = filepath.Join(home, ".codex")
+		codexHome = fsutil.JoinHostForm(home, ".codex")
 	}
 	want := normalizePath(codexHome, home)
-	if !filepath.IsAbs(want) {
+	if !fsutil.IsAbsHostForm(want) {
 		return CodexProfile{}, false
 	}
 	for _, p := range profiles {

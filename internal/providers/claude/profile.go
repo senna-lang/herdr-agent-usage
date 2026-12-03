@@ -12,8 +12,7 @@
 package claude
 
 import (
-	"path/filepath"
-	"strings"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
 // DefaultProfileID is the provider id used for the single implicit profile.
@@ -50,17 +49,17 @@ type ClaudeProfile struct {
 
 // derivedLimitsCache is the per-config-dir limits cache path.
 func derivedLimitsCache(configDir string) string {
-	return filepath.Join(configDir, "herdr-usagebar", "claude-limits-latest.json")
+	return fsutil.JoinHostForm(configDir, "herdr-usagebar", "claude-limits-latest.json")
 }
 
 // derivedStateDir is the per-config-dir notify state dir.
 func derivedStateDir(configDir string) string {
-	return filepath.Join(configDir, "herdr-usagebar")
+	return fsutil.JoinHostForm(configDir, "herdr-usagebar")
 }
 
 // derivedProjectsRoot is the per-config-dir transcript projects root.
 func derivedProjectsRoot(configDir string) string {
-	return filepath.Join(configDir, "projects")
+	return fsutil.JoinHostForm(configDir, "projects")
 }
 
 // firstNonEmpty returns the first non-empty string, or "".
@@ -85,13 +84,9 @@ func firstNonEmpty(values ...string) string {
 // about the same profile. A relative config_dir is therefore rejected by
 // ResolveProfiles rather than kept and compared relatively (see validateSpec).
 func normalizePath(path, home string) string {
-	if path == "" {
-		return ""
-	}
-	if home != "" && (path == "~" || strings.HasPrefix(path, "~/")) {
-		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
-	}
-	return filepath.Clean(path)
+	// CleanHostForm keeps a host-supplied Unix path in Unix form on every
+	// OS, so validation and comparison never flip its separators.
+	return fsutil.CleanHostForm(path, home)
 }
 
 // synthesizeDefaultProfile builds the single implicit "claude" profile.
@@ -114,12 +109,12 @@ func normalizePath(path, home string) string {
 // got it wrong, so ResolveActiveProfile must still require a config-dir match
 // rather than absorb any CLAUDE_CONFIG_DIR into this profile's cache.
 func synthesizeDefaultProfile(env map[string]string, home string, implicit bool) ClaudeProfile {
-	configDir := filepath.Join(home, ".claude")
+	configDir := fsutil.JoinHostForm(home, ".claude")
 	return ClaudeProfile{
 		ID:           DefaultProfileID,
 		Label:        DefaultProfileLabel,
 		ConfigDir:    configDir,
-		JSONPath:     firstNonEmpty(env["CLAUDE_CONFIG_JSON"], filepath.Join(home, ".claude.json")),
+		JSONPath:     firstNonEmpty(env["CLAUDE_CONFIG_JSON"], fsutil.JoinHostForm(home, ".claude.json")),
 		LimitsCache:  firstNonEmpty(env["USAGEBAR_CLAUDE_LIMITS_PATH"], derivedLimitsCache(configDir)),
 		StateDir:     firstNonEmpty(env["USAGEBAR_STATE_DIR"], derivedStateDir(configDir)),
 		ProjectsRoot: firstNonEmpty(env["CLAUDE_PROJECTS_ROOT"], derivedProjectsRoot(configDir)),
@@ -138,10 +133,10 @@ func synthesizeDefaultProfile(env map[string]string, home string, implicit bool)
 // that same sibling file, not <config_dir>/.claude.json — the naive pattern
 // that holds for any other, genuinely separate config dir.
 func defaultJSONPathFor(configDir, home string) string {
-	if configDir == filepath.Join(home, ".claude") {
-		return filepath.Join(home, ".claude.json")
+	if configDir == fsutil.JoinHostForm(home, ".claude") {
+		return fsutil.JoinHostForm(home, ".claude.json")
 	}
-	return filepath.Join(configDir, ".claude.json")
+	return fsutil.JoinHostForm(configDir, ".claude.json")
 }
 
 // resolveSpec builds a concrete profile from one config entry. Env path
@@ -173,7 +168,7 @@ func resolveSpec(spec ProfileSpec, home string) ClaudeProfile {
 // ValidProfileSpecCount so the two can never disagree on what counts as valid.
 func validateSpec(spec ProfileSpec, home string, seenID, seenDir map[string]bool) (configDir string, ok bool) {
 	configDir = normalizePath(spec.ConfigDir, home)
-	if spec.ID == "" || configDir == "" || !filepath.IsAbs(configDir) {
+	if spec.ID == "" || configDir == "" || !fsutil.IsAbsHostForm(configDir) {
 		return "", false
 	}
 	if seenID[spec.ID] || seenDir[configDir] {
@@ -260,10 +255,10 @@ func ResolveActiveProfile(profiles []ClaudeProfile, configDir, home string) (Cla
 		return profiles[0], true
 	}
 	if configDir == "" {
-		configDir = filepath.Join(home, ".claude")
+		configDir = fsutil.JoinHostForm(home, ".claude")
 	}
 	want := normalizePath(configDir, home)
-	if !filepath.IsAbs(want) {
+	if !fsutil.IsAbsHostForm(want) {
 		return ClaudeProfile{}, false
 	}
 	for _, p := range profiles {

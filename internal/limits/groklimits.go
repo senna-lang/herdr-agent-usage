@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"math"
 	"os"
 	"os/exec"
@@ -90,7 +91,7 @@ func ResolveGrokAuthPath() string {
 	if home := os.Getenv("GROK_HOME"); home != "" {
 		return filepath.Join(home, "auth.json")
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".grok", "auth.json")
 }
 

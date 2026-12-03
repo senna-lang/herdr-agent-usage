@@ -5,6 +5,7 @@
 package setup
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,7 +27,7 @@ func ResolveHerdrConfigPath(env map[string]string) string {
 	if xdg := env["XDG_CONFIG_HOME"]; xdg != "" {
 		return filepath.Join(xdg, "herdr", "config.toml")
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".config", "herdr", "config.toml")
 }
 

@@ -15,6 +15,7 @@
 package antigravity
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 )
@@ -40,7 +41,7 @@ func StateDir() string {
 	if dir := os.Getenv("USAGEBAR_STATE_DIR"); dir != "" {
 		return dir
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

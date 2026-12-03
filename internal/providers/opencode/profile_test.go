@@ -4,7 +4,7 @@
 package opencode
 
 import (
-	"path/filepath"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"testing"
 )
 
@@ -15,7 +15,7 @@ func TestResolveProfiles_DefaultWhenNoSpecs(t *testing.T) {
 	if len(profiles) != 1 {
 		t.Fatalf("profile count = %d, want 1", len(profiles))
 	}
-	if got := profiles[0]; got.ID != DefaultProfileID || got.Label != DefaultProfileLabel || got.DataDir != filepath.Join(home, ".local", "share", "opencode") || !got.Implicit {
+	if got := profiles[0]; got.ID != DefaultProfileID || got.Label != DefaultProfileLabel || got.DataDir != fsutil.JoinHostForm(home, ".local", "share", "opencode") || !got.Implicit {
 		t.Fatalf("default profile = %+v", got)
 	}
 }
@@ -52,7 +52,7 @@ func TestResolveProfiles_InvalidEntriesCannotCaptureAnotherDataDir(t *testing.T)
 	if len(profiles) != 1 || profiles[0].Implicit {
 		t.Fatalf("profiles = %+v, want non-implicit fallback default", profiles)
 	}
-	if got := profiles[0].DataDir; got != filepath.Join(home, ".local", "share", "opencode") {
+	if got := profiles[0].DataDir; got != fsutil.JoinHostForm(home, ".local", "share", "opencode") {
 		t.Fatalf("fallback data dir = %q", got)
 	}
 }

@@ -11,6 +11,7 @@ package omp
 
 import (
 	"database/sql"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"math"
 	"os"
 	"path/filepath"
@@ -74,7 +75,7 @@ func writeUsageDB(t *testing.T, rows ...usageRow) string {
 }
 
 func TestResolveAgentDBPath(t *testing.T) {
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		t.Fatalf("user home dir: %v", err)
 	}

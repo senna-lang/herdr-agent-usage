@@ -89,10 +89,12 @@ func withClaudeProfileConfig(t *testing.T, id, configDir, jsonPath string) {
 	t.Helper()
 	pluginConfigDir := t.TempDir()
 	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", pluginConfigDir)
+	// TOML literal strings: Windows paths contain backslashes, which basic
+	// strings would treat as escapes.
 	toml := "[[claude.profiles]]\n" +
 		"id = \"" + id + "\"\n" +
-		"config_dir = \"" + configDir + "\"\n" +
-		"claude_json_path = \"" + jsonPath + "\"\n"
+		"config_dir = '" + configDir + "'\n" +
+		"claude_json_path = '" + jsonPath + "'\n"
 	writeFile(t, filepath.Join(pluginConfigDir, "config.toml"), toml)
 }
 
@@ -324,14 +326,16 @@ func TestIO_MultipleClaudeProfiles_IndependentBilling(t *testing.T) {
 
 	pluginConfigDir := t.TempDir()
 	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", pluginConfigDir)
+	// TOML literal strings: Windows paths contain backslashes, which basic
+	// strings would treat as escapes.
 	toml := "[[claude.profiles]]\n" +
 		"id = \"claude\"\n" +
-		"config_dir = \"" + configDirA + "\"\n" +
-		"claude_json_path = \"" + jsonPathA + "\"\n\n" +
+		"config_dir = '" + configDirA + "'\n" +
+		"claude_json_path = '" + jsonPathA + "'\n\n" +
 		"[[claude.profiles]]\n" +
 		"id = \"claude-secondary\"\n" +
-		"config_dir = \"" + configDirB + "\"\n" +
-		"claude_json_path = \"" + jsonPathB + "\"\n"
+		"config_dir = '" + configDirB + "'\n" +
+		"claude_json_path = '" + jsonPathB + "'\n"
 	writeFile(t, filepath.Join(pluginConfigDir, "config.toml"), toml)
 
 	// Profile A: Bedrock deployment env -> pay-as-you-go.

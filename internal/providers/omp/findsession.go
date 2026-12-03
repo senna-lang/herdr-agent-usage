@@ -6,6 +6,7 @@
 package omp
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +36,7 @@ func EncodeOMPSessionDir(cwd string) string {
 		return ""
 	}
 	cleaned := filepath.Clean(cwd)
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err == nil && home != "" {
 		home = filepath.Clean(home)
 		if cleaned == home {
@@ -53,7 +54,7 @@ func piSessionsRoot() string {
 	if v := os.Getenv("PI_SESSIONS_ROOT"); v != "" {
 		return v
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}
@@ -64,7 +65,7 @@ func ompSessionsRoot() string {
 	if v := os.Getenv("OMP_SESSIONS_ROOT"); v != "" {
 		return v
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

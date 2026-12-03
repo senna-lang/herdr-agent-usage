@@ -43,11 +43,7 @@ func isolateHostEnv(t *testing.T, configTOML string, usedPercent int) (herdrCall
 
 	herdrCalled = filepath.Join(home, "herdr-called")
 	t.Setenv("USAGEBAR_TEST_HERDR_LOG", herdrCalled)
-	herdr := filepath.Join(home, "herdr")
-	script := "#!/bin/sh\nprintf 'called\\n' >> \"$USAGEBAR_TEST_HERDR_LOG\"\nexit 1\n"
-	if err := os.WriteFile(herdr, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	herdr := writeFakeHerdr(t, home, "herdr", "#!/bin/sh\nprintf 'called\\n' >> \"$USAGEBAR_TEST_HERDR_LOG\"\nexit 1\n")
 	t.Setenv("HERDR_BIN_PATH", herdr)
 
 	cache := limits.ResolvedClaudeProfiles()[0].LimitsCache

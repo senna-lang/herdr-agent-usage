@@ -10,7 +10,7 @@
 package setup
 
 import (
-	"path/filepath"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"strings"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/providers"
@@ -46,7 +46,7 @@ func claudeProfileReportLines(specs []claude.ProfileSpec, profiles []claude.Clau
 		}
 	}
 
-	defaultDir := filepath.Join(home, ".claude")
+	defaultDir := fsutil.JoinHostForm(home, ".claude")
 	lines := []string{"· claude profiles: " + itoa(len(profiles)) + " configured"}
 	coversDefault := false
 	for _, p := range profiles {
@@ -89,7 +89,7 @@ func codexProfileReportLines(specs []codex.ProfileSpec, profiles []codex.CodexPr
 		}
 	}
 
-	defaultDir := filepath.Join(home, ".codex")
+	defaultDir := fsutil.JoinHostForm(home, ".codex")
 	lines := []string{"· codex profiles: " + itoa(len(profiles)) + " configured"}
 	coversDefault := false
 	for _, p := range profiles {
@@ -129,7 +129,7 @@ func grokProfileReportLines(specs []grok.ProfileSpec, profiles []grok.GrokProfil
 		}
 	}
 
-	defaultHome := filepath.Join(home, ".grok")
+	defaultHome := fsutil.JoinHostForm(home, ".grok")
 	lines := []string{"· grok profiles: " + itoa(len(profiles)) + " configured"}
 	coversDefault := false
 	for _, profile := range profiles {
@@ -169,9 +169,9 @@ func openCodeProfileReportLines(specs []opencode.ProfileSpec, profiles []opencod
 		}
 	}
 
-	defaultDataDir := filepath.Join(home, ".local", "share", "opencode")
+	defaultDataDir := fsutil.JoinHostForm(home, ".local", "share", "opencode")
 	if xdg := env["XDG_DATA_HOME"]; xdg != "" {
-		defaultDataDir = filepath.Join(xdg, "opencode")
+		defaultDataDir = fsutil.JoinHostForm(xdg, "opencode")
 	}
 	lines := []string{"· opencode profiles: " + itoa(len(profiles)) + " configured"}
 	coversDefault := false

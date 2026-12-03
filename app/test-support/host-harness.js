@@ -61,8 +61,10 @@ function chain() {
   return proxy;
 }
 
-// Current panel: exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=...", binary, ...args]).
-// A later host may pass exec(binary, args, { env }). Both are accepted here.
+// Current panel: exec(binary, ["--config-dir", dir, ...args]). A later host
+// may pass exec(binary, args, { env }); the older shape
+// exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=...", binary, ...args]) is
+// still accepted. All are normalized to { binary, args, env }.
 export function parseExec(command, args, options = {}) {
   const argv = [command, ...(Array.isArray(args) ? args : args == null ? [] : [args])];
   const env = { ...(options?.env ?? {}) };
@@ -75,6 +77,11 @@ export function parseExec(command, args, options = {}) {
       continue;
     }
     words.push(part);
+  }
+  const dash = words.indexOf("--config-dir");
+  if (dash >= 0 && dash + 1 < words.length && words[dash + 1] !== "collect" && words[dash + 1] !== "notify") {
+    env.HERDR_PLUGIN_CONFIG_DIR = words[dash + 1];
+    words.splice(dash, 2);
   }
   let binary = "";
   let cmdArgs = words;

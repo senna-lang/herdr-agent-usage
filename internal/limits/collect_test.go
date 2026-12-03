@@ -177,10 +177,10 @@ func TestDefaultCollectOptions_MultiProfileGroupsEveryProfileUnderClaude(t *test
 	toml := "[[claude.profiles]]\n" +
 		"id = \"claude\"\n" +
 		"label = \"My Work Account\"\n" +
-		"config_dir = \"" + dirLabeled + "\"\n\n" +
+		"config_dir = '" + dirLabeled + "'\n\n" +
 		"[[claude.profiles]]\n" +
 		"id = \"claude-secondary\"\n" +
-		"config_dir = \"" + dirUnlabeled + "\"\n"
+		"config_dir = '" + dirUnlabeled + "'\n"
 	if err := os.WriteFile(filepath.Join(pluginConfigDir, "config.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -311,10 +311,10 @@ func TestDefaultCollectOptions_MultiProfileGroupsEveryProfileUnderCodex(t *testi
 	toml := "[[codex.profiles]]\n" +
 		"id = \"codex\"\n" +
 		"label = \"personal\"\n" +
-		"codex_home = \"" + dirPersonal + "\"\n\n" +
+		"codex_home = '" + dirPersonal + "'\n\n" +
 		"[[codex.profiles]]\n" +
 		"id = \"dev\"\n" +
-		"codex_home = \"" + dirDev + "\"\n"
+		"codex_home = '" + dirDev + "'\n"
 	if err := os.WriteFile(filepath.Join(pluginConfigDir, "config.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -523,9 +523,9 @@ func TestWatchDirs_ListsCodexSessionsAndWatchFilesListsClaudeCaches(t *testing.T
 	t.Setenv("HOME", home)
 	work, codexHome := filepath.Join(home, ".claude-work"), filepath.Join(home, ".codex-dev")
 	personal := filepath.Join(home, ".claude")
-	toml := "[[claude.profiles]]\nid = \"claude\"\nconfig_dir = \"" + personal + "\"\n\n" +
-		"[[claude.profiles]]\nid = \"work\"\nconfig_dir = \"" + work + "\"\n\n" +
-		"[[codex.profiles]]\nid = \"dev\"\ncodex_home = \"" + codexHome + "\"\n"
+	toml := "[[claude.profiles]]\nid = \"claude\"\nconfig_dir = '" + personal + "'\n\n" +
+		"[[claude.profiles]]\nid = \"work\"\nconfig_dir = '" + work + "'\n\n" +
+		"[[codex.profiles]]\nid = \"dev\"\ncodex_home = '" + codexHome + "'\n"
 	if err := os.WriteFile(filepath.Join(pluginConfigDir, "config.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}

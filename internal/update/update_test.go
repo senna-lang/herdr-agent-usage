@@ -59,9 +59,7 @@ if [ "$1" = pane ] && [ "$2" = report-metadata ]; then
   printf '%s\n' "$*" >> "$REVIEW_METADATA_LOG"
 fi
 `
-	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	binPath = writeFakeHerdr(t, root, "fake-herdr", script)
 	t.Setenv("HERDR_PANE_ID", "test-pane")
 	t.Setenv("HERDR_BIN_PATH", binPath)
 	t.Setenv("REVIEW_METADATA_LOG", logPath)
@@ -112,9 +110,7 @@ if [ "$1" = pane ] && [ "$2" = report-metadata ]; then
   printf '%s\n' "$*" >> "$REVIEW_METADATA_LOG"
 fi
 `
-	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	binPath = writeFakeHerdr(t, root, "fake-herdr", script)
 	t.Setenv("HERDR_BIN_PATH", binPath)
 	t.Setenv("REVIEW_METADATA_LOG", logPath)
 	t.Setenv("HERMES_HOME", root)
@@ -421,9 +417,7 @@ if [ "$1" = pane ] && [ "$2" = report-metadata ]; then
   printf '%s\n' "$*" >> "$REVIEW_METADATA_LOG"
 fi
 `
-			if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			binPath = writeFakeHerdr(t, root, "fake-herdr", script)
 			t.Setenv("HERDR_BIN_PATH", binPath)
 			t.Setenv("REVIEW_METADATA_LOG", logPath)
 			t.Setenv("HOME", root)

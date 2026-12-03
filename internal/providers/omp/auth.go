@@ -3,6 +3,7 @@ package omp
 import (
 	"database/sql"
 	"encoding/json"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ func CredentialType(provider string) string {
 // PiCredentialType reads only the credential kind from Pi's auth.json. Pi
 // stores provider entries as JSON objects; tokens are intentionally ignored.
 func PiCredentialType(provider string) string {
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

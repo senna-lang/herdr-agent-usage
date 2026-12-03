@@ -7,7 +7,6 @@ package main
 import (
 	"bytes"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,10 +79,7 @@ func TestResolveCwdFallbackChain(t *testing.T) {
 	}
 	// Every subtest reuses this one executable: macOS scans each new executable
 	// on first exec, so a shim per subtest adds a scan per subtest.
-	herdr := filepath.Join(t.TempDir(), "herdr")
-	if err := os.WriteFile(herdr, []byte(herdrReplyStub), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	herdr := writeFakeHerdr(t, t.TempDir(), "herdr", herdrReplyStub)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			herdrCalled := isolateHostEnv(t, "", 0)

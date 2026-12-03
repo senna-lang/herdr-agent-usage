@@ -64,7 +64,7 @@ func ReadSnapshot(sessionsDir, sessionID string) (Snapshot, error) {
 
 func readSnapshotFile(path string) (Snapshot, error) {
 	var snap Snapshot
-	raw, err := os.ReadFile(path)
+	raw, err := fsutil.ReadFileShared(path)
 	if err != nil {
 		return snap, err
 	}

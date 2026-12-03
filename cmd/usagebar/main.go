@@ -7,10 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/herdrcli"
@@ -29,6 +27,17 @@ import (
 var version = "0.1.0-dev"
 
 func main() {
+	// A global --config-dir names the plugin config dir on hosts that cannot
+	// pass environment variables with exec (herdr-app on Windows): it is the
+	// same value HERDR_PLUGIN_CONFIG_DIR carries.
+	if len(os.Args) > 3 && os.Args[1] == "--config-dir" {
+		if os.Args[2] == "" {
+			fmt.Fprintln(os.Stderr, "--config-dir requires a value")
+			os.Exit(2)
+		}
+		_ = os.Setenv("HERDR_PLUGIN_CONFIG_DIR", os.Args[2])
+		os.Args = append(os.Args[:1], os.Args[3:]...)
+	}
 	limits.SetShowNotification(herdrcli.ShowNotification)
 	config := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(environment()))
 	limits.SetSidebarBars(config.SidebarBars)
@@ -105,6 +114,9 @@ func printUsage(w *os.File) {
 
 Usage:
   usagebar status|update [--force]   Update sidebar metadata tokens for HERDR_PANE_ID
+  usagebar --config-dir DIR COMMAND   Plugin config dir for hosts whose exec
+                                     cannot pass env vars (same value as
+                                     HERDR_PLUGIN_CONFIG_DIR)
   usagebar startup                   Restore tokens for every open agent pane
   usagebar watch                     Idle $limit refresh while the limits pane is closed
   usagebar limits|panel              Interactive limits panel (q quit, r refresh)
@@ -492,8 +504,8 @@ func runLimitsPane(args []string) error {
 	// SIGWINCH: instant layout-only repaint (debounced full refresh after drag
 	// ends). The goroutine only signals; painting stays on the main loop.
 	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
-	defer signal.Stop(winch)
+	notifyResize(winch)
+	defer stopResize(winch)
 
 	resizeQuick := make(chan struct{}, 1)
 	resizeFull := make(chan struct{}, 1)
@@ -625,7 +637,7 @@ func startIdleWatch() {
 	}
 	cmd := exec.Command(exe, "watch")
 	cmd.Env = os.Environ()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detachChild(cmd)
 	_ = cmd.Start()
 }
 

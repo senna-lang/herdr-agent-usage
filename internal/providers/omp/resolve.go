@@ -20,7 +20,7 @@ func expandHome(path string) string {
 		return ""
 	}
 	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
+		home, err := fsutil.UserHomeDir()
 		if err != nil {
 			return path
 		}

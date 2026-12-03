@@ -149,10 +149,7 @@ func TestCollectQuotasOnly(t *testing.T) {
 			marker := filepath.Join(home, "herdr-called")
 			t.Setenv("USAGEBAR_TEST_HERDR_LOG", marker)
 			t.Setenv("USAGEBAR_TEST_HERDR_REPLY", tc.herdrReply)
-			herdr := filepath.Join(home, "herdr")
-			if err := os.WriteFile(herdr, []byte("#!/bin/sh\nprintf 'called\\n' >> \"$USAGEBAR_TEST_HERDR_LOG\"\nif [ -n \"$USAGEBAR_TEST_HERDR_REPLY\" ]; then printf '%s\\n' \"$USAGEBAR_TEST_HERDR_REPLY\"; exit 0; fi\nexit 1\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			herdr := writeFakeHerdr(t, home, "herdr", "#!/bin/sh\nprintf 'called\\n' >> \"$USAGEBAR_TEST_HERDR_LOG\"\nif [ -n \"$USAGEBAR_TEST_HERDR_REPLY\" ]; then printf '%s\\n' \"$USAGEBAR_TEST_HERDR_REPLY\"; exit 0; fi\nexit 1\n")
 			t.Setenv("HERDR_BIN_PATH", herdr)
 			cache := limits.ResolvedClaudeProfiles()[0].LimitsCache
 			if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {

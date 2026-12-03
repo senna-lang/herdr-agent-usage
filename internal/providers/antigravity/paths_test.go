@@ -4,7 +4,7 @@
 package antigravity
 
 import (
-	"os"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"path/filepath"
 	"testing"
 )
@@ -23,7 +23,7 @@ func TestStateDir_UsagebarOverrideWins(t *testing.T) {
 func TestStateDir_DoesNotFollowAntigravityConfigDir(t *testing.T) {
 	t.Setenv("USAGEBAR_STATE_DIR", "")
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "/custom/antigravity")
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		t.Skip("no home directory")
 	}
@@ -36,7 +36,7 @@ func TestStateDir_DoesNotFollowAntigravityConfigDir(t *testing.T) {
 func TestStateDir_DefaultsUnderHome(t *testing.T) {
 	t.Setenv("USAGEBAR_STATE_DIR", "")
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		t.Skip("no home directory")
 	}

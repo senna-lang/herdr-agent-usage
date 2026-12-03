@@ -9,12 +9,9 @@ package ratelimit
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
@@ -33,7 +30,7 @@ func baseDir() string {
 		_ = fsutil.MkdirPrivate(v)
 		return v
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	dir := filepath.Join(home, ".claude", "herdr-usagebar")
 	_ = fsutil.MkdirPrivate(dir)
 	return dir
@@ -89,19 +86,13 @@ func acquireLock(dir string) (release func(), ok bool) {
 	if err != nil {
 		return nil, false
 	}
-	fd := int(f.Fd())
 	deadline := time.Now().Add(lockTimeout)
 	for {
-		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
+		if fsutil.TryLockExclusive(f) {
 			return func() {
-				_ = unix.Flock(fd, unix.LOCK_UN)
+				fsutil.UnlockExclusive(f)
 				_ = f.Close()
 			}, true
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
-			_ = f.Close()
-			return nil, false
 		}
 		if time.Now().After(deadline) {
 			_ = f.Close()

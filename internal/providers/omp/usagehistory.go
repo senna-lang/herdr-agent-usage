@@ -14,6 +14,7 @@ package omp
 
 import (
 	"database/sql"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +49,7 @@ func ResolveAgentDBPath() string {
 	if override := strings.TrimSpace(os.Getenv("USAGEBAR_OMP_AGENT_DB")); override != "" {
 		return override
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

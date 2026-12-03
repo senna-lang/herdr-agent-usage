@@ -9,6 +9,7 @@
 package setup
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"slices"
@@ -179,7 +180,7 @@ func ResolvePluginConfigDir(env map[string]string) string {
 	if xdg := env["XDG_CONFIG_HOME"]; xdg != "" {
 		return filepath.Join(xdg, "herdr", "plugins", "config", "usagebar")
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".config", "herdr", "plugins", "config", "usagebar")
 }
 
@@ -389,7 +390,7 @@ func SeedPluginConfigIfMissing(configDir string) bool {
 // routing) and the read side (panel/sidebar/notify).
 func ResolveClaudeProfiles(env map[string]string) []claude.ClaudeProfile {
 	cfg := LoadPluginConfig(ResolvePluginConfigDir(env))
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return claude.ResolveProfiles(cfg.ClaudeProfiles, env, home)
 }
 
@@ -399,7 +400,7 @@ func ResolveClaudeProfiles(env map[string]string) []claude.ClaudeProfile {
 // returned alongside so a caller can report an unmatched config dir.
 func ResolveActiveClaudeProfile(env map[string]string) (claude.ClaudeProfile, []claude.ClaudeProfile, bool) {
 	profiles := ResolveClaudeProfiles(env)
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	profile, ok := claude.ResolveActiveProfile(profiles, env["CLAUDE_CONFIG_DIR"], home)
 	return profile, profiles, ok
 }
@@ -409,7 +410,7 @@ func ResolveActiveClaudeProfile(env map[string]string) (claude.ClaudeProfile, []
 // default when none are configured).
 func ResolveCodexProfiles(env map[string]string) []codex.CodexProfile {
 	cfg := LoadPluginConfig(ResolvePluginConfigDir(env))
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return codex.ResolveProfiles(cfg.CodexProfiles, env, home)
 }
 
@@ -417,20 +418,20 @@ func ResolveCodexProfiles(env map[string]string) []codex.CodexProfile {
 // CODEX_HOME. Empty CODEX_HOME means the default ~/.codex account.
 func ResolveActiveCodexProfile(env map[string]string) (codex.CodexProfile, []codex.CodexProfile, bool) {
 	profiles := ResolveCodexProfiles(env)
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	profile, ok := codex.ResolveActiveProfile(profiles, env["CODEX_HOME"], home)
 	return profile, profiles, ok
 }
 
 func ResolveGrokProfiles(env map[string]string) []grok.GrokProfile {
 	cfg := LoadPluginConfig(ResolvePluginConfigDir(env))
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return grok.ResolveProfiles(cfg.GrokProfiles, env, home)
 }
 
 func ResolveOpenCodeProfiles(env map[string]string) []opencode.OpenCodeProfile {
 	cfg := LoadPluginConfig(ResolvePluginConfigDir(env))
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return opencode.ResolveProfiles(cfg.OpenCodeProfiles, env, home)
 }
 

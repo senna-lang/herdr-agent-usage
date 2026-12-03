@@ -4,7 +4,7 @@
 package grok
 
 import (
-	"path/filepath"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"testing"
 )
 
@@ -15,7 +15,7 @@ func TestResolveProfiles_DefaultWhenNoSpecs(t *testing.T) {
 	if len(profiles) != 1 {
 		t.Fatalf("profile count = %d, want 1", len(profiles))
 	}
-	if got := profiles[0]; got.ID != DefaultProfileID || got.Label != DefaultProfileLabel || got.Home != filepath.Join(home, ".grok") || !got.Implicit {
+	if got := profiles[0]; got.ID != DefaultProfileID || got.Label != DefaultProfileLabel || got.Home != fsutil.JoinHostForm(home, ".grok") || !got.Implicit {
 		t.Fatalf("default profile = %+v", got)
 	}
 }
@@ -44,7 +44,7 @@ func TestResolveProfiles_InvalidEntriesCannotCaptureAnotherHome(t *testing.T) {
 	if len(profiles) != 1 || profiles[0].Implicit {
 		t.Fatalf("profiles = %+v, want non-implicit fallback default", profiles)
 	}
-	if got := profiles[0].Home; got != filepath.Join(home, ".grok") {
+	if got := profiles[0].Home; got != fsutil.JoinHostForm(home, ".grok") {
 		t.Fatalf("fallback home = %q", got)
 	}
 }
@@ -78,7 +78,7 @@ func TestResolveProfiles_TildeAndInvalidSpecsKeepOnlyDistinctValidHomes(t *testi
 	if len(profiles) != 2 {
 		t.Fatalf("profile count = %d, want 2", len(profiles))
 	}
-	if got := profiles[0]; got.ID != "tilde" || got.Home != filepath.Join(home, "profiles", "tilde") || got.Implicit {
+	if got := profiles[0]; got.ID != "tilde" || got.Home != fsutil.JoinHostForm(home, "profiles", "tilde") || got.Implicit {
 		t.Fatalf("tilde profile = %+v", got)
 	}
 	if got := profiles[1]; got.ID != "absolute" || got.Home != "/profiles/absolute" || got.Implicit {

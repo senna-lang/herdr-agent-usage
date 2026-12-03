@@ -22,7 +22,7 @@ func projectsRoot() string {
 	if v := os.Getenv("CLAUDE_PROJECTS_ROOT"); v != "" {
 		return v
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

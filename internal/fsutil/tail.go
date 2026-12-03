@@ -6,6 +6,7 @@ package fsutil
 import (
 	"io"
 	"os"
+	"syscall"
 )
 
 // ReadLastNLines reads up to maxBytes from the end of path and splits on newlines.
@@ -13,6 +14,12 @@ func ReadLastNLines(path string, maxBytes int) ([]string, error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil, err
+	}
+	if st.IsDir() {
+		// Windows lets a directory be opened for read and yields EOF
+		// where Unix returns EISDIR; reject it explicitly so every
+		// platform reports a read error.
+		return nil, &os.PathError{Op: "read", Path: path, Err: syscall.EISDIR}
 	}
 	size := st.Size()
 	start := size - int64(maxBytes)

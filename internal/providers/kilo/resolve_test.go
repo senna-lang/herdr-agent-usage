@@ -11,6 +11,8 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"testing"
 	"time"
 )
@@ -339,7 +341,7 @@ func TestResolveUsage_CwdFallbackStaysInsideTheDirectoryTree(t *testing.T) {
 	})
 	t.Run("a wildcard in the path is a literal", func(t *testing.T) {
 		for _, directory := range []string{"/my_repo", "/100%done"} {
-			useStore(t, writeSessions(t, filepath.Join(directory, "nested")))
+			useStore(t, writeSessions(t, fsutil.JoinHostForm(directory, "nested")))
 			if usage := ResolveUsageForKilo(strPtr("ses_gone"), strPtr(directory)); usage == nil {
 				t.Fatalf("%s: a descendant of a wildcarded path did not resolve", directory)
 			}

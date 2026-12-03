@@ -15,6 +15,7 @@
 package kilo
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 )
@@ -34,7 +35,7 @@ func ResolveKiloDBPath() string {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		base = filepath.Join(xdg, dataDirName)
 	} else {
-		home, err := os.UserHomeDir()
+		home, err := fsutil.UserHomeDir()
 		if err != nil {
 			return ""
 		}
@@ -57,7 +58,7 @@ func ResolveKiloAuthPath() string {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		return regularFile(filepath.Join(xdg, dataDirName, "auth.json"))
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}
@@ -77,7 +78,7 @@ func ResolveKiloModelsPath() string {
 	if xdg := os.Getenv("XDG_CACHE_HOME"); xdg != "" {
 		base = filepath.Join(xdg, dataDirName)
 	} else {
-		home, err := os.UserHomeDir()
+		home, err := fsutil.UserHomeDir()
 		if err != nil {
 			return ""
 		}
@@ -102,7 +103,7 @@ func DataDir() string {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		return filepath.Join(xdg, dataDirName)
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

@@ -18,7 +18,7 @@ func historyBaseDir() string {
 }
 
 func userHome() string {
-	h, _ := os.UserHomeDir()
+	h, _ := fsutil.UserHomeDir()
 	return h
 }
 

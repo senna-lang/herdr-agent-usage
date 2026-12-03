@@ -4,7 +4,7 @@
 package claude
 
 import (
-	"path/filepath"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"testing"
 )
 
@@ -18,20 +18,20 @@ func TestResolveProfiles_DefaultWhenNoSpecs(t *testing.T) {
 	if p.ID != "claude" || p.Label != "Claude" {
 		t.Fatalf("id/label = %q/%q", p.ID, p.Label)
 	}
-	if p.ConfigDir != filepath.Join(home, ".claude") {
+	if p.ConfigDir != fsutil.JoinHostForm(home, ".claude") {
 		t.Fatalf("configDir = %q", p.ConfigDir)
 	}
 	// Byte-identical to historical defaults.
-	if p.LimitsCache != filepath.Join(home, ".claude", "herdr-usagebar", "claude-limits-latest.json") {
+	if p.LimitsCache != fsutil.JoinHostForm(home, ".claude", "herdr-usagebar", "claude-limits-latest.json") {
 		t.Fatalf("limitsCache = %q", p.LimitsCache)
 	}
-	if p.StateDir != filepath.Join(home, ".claude", "herdr-usagebar") {
+	if p.StateDir != fsutil.JoinHostForm(home, ".claude", "herdr-usagebar") {
 		t.Fatalf("stateDir = %q", p.StateDir)
 	}
-	if p.ProjectsRoot != filepath.Join(home, ".claude", "projects") {
+	if p.ProjectsRoot != fsutil.JoinHostForm(home, ".claude", "projects") {
 		t.Fatalf("projectsRoot = %q", p.ProjectsRoot)
 	}
-	if p.JSONPath != filepath.Join(home, ".claude.json") {
+	if p.JSONPath != fsutil.JoinHostForm(home, ".claude.json") {
 		t.Fatalf("jsonPath = %q", p.JSONPath)
 	}
 }
@@ -67,13 +67,13 @@ func TestResolveProfiles_DefaultIgnoresConfigDirEnv(t *testing.T) {
 	// write different files for the same unconfigured account.
 	home := "/home/u"
 	p := ResolveProfiles(nil, map[string]string{"CLAUDE_CONFIG_DIR": "/alt/cfg"}, home)[0]
-	if p.ConfigDir != filepath.Join(home, ".claude") {
+	if p.ConfigDir != fsutil.JoinHostForm(home, ".claude") {
 		t.Fatalf("configDir must ignore CLAUDE_CONFIG_DIR, got %q", p.ConfigDir)
 	}
-	if p.LimitsCache != filepath.Join(home, ".claude", "herdr-usagebar", "claude-limits-latest.json") {
+	if p.LimitsCache != fsutil.JoinHostForm(home, ".claude", "herdr-usagebar", "claude-limits-latest.json") {
 		t.Fatalf("limitsCache = %q", p.LimitsCache)
 	}
-	if p.ProjectsRoot != filepath.Join(home, ".claude", "projects") {
+	if p.ProjectsRoot != fsutil.JoinHostForm(home, ".claude", "projects") {
 		t.Fatalf("projectsRoot = %q", p.ProjectsRoot)
 	}
 }
@@ -90,10 +90,10 @@ func TestResolveProfiles_MultipleProfiles(t *testing.T) {
 	if profiles[1].Label != "claude-m" {
 		t.Fatalf("label default = %q", profiles[1].Label)
 	}
-	if profiles[1].JSONPath != filepath.Join("/b", ".claude.json") {
+	if profiles[1].JSONPath != fsutil.JoinHostForm("/b", ".claude.json") {
 		t.Fatalf("jsonPath default = %q", profiles[1].JSONPath)
 	}
-	if profiles[0].LimitsCache != filepath.Join("/a", "herdr-usagebar", "claude-limits-latest.json") {
+	if profiles[0].LimitsCache != fsutil.JoinHostForm("/a", "herdr-usagebar", "claude-limits-latest.json") {
 		t.Fatalf("limitsCache = %q", profiles[0].LimitsCache)
 	}
 }
@@ -191,8 +191,8 @@ func TestResolveActiveProfile_UnsetConfigDirMatchesDefaultDirProfile(t *testing.
 	// account and must match the profile declaring that dir.
 	home := "/home/u"
 	specs := []ProfileSpec{
-		{ID: "base", ConfigDir: filepath.Join(home, ".claude")},
-		{ID: "dev", ConfigDir: filepath.Join(home, ".claude-dev")},
+		{ID: "base", ConfigDir: fsutil.JoinHostForm(home, ".claude")},
+		{ID: "dev", ConfigDir: fsutil.JoinHostForm(home, ".claude-dev")},
 	}
 	profiles := ResolveProfiles(specs, map[string]string{}, home)
 	p, ok := ResolveActiveProfile(profiles, "", home)
@@ -204,8 +204,8 @@ func TestResolveActiveProfile_UnsetConfigDirMatchesDefaultDirProfile(t *testing.
 func TestResolveActiveProfile_UnsetConfigDirWithoutDefaultDirProfileSkips(t *testing.T) {
 	home := "/home/u"
 	specs := []ProfileSpec{
-		{ID: "dev", ConfigDir: filepath.Join(home, ".claude-dev")},
-		{ID: "work", ConfigDir: filepath.Join(home, ".claude-work")},
+		{ID: "dev", ConfigDir: fsutil.JoinHostForm(home, ".claude-dev")},
+		{ID: "work", ConfigDir: fsutil.JoinHostForm(home, ".claude-work")},
 	}
 	profiles := ResolveProfiles(specs, map[string]string{}, home)
 	if _, ok := ResolveActiveProfile(profiles, "", home); ok {
@@ -220,7 +220,7 @@ func TestResolveActiveProfile_TildeProfileMatchesAbsoluteConfigDir(t *testing.T)
 		{ID: "dev", ConfigDir: "~/.claude-dev"},
 	}
 	profiles := ResolveProfiles(specs, map[string]string{}, home)
-	p, ok := ResolveActiveProfile(profiles, filepath.Join(home, ".claude-dev"), home)
+	p, ok := ResolveActiveProfile(profiles, fsutil.JoinHostForm(home, ".claude-dev"), home)
 	if !ok || p.ID != "dev" {
 		t.Fatalf("tilde config_dir must match absolute env: ok=%v id=%q", ok, p.ID)
 	}
@@ -246,10 +246,10 @@ func TestResolveActiveProfile_SingleConfiguredProfileStillRequiresMatch(t *testi
 	// one account's usage as another's is worse than recording nothing.
 	home := "/home/u"
 	profiles := ResolveProfiles([]ProfileSpec{{ID: "dev", ConfigDir: "~/.claude-dev"}}, map[string]string{}, home)
-	if _, ok := ResolveActiveProfile(profiles, filepath.Join(home, ".claude-other"), home); ok {
+	if _, ok := ResolveActiveProfile(profiles, fsutil.JoinHostForm(home, ".claude-other"), home); ok {
 		t.Fatal("single configured profile must not match a foreign config dir")
 	}
-	if p, ok := ResolveActiveProfile(profiles, filepath.Join(home, ".claude-dev"), home); !ok || p.ID != "dev" {
+	if p, ok := ResolveActiveProfile(profiles, fsutil.JoinHostForm(home, ".claude-dev"), home); !ok || p.ID != "dev" {
 		t.Fatalf("its own config dir must match: ok=%v id=%q", ok, p.ID)
 	}
 }
@@ -272,15 +272,15 @@ func TestResolveProfiles_DefaultDirProfileUsesSiblingJSONPath(t *testing.T) {
 	// that file inside ~/.claude/ itself.
 	home := "/home/u"
 	specs := []ProfileSpec{
-		{ID: "claude", ConfigDir: filepath.Join(home, ".claude")},
+		{ID: "claude", ConfigDir: fsutil.JoinHostForm(home, ".claude")},
 		{ID: "claude-secondary", ConfigDir: "/other/dir"},
 	}
 	profiles := ResolveProfiles(specs, map[string]string{}, home)
-	if profiles[0].JSONPath != filepath.Join(home, ".claude.json") {
+	if profiles[0].JSONPath != fsutil.JoinHostForm(home, ".claude.json") {
 		t.Fatalf("default-dir profile jsonPath = %q, want sibling ~/.claude.json", profiles[0].JSONPath)
 	}
 	// A genuinely separate config dir still defaults to <config_dir>/.claude.json.
-	if profiles[1].JSONPath != filepath.Join("/other/dir", ".claude.json") {
+	if profiles[1].JSONPath != fsutil.JoinHostForm("/other/dir", ".claude.json") {
 		t.Fatalf("separate-dir profile jsonPath = %q", profiles[1].JSONPath)
 	}
 }
@@ -288,7 +288,7 @@ func TestResolveProfiles_DefaultDirProfileUsesSiblingJSONPath(t *testing.T) {
 func TestResolveProfiles_ExplicitJSONPathOverridesDefaultDirHeuristic(t *testing.T) {
 	home := "/home/u"
 	specs := []ProfileSpec{
-		{ID: "claude", ConfigDir: filepath.Join(home, ".claude"), JSONPath: "/custom/path.json"},
+		{ID: "claude", ConfigDir: fsutil.JoinHostForm(home, ".claude"), JSONPath: "/custom/path.json"},
 	}
 	p := ResolveProfiles(specs, map[string]string{}, home)[0]
 	if p.JSONPath != "/custom/path.json" {
@@ -304,19 +304,19 @@ func TestResolveProfiles_ExpandsTildeInPaths(t *testing.T) {
 		{ID: "dev", ConfigDir: "~/.claude-dev", JSONPath: "~/custom/dev.json"},
 	}
 	p := ResolveProfiles(specs, map[string]string{}, home)[0]
-	if p.ConfigDir != filepath.Join(home, ".claude-dev") {
+	if p.ConfigDir != fsutil.JoinHostForm(home, ".claude-dev") {
 		t.Fatalf("configDir = %q", p.ConfigDir)
 	}
-	if p.JSONPath != filepath.Join(home, "custom", "dev.json") {
+	if p.JSONPath != fsutil.JoinHostForm(home, "custom", "dev.json") {
 		t.Fatalf("jsonPath = %q", p.JSONPath)
 	}
-	if p.LimitsCache != filepath.Join(home, ".claude-dev", "herdr-usagebar", "claude-limits-latest.json") {
+	if p.LimitsCache != fsutil.JoinHostForm(home, ".claude-dev", "herdr-usagebar", "claude-limits-latest.json") {
 		t.Fatalf("limitsCache = %q", p.LimitsCache)
 	}
-	if p.StateDir != filepath.Join(home, ".claude-dev", "herdr-usagebar") {
+	if p.StateDir != fsutil.JoinHostForm(home, ".claude-dev", "herdr-usagebar") {
 		t.Fatalf("stateDir = %q", p.StateDir)
 	}
-	if p.ProjectsRoot != filepath.Join(home, ".claude-dev", "projects") {
+	if p.ProjectsRoot != fsutil.JoinHostForm(home, ".claude-dev", "projects") {
 		t.Fatalf("projectsRoot = %q", p.ProjectsRoot)
 	}
 }
@@ -329,10 +329,10 @@ func TestResolveProfiles_TildeDefaultDirUsesSiblingJSONPath(t *testing.T) {
 		{ID: "dev", ConfigDir: "~/.claude-dev"},
 	}
 	profiles := ResolveProfiles(specs, map[string]string{}, home)
-	if profiles[0].JSONPath != filepath.Join(home, ".claude.json") {
+	if profiles[0].JSONPath != fsutil.JoinHostForm(home, ".claude.json") {
 		t.Fatalf("tilde default-dir jsonPath = %q, want sibling ~/.claude.json", profiles[0].JSONPath)
 	}
-	if profiles[1].JSONPath != filepath.Join(home, ".claude-dev", ".claude.json") {
+	if profiles[1].JSONPath != fsutil.JoinHostForm(home, ".claude-dev", ".claude.json") {
 		t.Fatalf("tilde separate-dir jsonPath = %q", profiles[1].JSONPath)
 	}
 }
@@ -383,7 +383,7 @@ func TestResolveActiveProfile_AllSpecsInvalidFallbackRequiresMatch(t *testing.T)
 	if len(profiles) != 1 || profiles[0].Implicit {
 		t.Fatalf("want non-implicit fallback default, got %+v", profiles[0])
 	}
-	if _, ok := ResolveActiveProfile(profiles, filepath.Join(home, ".claude-dev"), home); ok {
+	if _, ok := ResolveActiveProfile(profiles, fsutil.JoinHostForm(home, ".claude-dev"), home); ok {
 		t.Fatal("malformed-config fallback must not absorb an unrelated account's CLAUDE_CONFIG_DIR")
 	}
 	// The default account itself must still work.

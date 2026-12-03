@@ -8,6 +8,7 @@
 package setup
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"strings"
 )
@@ -54,7 +55,7 @@ func RunSetup(options SetupOptions) SetupReport {
 		"  notify.enabled="+boolStr(pluginCfg.NotifyEnabled)+"  thresholds=["+strings.Join(thr, ", ")+"]",
 	)
 	lines = append(lines, providerListReportLines(pluginCfg.Providers, pluginCfg.UnknownProviders)...)
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	lines = append(lines, claudeProfileReportLines(
 		pluginCfg.ClaudeProfiles,
 		ResolveClaudeProfiles(env),

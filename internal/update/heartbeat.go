@@ -41,7 +41,7 @@ func pluginStateDir() string {
 		_ = fsutil.MkdirPrivate(v)
 		return v
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	dir := filepath.Join(home, ".claude", "herdr-usagebar")
 	_ = fsutil.MkdirPrivate(dir)
 	return dir

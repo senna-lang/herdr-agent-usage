@@ -11,6 +11,7 @@ package omp
 
 import (
 	"encoding/json"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,7 @@ func piAgentDirs(sessionPath string) []string {
 		}
 	}
 
-	if home, err := os.UserHomeDir(); err == nil {
+	if home, err := fsutil.UserHomeDir(); err == nil {
 		dirs = addUniquePath(dirs, seen, filepath.Join(home, ".pi", "agent"))
 	}
 	return dirs

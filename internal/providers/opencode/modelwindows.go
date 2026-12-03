@@ -9,6 +9,7 @@ package opencode
 
 import (
 	"encoding/json"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"math"
 	"os"
 	"path/filepath"
@@ -51,7 +52,7 @@ func ResolveModelsJSONPath() string {
 	if xdg := os.Getenv("XDG_CACHE_HOME"); xdg != "" {
 		base = filepath.Join(xdg, "opencode")
 	} else {
-		home, err := os.UserHomeDir()
+		home, err := fsutil.UserHomeDir()
 		if err != nil {
 			return ""
 		}

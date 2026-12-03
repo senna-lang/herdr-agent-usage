@@ -8,16 +8,34 @@
 package pathutil
 
 import (
+	"runtime"
+
+	"path"
 	"path/filepath"
 	"strings"
 )
 
 // Normalize cleans and, when possible, absolutizes and resolves symlinks.
 // If the path does not exist, EvalSymlinks fails and Clean/Abs results are kept.
+//
+// The input is a host-reported cwd, so its form is preserved: a Unix-rooted
+// path stays Unix-form on every OS, and anything else takes the native
+// treatment.
 func Normalize(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return ""
+	}
+	if strings.HasPrefix(p, "/") {
+		p = path.Clean(p)
+		// On macOS, /var and /tmp resolve under /private; on Windows a
+		// Unix-form path is another host's report and stays symbolic.
+		if runtime.GOOS == "darwin" {
+			if real, err := filepath.EvalSymlinks(p); err == nil {
+				p = real
+			}
+		}
+		return p
 	}
 	p = filepath.Clean(p)
 	if abs, err := filepath.Abs(p); err == nil {

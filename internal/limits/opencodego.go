@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"math"
 	"os"
 	"path/filepath"
@@ -300,7 +301,7 @@ func ResolveOpenCodeLimitsDBPath() string {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		return filepath.Join(xdg, "opencode", "opencode.db")
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".local", "share", "opencode", "opencode.db")
 }
 

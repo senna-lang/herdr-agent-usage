@@ -2,8 +2,7 @@
 package opencode
 
 import (
-	"path/filepath"
-	"strings"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
 const (
@@ -29,20 +28,16 @@ type OpenCodeProfile struct {
 }
 
 func normalizeProfileDataDir(path, home string) string {
-	if home != "" && (path == "~" || strings.HasPrefix(path, "~/")) {
-		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
-	}
-	if path == "" {
-		return ""
-	}
-	return filepath.Clean(path)
+	// CleanHostForm keeps a host-supplied Unix path in Unix form on every
+	// OS, so validation and comparison never flip its separators.
+	return fsutil.CleanHostForm(path, home)
 }
 
 func defaultDataDir(env map[string]string, home string) string {
 	if xdg := env["XDG_DATA_HOME"]; xdg != "" {
-		return filepath.Join(xdg, "opencode")
+		return fsutil.JoinHostForm(xdg, "opencode")
 	}
-	return filepath.Join(home, ".local", "share", "opencode")
+	return fsutil.JoinHostForm(home, ".local", "share", "opencode")
 }
 
 // ResolveProfiles validates distinct absolute OPENCODE_DATA_DIR entries.
@@ -64,7 +59,7 @@ func ResolveProfiles(specs []ProfileSpec, env map[string]string, home string) []
 	dirs := make(map[string]bool)
 	for _, spec := range specs {
 		dataDir := normalizeProfileDataDir(spec.DataDir, home)
-		if spec.ID == "" || dataDir == "" || !filepath.IsAbs(dataDir) || ids[spec.ID] || dirs[dataDir] {
+		if spec.ID == "" || dataDir == "" || !fsutil.IsAbsHostForm(dataDir) || ids[spec.ID] || dirs[dataDir] {
 			continue
 		}
 
@@ -94,7 +89,7 @@ func ValidProfileSpecCount(specs []ProfileSpec, home string) int {
 	count := 0
 	for _, spec := range specs {
 		dataDir := normalizeProfileDataDir(spec.DataDir, home)
-		if len(spec.ID) == 0 || len(dataDir) == 0 || !filepath.IsAbs(dataDir) || ids[spec.ID] || dirs[dataDir] {
+		if len(spec.ID) == 0 || len(dataDir) == 0 || !fsutil.IsAbsHostForm(dataDir) || ids[spec.ID] || dirs[dataDir] {
 			continue
 		}
 		ids[spec.ID] = true

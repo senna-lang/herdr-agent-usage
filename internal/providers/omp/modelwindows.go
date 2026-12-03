@@ -6,6 +6,7 @@ package omp
 import (
 	"database/sql"
 	"encoding/json"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,7 @@ func modelsDBPath() string {
 	if v := os.Getenv("PI_MODELS_DB"); v != "" {
 		return v
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

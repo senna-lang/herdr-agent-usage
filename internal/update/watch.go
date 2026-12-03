@@ -18,7 +18,6 @@ import (
 
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -50,7 +49,7 @@ func withWatchLockGuard(path string, action func()) bool {
 		return false
 	}
 	defer guard.Close()
-	if err := unix.Flock(int(guard.Fd()), unix.LOCK_EX); err != nil {
+	if err := fsutil.LockExclusive(guard); err != nil {
 		return false
 	}
 	action()
@@ -70,8 +69,7 @@ func tryAcquireWatchLock(now time.Time) (*os.File, bool) {
 			if statErr != nil || now.Sub(st.ModTime()) <= watchLockStale {
 				return
 			}
-			if err := os.Remove(path); err != nil {
-				return
+			if err := fsutil.RemoveUnlinksNameNow(path); err != nil {
 			}
 			f, err = fsutil.OpenPrivateExclusive(path)
 			if err != nil {
@@ -86,13 +84,12 @@ func tryAcquireWatchLock(now time.Time) (*os.File, bool) {
 	return lock, lock != nil
 }
 
-// Futimes updates only the acquired inode, even if its path was reclaimed.
+// TouchMtime updates only the acquired inode, even if its path was reclaimed.
 func touchWatchLock(f *os.File, now time.Time) {
 	if f == nil {
 		return
 	}
-	tv := unix.NsecToTimeval(now.UnixNano())
-	_ = unix.Futimes(int(f.Fd()), []unix.Timeval{tv, tv})
+	fsutil.TouchMtime(f, now)
 }
 
 // ownsWatchLock is true while the lock path still names the file this
@@ -124,7 +121,7 @@ func releaseWatchLockWithHook(f *os.File, beforeRemove func()) {
 			if beforeRemove != nil {
 				beforeRemove()
 			}
-			_ = os.Remove(path)
+			_ = fsutil.RemoveUnlinksNameNow(path)
 		}
 	})
 	_ = f.Close()

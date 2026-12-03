@@ -13,6 +13,7 @@
 package limits
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,7 +138,7 @@ func scanClaudeRows(startMs int64) []apiUsageRow {
 func scanGrokRowsByBackend(startMs int64) map[string][]apiUsageRow {
 	home := os.Getenv("GROK_HOME")
 	if home == "" {
-		h, _ := os.UserHomeDir()
+		h, _ := fsutil.UserHomeDir()
 		home = filepath.Join(h, ".grok")
 	}
 	root := filepath.Join(home, "sessions")

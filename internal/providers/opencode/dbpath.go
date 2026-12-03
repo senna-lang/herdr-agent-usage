@@ -6,6 +6,7 @@
 package opencode
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 )
@@ -29,7 +30,7 @@ func ResolveOpenCodeDBPath() string {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		base = filepath.Join(xdg, "opencode")
 	} else {
-		home, err := os.UserHomeDir()
+		home, err := fsutil.UserHomeDir()
 		if err != nil {
 			return ""
 		}

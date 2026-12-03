@@ -2,8 +2,7 @@
 package grok
 
 import (
-	"path/filepath"
-	"strings"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
 const (
@@ -29,13 +28,9 @@ type GrokProfile struct {
 }
 
 func normalizeProfileHome(path, home string) string {
-	if home != "" && (path == "~" || strings.HasPrefix(path, "~/")) {
-		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
-	}
-	if path == "" {
-		return ""
-	}
-	return filepath.Clean(path)
+	// CleanHostForm keeps a host-supplied Unix path in Unix form on every
+	// OS, so validation and comparison never flip its separators.
+	return fsutil.CleanHostForm(path, home)
 }
 
 // ResolveProfiles validates unique absolute homes. Malformed explicit config
@@ -45,7 +40,7 @@ func ResolveProfiles(specs []ProfileSpec, _ map[string]string, home string) []Gr
 		return GrokProfile{
 			ID:       DefaultProfileID,
 			Label:    DefaultProfileLabel,
-			Home:     filepath.Join(home, ".grok"),
+			Home:     fsutil.JoinHostForm(home, ".grok"),
 			Implicit: implicit,
 		}
 	}
@@ -58,7 +53,7 @@ func ResolveProfiles(specs []ProfileSpec, _ map[string]string, home string) []Gr
 	homes := make(map[string]bool)
 	for _, spec := range specs {
 		profileHome := normalizeProfileHome(spec.GrokHome, home)
-		if spec.ID == "" || profileHome == "" || !filepath.IsAbs(profileHome) || ids[spec.ID] || homes[profileHome] {
+		if spec.ID == "" || profileHome == "" || !fsutil.IsAbsHostForm(profileHome) || ids[spec.ID] || homes[profileHome] {
 			continue
 		}
 
@@ -88,7 +83,7 @@ func ValidProfileSpecCount(specs []ProfileSpec, home string) int {
 	count := 0
 	for _, spec := range specs {
 		profileHome := normalizeProfileHome(spec.GrokHome, home)
-		if spec.ID == "" || profileHome == "" || !filepath.IsAbs(profileHome) || ids[spec.ID] || homes[profileHome] {
+		if spec.ID == "" || profileHome == "" || !fsutil.IsAbsHostForm(profileHome) || ids[spec.ID] || homes[profileHome] {
 			continue
 		}
 		ids[spec.ID] = true

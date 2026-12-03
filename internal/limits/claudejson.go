@@ -5,6 +5,7 @@ package limits
 
 import (
 	"encoding/json"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"math"
 	"os"
 	"path/filepath"
@@ -24,7 +25,7 @@ func ResolveClaudeJSONPath() string {
 	if v := os.Getenv("CLAUDE_CONFIG_JSON"); v != "" {
 		return v
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".claude.json")
 }
 

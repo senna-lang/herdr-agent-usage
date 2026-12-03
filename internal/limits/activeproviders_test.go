@@ -95,14 +95,16 @@ func TestActiveProviderSet_CaseInsensitiveAgentIDs(t *testing.T) {
 func TestActiveProviderSet_ClaudePaneActivatesAllConfiguredProfiles(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", dir)
+	// TOML literal strings: Windows temp paths contain backslashes, which
+	// basic strings would treat as escapes.
 	toml := `
 [[claude.profiles]]
 id = "claude"
-config_dir = "` + t.TempDir() + `"
+config_dir = '` + t.TempDir() + `'
 
 [[claude.profiles]]
 id = "claude-secondary"
-config_dir = "` + t.TempDir() + `"
+config_dir = '` + t.TempDir() + `'
 `
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
@@ -118,14 +120,16 @@ config_dir = "` + t.TempDir() + `"
 func TestActiveProviderSet_CodexPaneActivatesAllConfiguredProfiles(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", dir)
+	// TOML literal strings: Windows temp paths contain backslashes, which
+	// basic strings would treat as escapes.
 	toml := `
 [[codex.profiles]]
 id = "codex"
-codex_home = "` + t.TempDir() + `"
+codex_home = '` + t.TempDir() + `'
 
 [[codex.profiles]]
 id = "dev"
-codex_home = "` + t.TempDir() + `"
+codex_home = '` + t.TempDir() + `'
 `
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)

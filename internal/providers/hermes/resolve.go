@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"net"
 	"net/url"
 	"os"
@@ -48,7 +49,7 @@ func ResolveHome() string {
 	if home := os.Getenv("HERMES_HOME"); home != "" {
 		return home
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".hermes")
 }
 

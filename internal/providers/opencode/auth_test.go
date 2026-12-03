@@ -24,7 +24,10 @@ const codexOnlyAuth = `{"openai-codex":{"type":"oauth","refresh":"rt-fixture"}}`
 func useOpenCodeAuth(t *testing.T, authJSON string) {
 	t.Helper()
 	home := t.TempDir()
+	// On Windows os.UserHomeDir reads USERPROFILE, not HOME; set both so the
+	// fixture home is the one the product reads on every OS.
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	if authJSON == "" {
 		return
 	}

@@ -21,20 +21,26 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"monthlyLimit":{"val":10000},"u
 // writeFakeGrok installs a fake grok executable as GROK_BIN. It records its
 // argv in <dir>/args and its stdin in <dir>/stdin before running body, so a
 // test can prove whether the probe launched at all.
+//
+// Platform-specific: see writefakegrok_unix_test.go and
+// writefakegrok_windows_test.go.
 func writeFakeGrok(t *testing.T, body string) string {
 	t.Helper()
 	dir := t.TempDir()
-	script := "#!/bin/sh\n" +
-		"printf '%s\\n' \"$@\" > \"$FAKE_GROK_DIR/args\"\n" +
-		"while IFS= read -r line; do printf '%s\\n' \"$line\"; done > \"$FAKE_GROK_DIR/stdin\"\n" +
-		body + "\n"
-	bin := filepath.Join(dir, "grok")
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake grok: %v", err)
-	}
+	script := grokFakeScript(body)
+	bin := writeFakeGrokBin(t, dir, script)
 	t.Setenv("FAKE_GROK_DIR", dir)
 	t.Setenv("GROK_BIN", bin)
 	return dir
+}
+
+// grokFakeScript builds the POSIX script the fake runs: it records argv and
+// stdin, then the test-provided body.
+func grokFakeScript(body string) string {
+	return "#!/bin/sh\n" +
+		"printf '%s\\n' \"$@\" > \"$FAKE_GROK_DIR/args\"\n" +
+		"while IFS= read -r line; do printf '%s\\n' \"$line\"; done > \"$FAKE_GROK_DIR/stdin\"\n" +
+		body + "\n"
 }
 
 // setGrokRPCGate sets USAGEBAR_ENABLE_GROK_RPC for one test; set=false leaves it unset.

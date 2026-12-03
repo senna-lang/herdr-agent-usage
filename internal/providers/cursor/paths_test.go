@@ -4,7 +4,7 @@
 package cursor
 
 import (
-	"os"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"path/filepath"
 	"testing"
 )
@@ -22,7 +22,7 @@ func TestStateDir_UsagebarOverrideWins(t *testing.T) {
 func TestStateDir_DoesNotFollowCursorConfigDir(t *testing.T) {
 	t.Setenv("USAGEBAR_STATE_DIR", "")
 	t.Setenv("CURSOR_CONFIG_DIR", "/custom/cursor")
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		t.Skip("no home directory")
 	}
@@ -34,7 +34,7 @@ func TestStateDir_DoesNotFollowCursorConfigDir(t *testing.T) {
 func TestStateDir_DefaultsUnderHome(t *testing.T) {
 	t.Setenv("USAGEBAR_STATE_DIR", "")
 	t.Setenv("CURSOR_CONFIG_DIR", "")
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		t.Skip("no home directory")
 	}

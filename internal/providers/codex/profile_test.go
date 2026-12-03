@@ -4,7 +4,7 @@
 package codex
 
 import (
-	"path/filepath"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"testing"
 )
 
@@ -18,7 +18,7 @@ func TestResolveProfiles_DefaultWhenNoSpecs(t *testing.T) {
 	if p.ID != "codex" || p.Label != "Codex" {
 		t.Fatalf("id/label = %q/%q", p.ID, p.Label)
 	}
-	if p.Home != filepath.Join(home, ".codex") {
+	if p.Home != fsutil.JoinHostForm(home, ".codex") {
 		t.Fatalf("home = %q", p.Home)
 	}
 	if !p.Implicit {
@@ -33,7 +33,7 @@ func TestResolveProfiles_DefaultIgnoresHomeEnv(t *testing.T) {
 	// would make an unconfigured extra account overwrite the default row.
 	home := "/home/u"
 	p := ResolveProfiles(nil, map[string]string{"CODEX_HOME": "/alt/codex"}, home)[0]
-	if p.Home != filepath.Join(home, ".codex") {
+	if p.Home != fsutil.JoinHostForm(home, ".codex") {
 		t.Fatalf("home must ignore CODEX_HOME, got %q", p.Home)
 	}
 }
@@ -129,8 +129,8 @@ func TestResolveActiveProfile_MultiUnknownSkips(t *testing.T) {
 func TestResolveActiveProfile_UnsetHomeMatchesDefaultDirProfile(t *testing.T) {
 	home := "/home/u"
 	specs := []ProfileSpec{
-		{ID: "base", CodexHome: filepath.Join(home, ".codex")},
-		{ID: "dev", CodexHome: filepath.Join(home, ".codex-dev")},
+		{ID: "base", CodexHome: fsutil.JoinHostForm(home, ".codex")},
+		{ID: "dev", CodexHome: fsutil.JoinHostForm(home, ".codex-dev")},
 	}
 	profiles := ResolveProfiles(specs, map[string]string{}, home)
 	p, ok := ResolveActiveProfile(profiles, "", home)
@@ -142,8 +142,8 @@ func TestResolveActiveProfile_UnsetHomeMatchesDefaultDirProfile(t *testing.T) {
 func TestResolveActiveProfile_UnsetHomeWithoutDefaultDirProfileSkips(t *testing.T) {
 	home := "/home/u"
 	specs := []ProfileSpec{
-		{ID: "dev", CodexHome: filepath.Join(home, ".codex-dev")},
-		{ID: "tester", CodexHome: filepath.Join(home, ".codex-tester")},
+		{ID: "dev", CodexHome: fsutil.JoinHostForm(home, ".codex-dev")},
+		{ID: "tester", CodexHome: fsutil.JoinHostForm(home, ".codex-tester")},
 	}
 	profiles := ResolveProfiles(specs, map[string]string{}, home)
 	if _, ok := ResolveActiveProfile(profiles, "", home); ok {
@@ -158,7 +158,7 @@ func TestResolveActiveProfile_TildeProfileMatchesAbsoluteHome(t *testing.T) {
 		{ID: "dev", CodexHome: "~/.codex-dev"},
 	}
 	profiles := ResolveProfiles(specs, map[string]string{}, home)
-	p, ok := ResolveActiveProfile(profiles, filepath.Join(home, ".codex-dev"), home)
+	p, ok := ResolveActiveProfile(profiles, fsutil.JoinHostForm(home, ".codex-dev"), home)
 	if !ok || p.ID != "dev" {
 		t.Fatalf("tilde codex_home must match absolute env: ok=%v id=%q", ok, p.ID)
 	}
@@ -167,10 +167,10 @@ func TestResolveActiveProfile_TildeProfileMatchesAbsoluteHome(t *testing.T) {
 func TestResolveActiveProfile_SingleConfiguredProfileStillRequiresMatch(t *testing.T) {
 	home := "/home/u"
 	profiles := ResolveProfiles([]ProfileSpec{{ID: "dev", CodexHome: "~/.codex-dev"}}, map[string]string{}, home)
-	if _, ok := ResolveActiveProfile(profiles, filepath.Join(home, ".codex-other"), home); ok {
+	if _, ok := ResolveActiveProfile(profiles, fsutil.JoinHostForm(home, ".codex-other"), home); ok {
 		t.Fatal("single configured profile must not match a foreign home")
 	}
-	if p, ok := ResolveActiveProfile(profiles, filepath.Join(home, ".codex-dev"), home); !ok || p.ID != "dev" {
+	if p, ok := ResolveActiveProfile(profiles, fsutil.JoinHostForm(home, ".codex-dev"), home); !ok || p.ID != "dev" {
 		t.Fatalf("its own home must match: ok=%v id=%q", ok, p.ID)
 	}
 }
@@ -189,7 +189,7 @@ func TestIsDefaultProfile(t *testing.T) {
 func TestResolveProfiles_ExpandsTildeInHome(t *testing.T) {
 	home := "/home/u"
 	p := ResolveProfiles([]ProfileSpec{{ID: "dev", CodexHome: "~/.codex-dev"}}, map[string]string{}, home)[0]
-	if p.Home != filepath.Join(home, ".codex-dev") {
+	if p.Home != fsutil.JoinHostForm(home, ".codex-dev") {
 		t.Fatalf("home = %q", p.Home)
 	}
 }
@@ -229,7 +229,7 @@ func TestResolveActiveProfile_AllSpecsInvalidFallbackRequiresMatch(t *testing.T)
 	if len(profiles) != 1 || profiles[0].Implicit {
 		t.Fatalf("want non-implicit fallback default, got %+v", profiles[0])
 	}
-	if _, ok := ResolveActiveProfile(profiles, filepath.Join(home, ".codex-dev"), home); ok {
+	if _, ok := ResolveActiveProfile(profiles, fsutil.JoinHostForm(home, ".codex-dev"), home); ok {
 		t.Fatal("malformed-config fallback must not absorb an unrelated account's CODEX_HOME")
 	}
 	if p, ok := ResolveActiveProfile(profiles, "", home); !ok || p.ID != DefaultProfileID {

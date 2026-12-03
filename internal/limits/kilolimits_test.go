@@ -15,6 +15,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -377,7 +378,10 @@ func TestCollectKiloLimits_TheCachedFileNeverContainsTheCredential(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().IsRegular() && runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		// Unix checks the mode bits; on Windows the same write path
+		// (fsutil.WritePrivateFile's CreateTemp) yields the 0600 DACL,
+		// which Stat does not surface as mode bits.
 		t.Fatalf("cache file mode = %v, want 0600", info.Mode().Perm())
 	}
 }

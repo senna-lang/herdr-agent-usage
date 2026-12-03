@@ -216,14 +216,12 @@ func TestBuildPaneNaming_NilPointersDoNotPanic(t *testing.T) {
 	}
 }
 
-// writeFakeHerdr writes an executable stand-in for the herdr CLI.
+// writeFakeHerdr writes an executable stand-in for the herdr CLI. On Unix
+// it is a shell script; on Windows a batch file, because CreateProcess
+// cannot run a shebang script.
 func writeFakeHerdr(t *testing.T, dir, script string) string {
 	t.Helper()
-	path := filepath.Join(dir, "herdr")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return writeFakeHerdrScript(t, dir, script)
 }
 
 func TestHerdrBin_UsesRunnableHERDRBinPath(t *testing.T) {

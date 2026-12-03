@@ -15,6 +15,7 @@ package grok
 
 import (
 	"encoding/json"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ func grokHome() string {
 	if v := os.Getenv("GROK_HOME"); v != "" {
 		return v
 	}
-	home, err := os.UserHomeDir()
+	home, err := fsutil.UserHomeDir()
 	if err != nil {
 		return ""
 	}

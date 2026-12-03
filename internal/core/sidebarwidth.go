@@ -16,6 +16,7 @@
 package core
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -85,7 +86,7 @@ func ResolveConfigSidebarWidth() int {
 		if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
 			path = filepath.Join(xdg, "herdr", "config.toml")
 		} else {
-			home, _ := os.UserHomeDir()
+			home, _ := fsutil.UserHomeDir()
 			path = filepath.Join(home, ".config", "herdr", "config.toml")
 		}
 	}

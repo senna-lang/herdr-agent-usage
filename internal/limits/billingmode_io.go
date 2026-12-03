@@ -449,7 +449,7 @@ func ResolveClaudeUserSettingsPath() string {
 	if v := os.Getenv("CLAUDE_CONFIG_DIR"); v != "" {
 		return filepath.Join(v, "settings.json")
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".claude", "settings.json")
 }
 
@@ -572,7 +572,7 @@ func ResolveGrokConfigPath() string {
 	if home := os.Getenv("GROK_HOME"); home != "" {
 		return filepath.Join(home, "config.toml")
 	}
-	h, _ := os.UserHomeDir()
+	h, _ := fsutil.UserHomeDir()
 	return filepath.Join(h, ".grok", "config.toml")
 }
 

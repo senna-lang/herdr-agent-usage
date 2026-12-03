@@ -21,8 +21,8 @@ func isolatePendingToastState(t *testing.T) (workDir string) {
 	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", pluginConfigDir)
 	personal := filepath.Join(home, ".claude")
 	workDir = filepath.Join(home, ".claude-work")
-	toml := "[[claude.profiles]]\nid = \"claude\"\nlabel = \"personal\"\nconfig_dir = \"" + personal + "\"\n\n" +
-		"[[claude.profiles]]\nid = \"claude-work\"\nlabel = \"work\"\nconfig_dir = \"" + workDir + "\"\n"
+	toml := "[[claude.profiles]]\nid = \"claude\"\nlabel = \"personal\"\nconfig_dir = '" + personal + "'\n\n" +
+		"[[claude.profiles]]\nid = \"claude-work\"\nlabel = \"work\"\nconfig_dir = '" + workDir + "'\n"
 	if err := os.WriteFile(filepath.Join(pluginConfigDir, "config.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}

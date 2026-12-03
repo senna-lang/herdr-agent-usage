@@ -107,8 +107,8 @@ func review141ConfigureClaude(t *testing.T, home string, profiles []struct{ id, 
 		b.WriteString("[[claude.profiles]]\n")
 		b.WriteString("id = \"" + p.id + "\"\n")
 		b.WriteString("label = \"" + p.label + "\"\n")
-		b.WriteString("config_dir = \"" + p.dir + "\"\n")
-		b.WriteString("claude_json_path = \"" + review141JSONPath(p.dir) + "\"\n\n")
+		b.WriteString("config_dir = '" + p.dir + "'\n")
+		b.WriteString("claude_json_path = '" + review141JSONPath(p.dir) + "'\n\n")
 	}
 	if err := os.WriteFile(filepath.Join(plugin, "config.toml"), []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)

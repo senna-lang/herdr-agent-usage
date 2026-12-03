@@ -165,10 +165,8 @@ func review141Sandbox(t *testing.T, notifyEnabled bool) string {
 	if err := os.WriteFile(filepath.Join(root, "plugin", "config.toml"), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	herdr := "#!/bin/sh\nprintf 'called\\n' >> \"$USAGEBAR_TEST_HERDR_LOG\"\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(root, "herdr"), []byte(herdr), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	herdrScript := "#!/bin/sh\nprintf 'called\\n' >> \"$USAGEBAR_TEST_HERDR_LOG\"\nexit 1\n"
+	writeFakeHerdr(t, root, "herdr", herdrScript)
 	return root
 }
 

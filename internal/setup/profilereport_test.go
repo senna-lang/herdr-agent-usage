@@ -4,7 +4,7 @@
 package setup
 
 import (
-	"path/filepath"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"strings"
 	"testing"
 
@@ -22,7 +22,7 @@ func reportText(specs []claude.ProfileSpec, home string) string {
 func TestClaudeProfileReport_NoSpecsReportsSingleDefault(t *testing.T) {
 	got := reportText(nil, "/home/u")
 	if !strings.Contains(got, "none configured") ||
-		!strings.Contains(got, filepath.Join("/home/u", ".claude")) {
+		!strings.Contains(got, fsutil.JoinHostForm("/home/u", ".claude")) {
 		t.Fatalf("report = %q", got)
 	}
 	if strings.Contains(got, "!") {
@@ -48,10 +48,10 @@ func TestClaudeProfileReport_MarksDefaultAccountAndListsProfiles(t *testing.T) {
 	if !strings.Contains(got, "2 configured") {
 		t.Fatalf("count missing: %q", got)
 	}
-	if !strings.Contains(got, "base  "+filepath.Join(home, ".claude")+"  (default account)") {
+	if !strings.Contains(got, "base  "+fsutil.JoinHostForm(home, ".claude")+"  (default account)") {
 		t.Fatalf("default marker missing: %q", got)
 	}
-	if !strings.Contains(got, "dev  "+filepath.Join(home, ".claude-dev")) {
+	if !strings.Contains(got, "dev  "+fsutil.JoinHostForm(home, ".claude-dev")) {
 		t.Fatalf("secondary row missing: %q", got)
 	}
 	if strings.Contains(got, "!") {
@@ -66,7 +66,7 @@ func TestClaudeProfileReport_WarnsWhenDefaultAccountUncovered(t *testing.T) {
 		{ID: "work", ConfigDir: "~/.claude-work"},
 	}
 	got := reportText(specs, home)
-	if !strings.Contains(got, "no profile has config_dir = "+filepath.Join(home, ".claude")) {
+	if !strings.Contains(got, "no profile has config_dir = "+fsutil.JoinHostForm(home, ".claude")) {
 		t.Fatalf("uncovered-default warning missing: %q", got)
 	}
 }
@@ -98,7 +98,7 @@ func codexReportText(specs []codex.ProfileSpec, home string) string {
 func TestCodexProfileReport_NoSpecsReportsSingleDefault(t *testing.T) {
 	got := codexReportText(nil, "/home/u")
 	if !strings.Contains(got, "none configured") ||
-		!strings.Contains(got, filepath.Join("/home/u", ".codex")) {
+		!strings.Contains(got, fsutil.JoinHostForm("/home/u", ".codex")) {
 		t.Fatalf("report = %q", got)
 	}
 	if strings.Contains(got, "!") {
@@ -124,10 +124,10 @@ func TestCodexProfileReport_MarksDefaultAccountAndListsProfiles(t *testing.T) {
 	if !strings.Contains(got, "2 configured") {
 		t.Fatalf("count missing: %q", got)
 	}
-	if !strings.Contains(got, "base  "+filepath.Join(home, ".codex")+"  (default account)") {
+	if !strings.Contains(got, "base  "+fsutil.JoinHostForm(home, ".codex")+"  (default account)") {
 		t.Fatalf("default marker missing: %q", got)
 	}
-	if !strings.Contains(got, "dev  "+filepath.Join(home, ".codex-dev")) {
+	if !strings.Contains(got, "dev  "+fsutil.JoinHostForm(home, ".codex-dev")) {
 		t.Fatalf("secondary row missing: %q", got)
 	}
 	if strings.Contains(got, "!") {
@@ -142,7 +142,7 @@ func TestCodexProfileReport_WarnsWhenDefaultAccountUncovered(t *testing.T) {
 		{ID: "tester", CodexHome: "~/.codex-tester"},
 	}
 	got := codexReportText(specs, home)
-	if !strings.Contains(got, "no profile has codex_home = "+filepath.Join(home, ".codex")) {
+	if !strings.Contains(got, "no profile has codex_home = "+fsutil.JoinHostForm(home, ".codex")) {
 		t.Fatalf("uncovered-default warning missing: %q", got)
 	}
 }

@@ -9,6 +9,7 @@ package grok
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -162,6 +163,12 @@ func TestHistoryResolution_SymlinkSpellingResolvesToRealGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(base, "real"), filepath.Join(base, "link")); err != nil {
+		// Creating symlinks on Windows needs a developer-mode privilege
+		// the test runner may not hold; the resolution itself is covered
+		// wherever symlinks exist.
+		if runtime.GOOS == "windows" {
+			t.Skipf("cannot create symlink: %v", err)
+		}
 		t.Fatal(err)
 	}
 	linkCwd := filepath.Join(base, "link", "project")

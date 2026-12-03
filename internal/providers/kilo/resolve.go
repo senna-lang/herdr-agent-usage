@@ -16,6 +16,8 @@ package kilo
 import (
 	"database/sql"
 	"path/filepath"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"strings"
 	"time"
 
@@ -232,7 +234,12 @@ func resolveSessionIDByCwd(db *sql.DB, cwd string) string {
 		}
 	}
 	floor := time.Now().UnixMilli() - liveSessionWindowMs
-	separator := string(filepath.Separator)
+	// The scope's child-directory prefix uses the separator of the
+	// directory's own form, not this OS's.
+	separator := "/"
+	if !strings.HasPrefix(directory, "/") {
+		separator = string(filepath.Separator)
+	}
 	rows, err := db.Query(directoryScopeQuery, floor, directory, escapeLike(directory+separator)+"%")
 	if err != nil {
 		return ""
@@ -269,8 +276,10 @@ func normalizeDirectory(cwd string) string {
 	if trimmed == "" {
 		return ""
 	}
-	// A relative "." names no directory Kilo could have recorded.
-	if cleaned := filepath.Clean(trimmed); cleaned != "." {
+	// A relative "." names no directory Kilo could have recorded. The
+	// host-form cleaner keeps a Unix-style spelling intact on every OS,
+	// because the DB row and the pane cwd both arrive in the host's form.
+	if cleaned := fsutil.CleanHostForm(trimmed, ""); cleaned != "." {
 		return cleaned
 	}
 	return ""

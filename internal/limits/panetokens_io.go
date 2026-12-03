@@ -6,6 +6,7 @@ package limits
 
 import (
 	"database/sql"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -746,7 +747,7 @@ func claudeProjectsRoot() string {
 	if v := os.Getenv("CLAUDE_PROJECTS_ROOT"); v != "" {
 		return v
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := fsutil.UserHomeDir()
 	return filepath.Join(home, ".claude", "projects")
 }
 
@@ -854,7 +855,7 @@ func openCodeTotalIn(dataDir string, startMs, endMs int64) float64 {
 func grokTotal(startMs, endMs int64) float64 {
 	home := os.Getenv("GROK_HOME")
 	if home == "" {
-		h, _ := os.UserHomeDir()
+		h, _ := fsutil.UserHomeDir()
 		home = filepath.Join(h, ".grok")
 	}
 	root := filepath.Join(home, "sessions")
