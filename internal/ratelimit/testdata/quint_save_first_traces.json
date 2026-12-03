@@ -1,0 +1,175 @@
+{
+  "generator": "Quint 0.34.0 --backend rust --n-threads 1 --seed 0x157 --max-samples 256 --max-steps 8 --n-traces 256 --mbt",
+  "traces": [
+    {
+      "name": "deduplicates",
+      "steps": [
+        {
+          "action": "init",
+          "actor": null,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "acquire",
+          "actor": 0,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "save",
+          "actor": 0,
+          "recorded": true,
+          "toastCount": 0
+        },
+        {
+          "action": "showToast",
+          "actor": 0,
+          "recorded": true,
+          "toastCount": 1
+        },
+        {
+          "action": "release",
+          "actor": 0,
+          "recorded": true,
+          "toastCount": 1
+        },
+        {
+          "action": "acquire",
+          "actor": 1,
+          "recorded": true,
+          "toastCount": 1
+        },
+        {
+          "action": "skipRecorded",
+          "actor": 1,
+          "recorded": true,
+          "toastCount": 1
+        }
+      ]
+    },
+    {
+      "name": "save_failure_then_recovery",
+      "steps": [
+        {
+          "action": "init",
+          "actor": null,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "acquire",
+          "actor": 1,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "saveFailed",
+          "actor": 1,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "acquire",
+          "actor": 0,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "save",
+          "actor": 0,
+          "recorded": true,
+          "toastCount": 0
+        },
+        {
+          "action": "showToast",
+          "actor": 0,
+          "recorded": true,
+          "toastCount": 1
+        },
+        {
+          "action": "release",
+          "actor": 0,
+          "recorded": true,
+          "toastCount": 1
+        }
+      ]
+    },
+    {
+      "name": "both_saves_fail",
+      "steps": [
+        {
+          "action": "init",
+          "actor": null,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "acquire",
+          "actor": 0,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "saveFailed",
+          "actor": 0,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "acquire",
+          "actor": 1,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "saveFailed",
+          "actor": 1,
+          "recorded": false,
+          "toastCount": 0
+        }
+      ]
+    },
+    {
+      "name": "crash_after_save",
+      "steps": [
+        {
+          "action": "init",
+          "actor": null,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "acquire",
+          "actor": 1,
+          "recorded": false,
+          "toastCount": 0
+        },
+        {
+          "action": "save",
+          "actor": 1,
+          "recorded": true,
+          "toastCount": 0
+        },
+        {
+          "action": "crash",
+          "actor": 1,
+          "recorded": true,
+          "toastCount": 0
+        },
+        {
+          "action": "acquire",
+          "actor": 0,
+          "recorded": true,
+          "toastCount": 0
+        },
+        {
+          "action": "skipRecorded",
+          "actor": 0,
+          "recorded": true,
+          "toastCount": 0
+        }
+      ]
+    }
+  ]
+}

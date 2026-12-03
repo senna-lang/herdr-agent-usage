@@ -3,6 +3,33 @@
 test:
 	go test ./...
 
+.PHONY: verify-rate-limit-toast toast-scenarios toast-invariants toast-traces toast-replay
+verify-rate-limit-toast: toast-scenarios toast-invariants toast-traces toast-replay
+
+toast-scenarios:
+	@set -e; for suite in quint-specs/rate_limit_toast_test.qnt quint-specs/rate_limit_toast_save_first_test.qnt; do \
+		quint typecheck "$$suite"; \
+		quint test "$$suite" --backend typescript; \
+	done
+
+toast-invariants:
+	quint verify quint-specs/rate_limit_toast_save_first.qnt --backend tlc \
+		--invariants atMostOneToast noToastWithoutSave --verbosity 3 </dev/null
+
+toast-traces:
+	@set -eu; \
+	dir=$$(mktemp -d "$${TMPDIR:-/tmp}/toast-traces.XXXXXX"); \
+	echo "Generated traces: $$dir"; \
+	set -- --backend rust --n-threads 1 --seed 0x157 --max-samples 256 --max-steps 8 --n-traces 256 --mbt; \
+	quint run quint-specs/rate_limit_toast_save_first.qnt "$$@" --out-itf "$$dir/trace_{seq}.itf.json" --verbosity 1; \
+	jq -es --arg generator "Quint $$(quint --version) $$*" \
+		--slurpfile fixture internal/ratelimit/testdata/quint_save_first_traces.json \
+		-f quint-specs/check_save_first_replay.jq "$$dir"/trace_*.itf.json; \
+	rm -r "$$dir"
+
+toast-replay:
+	go test ./internal/ratelimit -run '^TestQuintSaveFirstReplay$$' -count=1
+
 # --build always compiles from source and fails hard, so a broken tree is
 # reported rather than papered over with a prebuilt release download. The
 # herdr-plugin.toml [[build]] hook calls the same script with --in-tree.

@@ -1,5 +1,5 @@
-# Runs vet/build/test (Linux, macOS), golangci-lint, and govulncheck
-# on pushes and PRs, plus diff-based mutation testing on PRs. Separate
+# Runs Go checks, Quint model verification, and MBT fixture validation on
+# pushes and PRs, plus diff-based mutation testing on PRs. Separate
 # from release.yml, which only builds and publishes tagged binaries.
 #
 # go-version is pinned to Go 1.26.11, which fixes GO-2026-6859. Keep this
@@ -46,6 +46,53 @@ jobs:
             echo "$fmt_out"
             exit 1
           fi
+
+  quint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      QUINT_VERSION: '0.34.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.20.0'
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+
+      - name: Install Quint
+        run: |
+          npm install --global --no-audit --no-fund "@informalsystems/quint@$QUINT_VERSION"
+          quint --version
+          java -version
+
+      - name: Typecheck and run model scenarios
+        run: make toast-scenarios
+
+      - name: Check save-first safety invariants with TLC
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/quint"
+          make toast-invariants 2>&1 | tee "$RUNNER_TEMP/quint/tlc.log"
+
+      - name: Check Go MBT fixture against regenerated Quint traces
+        env:
+          TMPDIR: ${{ runner.temp }}/quint
+        run: make toast-traces
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: quint-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quint/
+          if-no-files-found: ignore
+          retention-days: 7
 
   lint:
     runs-on: ubuntu-latest
