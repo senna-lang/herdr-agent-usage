@@ -338,6 +338,8 @@ every provider is collected as before. Unknown ids are ignored and named by `usa
 for a host that posts toasts itself: the herdr hooks and the Claude statusLine
 bridge stay silent, and `usagebar notify --json` returns the toasts due now.
 
+For the direct statusLine path, see the [executable toast specification and verification guide](quint-specs/README.md).
+
 
 ### Multiple Claude accounts
 
@@ -588,6 +590,11 @@ Thresholds fire once per window at the configured remaining levels (default **50
 1. Enable toast delivery (`usagebar.enable-toast` or manual snippet).
 2. **Claude** — statusLine (above) caches utilization and notifies.
 3. **Codex / OpenCode / Grok** — after a settled agent turn, the plugin can display a toast based on the shortest available limit window without the Claude status line.
+
+Claude statusLine records each threshold before requesting its toast. If that
+save fails, it skips the toast and can retry on a later update. If the process
+stops after saving or delivery is unconfirmed, the toast may be missed rather
+than repeated.
 
 ## Releasing (maintainers)
 
