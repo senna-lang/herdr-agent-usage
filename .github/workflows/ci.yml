@@ -1,5 +1,5 @@
-# Runs vet/build/test (Linux, macOS), golangci-lint, and govulncheck
-# on pushes and PRs, plus diff-based mutation testing on PRs. Separate
+# Runs Go checks, Quint model verification, and MBT fixture validation on
+# pushes and PRs, plus diff-based mutation testing on PRs. Separate
 # from release.yml, which only builds and publishes tagged binaries.
 #
 # go-version is pinned to Go 1.26.11, which fixes GO-2026-6859. Keep this
@@ -46,6 +46,67 @@ jobs:
             echo "$fmt_out"
             exit 1
           fi
+
+  quint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      QUINT_VERSION: '0.34.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.20.0'
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+
+      - name: Install Quint
+        run: |
+          npm install --global --no-audit --no-fund "@informalsystems/quint@$QUINT_VERSION"
+          quint --version
+          java -version
+
+      - name: Typecheck and run model scenarios
+        shell: bash
+        run: |
+          for suite in specs/rate_limit_toast{,_save_first}_test.qnt; do
+            quint typecheck "$suite"
+            quint test "$suite" --backend typescript
+          done
+
+      - name: Check save-first safety invariants with TLC
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/quint"
+          quint verify specs/rate_limit_toast_save_first.qnt --backend tlc \
+            --invariants atMostOneToast noToastWithoutSave --verbosity 3 \
+            </dev/null 2>&1 | tee "$RUNNER_TEMP/quint/tlc.log"
+
+      - name: Check Go MBT fixture against regenerated Quint traces
+        shell: bash
+        run: |
+          traces="$RUNNER_TEMP/quint/traces"
+          mkdir -p "$traces"
+          args=(--backend rust --n-threads 1 --seed 0x157 --max-samples 256 --max-steps 8 --n-traces 256 --mbt)
+          quint run specs/rate_limit_toast_save_first.qnt "${args[@]}" \
+            --out-itf "$traces/trace_{seq}.itf.json" --verbosity 1
+          jq -es --arg generator "Quint $QUINT_VERSION ${args[*]}" \
+            --slurpfile fixture internal/ratelimit/testdata/quint_save_first_traces.json \
+            -f specs/check_save_first_replay.jq "$traces"/trace_*.itf.json
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: quint-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quint/
+          if-no-files-found: ignore
+          retention-days: 7
 
   lint:
     runs-on: ubuntu-latest
