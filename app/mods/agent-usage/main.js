@@ -17,6 +17,7 @@ import {
   FAMILIES, bandColors, fillWidth, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
   shareLine, noDataText, metaText, calloutParts, compactName, compactPlaceholder, lowCacheText, emptyStateTitle,
   footerText, errorText,
+  usagebarCommand,
 } from "./model.js";
 
 const VISIBLE_MS = 15000;
@@ -38,7 +39,7 @@ function shown() {
 }
 
 function parentDir(file) {
-  const i = String(file).lastIndexOf("/");
+  const i = Math.max(String(file).lastIndexOf("/"), String(file).lastIndexOf("\\"));
   return i <= 0 ? String(file) : String(file).slice(0, i);
 }
 // The monospace face of the user's terminal, for tags and code.
@@ -71,7 +72,8 @@ export default class AgentUsage extends View {
   }
 
   usagebar(args) {
-    return exec("/usr/bin/env", [`HERDR_PLUGIN_CONFIG_DIR=${this.paths.configDir}`, this.paths.binary, ...args]);
+    const { command, args: argv } = usagebarCommand(this.paths, args);
+    return exec(command, argv);
   }
 
   // A filter change invalidates a collect. A slow same-selection refresh still
