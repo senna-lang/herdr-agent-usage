@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/herdrcli"
@@ -29,6 +28,13 @@ import (
 var version = "0.1.0-dev"
 
 func main() {
+	// The config dir must be known before the plugin config is loaded below.
+	rest, err := applyConfigDirFlag(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "usagebar: %v\n", err)
+		os.Exit(2)
+	}
+	os.Args = append(os.Args[:1], rest...)
 	limits.SetShowNotification(herdrcli.ShowNotification)
 	config := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(environment()))
 	limits.SetSidebarBars(config.SidebarBars)
@@ -104,6 +110,9 @@ func printUsage(w *os.File) {
 	fmt.Fprint(w, `usagebar — Herdr Agent Usage (Go)
 
 Usage:
+  usagebar [--config-dir DIR] <command> ...
+                                     DIR replaces HERDR_PLUGIN_CONFIG_DIR, for
+                                     hosts that cannot set a child's environment
   usagebar status|update [--force]   Update sidebar metadata tokens for HERDR_PANE_ID
   usagebar startup                   Restore tokens for every open agent pane
   usagebar watch                     Idle $limit refresh while the limits pane is closed
@@ -492,7 +501,7 @@ func runLimitsPane(args []string) error {
 	// SIGWINCH: instant layout-only repaint (debounced full refresh after drag
 	// ends). The goroutine only signals; painting stays on the main loop.
 	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
+	notifyResize(winch)
 	defer signal.Stop(winch)
 
 	resizeQuick := make(chan struct{}, 1)
@@ -625,7 +634,7 @@ func startIdleWatch() {
 	}
 	cmd := exec.Command(exe, "watch")
 	cmd.Env = os.Environ()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = detachedProcAttr()
 	_ = cmd.Start()
 }
 
