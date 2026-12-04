@@ -65,9 +65,3 @@ func WritePrivateFile(path string, data []byte) error {
 	return os.Rename(tmpName, path)
 }
 
-// OpenPrivateExclusive creates path with PrivateFileMode, failing with an
-// error wrapping os.ErrExist when it already exists. It is the primitive
-// behind O_EXCL lock files, so every lock shares the same mode.
-func OpenPrivateExclusive(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, PrivateFileMode)
-}

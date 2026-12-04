@@ -18,7 +18,6 @@ import (
 
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -50,7 +49,7 @@ func withWatchLockGuard(path string, action func()) bool {
 		return false
 	}
 	defer guard.Close()
-	if err := unix.Flock(int(guard.Fd()), unix.LOCK_EX); err != nil {
+	if err := fsutil.LockExclusive(guard, true); err != nil {
 		return false
 	}
 	action()
@@ -91,8 +90,7 @@ func touchWatchLock(f *os.File, now time.Time) {
 	if f == nil {
 		return
 	}
-	tv := unix.NsecToTimeval(now.UnixNano())
-	_ = unix.Futimes(int(f.Fd()), []unix.Timeval{tv, tv})
+	_ = fsutil.TouchFile(f, now)
 }
 
 // ownsWatchLock is true while the lock path still names the file this
