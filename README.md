@@ -692,6 +692,27 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   button), and `layouts/agent-usage.json` (a clone of `main` whose
   `panel-body` stack also holds the panel and whose tab bar uses that clone).
   It refuses to install over anything it did not install itself.
+- **Shortcut (opt-in):** `app/keys.json` is a fragment for the Desktop keymap in
+  the herdr-app home (`~/.config/herdr-app/keys.json`, or `$HERDR_APP_HOME/keys.json`).
+  Install and uninstall leave that file alone. Merge only this entry into the
+  existing file; leave every other scope and binding as they are:
+
+  ```json
+  "layout:agent-usage": {
+    "ctrl-shift-u": "agent-usage-tabs.open-usage"
+  }
+  ```
+
+  Before adopting or remapping, check `global`, `terminal`, and
+  `layout:agent-usage`. A terminal binding wins over the layout, and the layout
+  wins over global. If `ctrl-shift-u` is already assigned in any of those
+  sections, keep that binding and use an unused chord for the new entry.
+  With the `agent-usage` layout active, press `Ctrl+Shift+U` from a focused
+  terminal to open the same panel as the Usage button. The shortcut shows the
+  panel when hidden, switches from Files or Changes, and leaves Usage open
+  when pressed again. Delete the entry to remove the shortcut.
+  Bindings in the Herdr TUI config (`~/.config/herdr/config.toml`)
+  stay as they are.
 - **Upgrade failures:** the binary, mods, layout and `local.json` are staged
   before replacing installed files. Previous copies are kept until every mod
   passes `herdr-app check` and the ownership manifest is committed. A command
