@@ -3,7 +3,11 @@
  */
 package provider
 
-import "github.com/senna-lang/herdr-agent-usage/internal/core"
+import (
+	"path/filepath"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/core"
+)
 
 // AgentSession carries herdr's pane get agent_session verbatim.
 // Interpreting kind/value (UUID vs path, etc.) is the provider's job.
@@ -32,6 +36,29 @@ type UsageProvider interface {
 	ResolveUsage(input UsageResolveInput) *core.ContextUsage
 }
 
+// OpenTranscriptUsageProvider resolves usage from a foreground agent's open
+// file paths without looking up another session.
+type OpenTranscriptUsageProvider interface {
+	UsageProvider
+	ResolveOpenTranscriptUsage(paths []string) *core.ContextUsage
+}
+
+// UniqueOpenTranscript returns the sole distinct absolute, clean path accepted
+// by matches. No match or ambiguous evidence returns an empty path.
+func UniqueOpenTranscript(paths []string, matches func(string) bool) string {
+	var selected string
+	for _, path := range paths {
+		if path == selected || !filepath.IsAbs(path) || filepath.Clean(path) != path || !matches(path) {
+			continue
+		}
+		if selected != "" {
+			return ""
+		}
+		selected = path
+	}
+	return selected
+}
+
 // SessionBillingProvider is implemented by providers whose harness records
 // what each session billed. The provider classifies its own vendor billing
 // routes into the shared core.BillingClass, so shared layers never interpret
@@ -52,6 +79,16 @@ func (p FuncProvider) AgentID() string { return p.ID }
 
 func (p FuncProvider) ResolveUsage(input UsageResolveInput) *core.ContextUsage {
 	return p.Func(input)
+}
+
+// FuncOpenTranscriptProvider adds open-transcript resolution to a FuncProvider.
+type FuncOpenTranscriptProvider struct {
+	FuncProvider
+	OpenTranscriptFunc func([]string) *core.ContextUsage
+}
+
+func (p FuncOpenTranscriptProvider) ResolveOpenTranscriptUsage(paths []string) *core.ContextUsage {
+	return p.OpenTranscriptFunc(paths)
 }
 
 // LimitWindowSlot names where a quota window belongs in the shared display

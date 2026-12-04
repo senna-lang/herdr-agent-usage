@@ -67,8 +67,10 @@ status. `--quotas-only` is not used by the panel.
 
 **Display scope:**
 
-- Per-pane context meters (`$context`, `$cache_*`) stay in the sidebar, where herdr shows them
-  per pane.
+- The left Agents list shows per-session context usage from `usagebar
+  pane-context` independently of the right panel. It leaves rows without a
+  provably matched transcript unchanged. The TUI sidebar's `$cache_*`
+  rows are not added to the Desktop Agents list.
 - The prompt-cache low-performance warning (`⚠ low cache performance: Task A 35.0%`)
   **is rendered** below the list when `lowCachePanes` is non-empty, in both full
   and compact views.

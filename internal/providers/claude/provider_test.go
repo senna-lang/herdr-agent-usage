@@ -149,3 +149,32 @@ func TestProvider_MissingHomeWithoutOverrideSkipsRelativeRoot(t *testing.T) {
 		t.Fatalf("resolved usage without HOME: %+v", got)
 	}
 }
+
+func TestOpenTranscriptClaudeExactCustomProjects(t *testing.T) {
+	ambient := filepath.Join(t.TempDir(), "projects")
+	custom := filepath.Join(t.TempDir(), "projects")
+	t.Setenv("CLAUDE_PROJECTS_ROOT", ambient)
+	writeProviderTranscript(t, ambient, map[string]int{"input_tokens": 500_000})
+	writeProviderTranscript(t, custom, map[string]int{
+		"input_tokens": 50_000, "cache_read_input_tokens": 150_000,
+		"cache_creation_input_tokens": 50_000, "output_tokens": 42,
+	})
+	const project = "-home-user-proj"
+	exact := filepath.Join(custom, project, providerTestSessionID+".jsonl")
+	subagent := writeSessionFile(t, filepath.Join(custom, project, providerTestSessionID), "subagents", providerTestSessionID)
+	malformed := writeSessionFile(t, custom, project, "not-a-uuid")
+	for _, path := range []string{subagent, malformed} {
+		if err := os.WriteFile(path, []byte(assistantLine(false, "", nil)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := Provider.ResolveOpenTranscriptUsage([]string{path}); got != nil {
+			t.Fatalf("unproven path %q supplied usage: %+v", path, got)
+		}
+	}
+
+	got := Provider.ResolveOpenTranscriptUsage([]string{subagent, malformed, exact})
+	assertProviderUsage(t, got, 250_000, 50_000, 150_000, 50_000)
+	if status := core.FormatUsageStatus(*got, core.FormatUsageOptions{}); !strings.Contains(status, "25%") {
+		t.Fatalf("status = %q, want 25%%", status)
+	}
+}

@@ -8,24 +8,39 @@
 package codex
 
 import (
+	"path/filepath"
+	"regexp"
+
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 )
 
 // Provider is the Codex UsageProvider.
-var Provider = provider.FuncProvider{
-	ID:   "codex",
-	Func: resolveCodexUsage,
+var Provider = provider.FuncOpenTranscriptProvider{
+	FuncProvider:       provider.FuncProvider{ID: "codex", Func: resolveCodexUsage},
+	OpenTranscriptFunc: resolveOpenTranscriptUsage,
+}
+
+var openRolloutPath = regexp.MustCompile(`/(sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}|archived_sessions)/rollout-([^/]*-)?[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}\.jsonl$`)
+
+func resolveOpenTranscriptUsage(paths []string) *core.ContextUsage {
+	path := provider.UniqueOpenTranscript(paths, func(path string) bool {
+		return openRolloutPath.MatchString(filepath.ToSlash(path))
+	})
+	return toContextUsage(resolveUsageForPath(path))
 }
 
 func resolveCodexUsage(input provider.UsageResolveInput) *core.ContextUsage {
-	usage := ResolveUsageForCodex(provider.SessionID(input), input.Cwd)
+	return toContextUsage(ResolveUsageForCodex(provider.SessionID(input), input.Cwd))
+}
+
+func toContextUsage(usage *TokenUsage) *core.ContextUsage {
 	if usage == nil {
 		return nil
 	}
-	out := core.ContextUsage{ContextTokens: usage.ContextTokens, Cache: usage.Cache}
-	if usage.WindowTokens != nil {
-		out.WindowTokens = usage.WindowTokens
+	return &core.ContextUsage{
+		ContextTokens: usage.ContextTokens,
+		WindowTokens:  usage.WindowTokens,
+		Cache:         usage.Cache,
 	}
-	return &out
 }

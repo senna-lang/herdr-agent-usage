@@ -127,3 +127,24 @@ delivery = "external"   # default "herdr"
 
 With `external`, `usagebar notify` (the herdr hook) and the statusLine bridge
 send nothing and leave the crossing for `notify --json`.
+
+## `usagebar pane-context --panes JSON|-`
+
+Reads local context usage for the Desktop Agents list without fetching quotas
+or updating sidebar metadata. The request is an array of local panes:
+
+```json
+[{ "paneId": "t1", "agent": "omp", "pid": 12345 }]
+```
+
+`pid` is the foreground program's process ID, not the shell that owns the
+terminal. Pass `-` to read the array from stdin. The reply includes only
+panes whose current session could be attributed to that process:
+
+```json
+{ "version": 1, "panes": [{ "paneId": "t1", "context": "⛁ 42% (84k)" }] }
+```
+
+`panes` is empty when no session can be matched. `context` shows the token
+count alone if the window size is unknown. A pane's working directory is
+not a session identifier.
