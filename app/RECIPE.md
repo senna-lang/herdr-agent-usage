@@ -85,7 +85,9 @@ panel. The preview uses synthetic account data.
   open-pane list, toast mapping, error text). It runs
   `usagebar collect --format v1 [--all] --panes <open panes>` through
   `exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=<config dir>", <binary>, ...])`
-  and uses `watchFolder` for faster refreshes.
+  and uses `watchFolder` for faster refreshes. On Windows (`binary` ends in
+  `.exe`) it runs `exec(<binary>, ["--config-dir", <config dir>, ...])` instead,
+  since there is no `/usr/bin/env` and `exec()` takes no environment.
 - The `usagebar` program from this repository (Go). It reads the files the
   agents already keep under the home folder and the providers' usage
   endpoints, and computes every percent, colour band and reset string. The
@@ -119,7 +121,10 @@ panel. The preview uses synthetic account data.
   files and `app/test-support` are development files and are not installed.
   Without the binary, the panel shows
   `usagebar not found at ~/.local/bin/usagebar` and no toasts arrive.
-- **macOS and Linux only**: `usagebar` has no Windows build.
+- **Windows**: install from Git Bash with Go on `PATH`; the script builds
+  `~/.local/bin/usagebar.exe`, writes `C:/...` paths to `local.json` and copies
+  the real `model.js` when the checkout has no symlinks. File watches split
+  paths on `/` and `\`. There is no prebuilt Windows release binary yet.
 - **The layout is a clone of `main` 0.1.12.** After a Herdr update, diff it
   and `mods/agent-usage-tabs/main.js` against the shipped `layouts/main.json`
   and `mods/tabs/main.js`, then re-apply only the additions listed in Built
