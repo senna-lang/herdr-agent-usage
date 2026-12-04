@@ -25,10 +25,6 @@ import (
 
 	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers"
-	claudeprovider "github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
-	"github.com/senna-lang/herdr-agent-usage/internal/providers/codex"
-	"github.com/senna-lang/herdr-agent-usage/internal/providers/grok"
-	"github.com/senna-lang/herdr-agent-usage/internal/providers/opencode"
 )
 
 // BillingMode classifies how a pane/account is billed.
@@ -45,26 +41,42 @@ const (
 
 // singleCollectorProviderIDs is the still-single portion of the display-order
 // provider universe: every provider declaring CapOwnsSubscriptionQuota except
-// the profile families (Claude, Codex), whose ids come from BillingDeps.
+// profile families, whose ids come from BillingDeps.
 // Derived from providers.Registrations rather than duplicated, so a newly
 // registered quota-owning provider is picked up here automatically.
 var singleCollectorProviderIDs = singleCollectorQuotaOwnerIDs()
 
 func singleCollectorQuotaOwnerIDs() []string {
-	profileFamilyIDs := map[string]bool{
-		claudeprovider.Provider.AgentID(): true,
-		codex.Provider.AgentID():          true,
-		grok.Provider.AgentID():           true,
-		opencode.Provider.AgentID():       true,
-	}
 	ids := providers.IDsWithCapability(providers.CapOwnsSubscriptionQuota)
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if !profileFamilyIDs[id] {
+		if quotaProfileSpecFor(id) == nil {
 			out = append(out, id)
 		}
 	}
 	return out
+}
+
+// forEachBillingQuotaProvider visits configured profiles and single collectors
+// in display order. An empty list of profile IDs uses that family's default ID.
+func forEachBillingQuotaProvider(deps *BillingDeps, allows func(string) bool, visit func(quotaProvider)) {
+	for _, spec := range quotaProfileSpecs {
+		if allows != nil && !allows(spec.family) {
+			continue
+		}
+		ids := spec.billingIDs(*deps)
+		if len(ids) == 0 {
+			visit(quotaProvider{spec.family, spec.family})
+		}
+		for _, id := range ids {
+			visit(quotaProvider{spec.family, id})
+		}
+	}
+	for _, family := range singleCollectorProviderIDs {
+		if allows == nil || allows(family) {
+			visit(quotaProvider{family, family})
+		}
+	}
 }
 
 // CombineBillingModes merges account- and session-level evidence.
@@ -225,10 +237,26 @@ type BillingDeps struct {
 	// ResolvePane maps one harness pane to its billed provider while retaining
 	// the harness id needed to read session-specific evidence.
 	ResolvePane func(pane OpenPaneSnapshot) (providerID, harnessID string, ok bool)
+
+	quotaResolvePane func(map[string]bool, OpenPaneSnapshot) (quotaPaneTarget, bool)
+	quotaAccountMode func(quotaProvider) BillingMode
+	quotaPaneMode    func(quotaPaneTarget, OpenPaneSnapshot) BillingMode
 }
 
 // PaneBillingMode combines account- and session-level evidence for one pane.
 func PaneBillingMode(providerID string, pane OpenPaneSnapshot, deps BillingDeps) BillingMode {
+	if family := agentToProvider[strings.ToLower(pane.Agent)]; family != "" && deps.quotaAccountMode != nil && deps.quotaPaneMode != nil {
+		id := providerID
+		if id == family && quotaProfileSpecFor(family) != nil && deps.ResolvePane != nil {
+			if resolved, _, ok := deps.ResolvePane(pane); ok {
+				id = resolved
+			}
+		}
+		provider := quotaProvider{family, id}
+		account := deps.quotaAccountMode(provider)
+		session := deps.quotaPaneMode(quotaPaneTarget{provider: provider, harness: family}, pane)
+		return CombineBillingModes(account, session)
+	}
 	account := BillingUnknown
 	if deps.AccountMode != nil {
 		account = deps.AccountMode(providerID)
@@ -246,30 +274,6 @@ func PaneBillingMode(providerID string, pane OpenPaneSnapshot, deps BillingDeps)
 // backend. Providers without open panes (or when the pane query failed)
 // are gated by account evidence alone — fail-open on Unknown.
 func BillingProviderFilter(openPanes []OpenPaneSnapshot, paneQueryOK bool, deps BillingDeps) map[string]bool {
-	claudeIDs := deps.ClaudeProfileIDs
-	if len(claudeIDs) == 0 {
-		claudeIDs = []string{claudeprovider.Provider.AgentID()}
-	}
-	codexIDs := deps.CodexProfileIDs
-	if len(codexIDs) == 0 {
-		codexIDs = []string{codex.Provider.AgentID()}
-	}
-	openCodeIDs := deps.OpenCodeProfileIDs
-	if len(openCodeIDs) == 0 {
-		openCodeIDs = []string{opencode.Provider.AgentID()}
-	}
-	grokIDs := deps.GrokProfileIDs
-	if len(grokIDs) == 0 {
-		grokIDs = []string{grok.Provider.AgentID()}
-	}
-
-	allIDs := make([]string, 0, len(claudeIDs)+len(codexIDs)+len(openCodeIDs)+len(grokIDs)+len(singleCollectorProviderIDs))
-	allIDs = append(allIDs, claudeIDs...)
-	allIDs = append(allIDs, codexIDs...)
-	allIDs = append(allIDs, openCodeIDs...)
-	allIDs = append(allIDs, grokIDs...)
-	allIDs = append(allIDs, singleCollectorProviderIDs...)
-
 	type billedPane struct {
 		harnessID string
 		pane      OpenPaneSnapshot
@@ -290,18 +294,19 @@ func BillingProviderFilter(openPanes []OpenPaneSnapshot, paneQueryOK bool, deps 
 	}
 
 	set := make(map[string]bool)
-	for _, providerID := range allIDs {
+	forEachBillingQuotaProvider(&deps, nil, func(provider quotaProvider) {
+		providerID := provider.id
 		account := BillingUnknown
 		if deps.AccountMode != nil {
 			account = deps.AccountMode(providerID)
 		}
 		if account == BillingPayAsYouGo {
-			continue
+			return
 		}
 		panes := byProvider[providerID]
 		if len(panes) == 0 {
 			set[providerID] = true
-			continue
+			return
 		}
 		for _, entry := range panes {
 			session := BillingUnknown
@@ -310,10 +315,10 @@ func BillingProviderFilter(openPanes []OpenPaneSnapshot, paneQueryOK bool, deps 
 			}
 			if CombineBillingModes(account, session) != BillingPayAsYouGo {
 				set[providerID] = true
-				break
+				return
 			}
 		}
-	}
+	})
 	return set
 }
 

@@ -6,6 +6,8 @@ package update
 
 import (
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
@@ -151,7 +153,7 @@ func formatSidebarBillingTokens(
 ) (providerText, limitText string) {
 	providerText = fallbackProviderText
 	if billingMode != limits.BillingPayAsYouGo && !hasSessionBilling {
-		if billingMode == limits.BillingSubscription {
+		if billingMode == limits.BillingSubscription && displayProviderID != "" {
 			providerText = displayProviderID
 		}
 		if providerLimits != nil {
@@ -299,6 +301,100 @@ func writeWindowBandTokensWith(writer metadataTokenWriter, current map[string]st
 	}
 }
 
+// A routed collector is keyed by its canonical family. A direct collector is
+// keyed by the pane's family, not by its potentially custom profile id.
+func sidebarQuotaFamily(agent, providerID, limitsProviderID string) string {
+	if limitsProviderID != providerID {
+		return limitsProviderID
+	}
+	return agent
+}
+
+func sidebarQuotaOwner(families map[string]bool, providerID string, pane limits.OpenPaneSnapshot) (string, bool) {
+	if families != nil && len(families) == 0 {
+		return providerID, false
+	}
+	ownerID := limits.QuotaSubscriptionLimitsProviderID(providerID, pane, families)
+	return ownerID, limits.QuotaFamilyAllowed(families, pane.Agent, providerID, ownerID)
+}
+
+func unresolvedQuotaDenied(families map[string]bool, agent string) bool {
+	return families != nil && providers.ProviderHasCapability(agent, providers.CapOwnsSubscriptionQuota) &&
+		!limits.QuotaFamilyAllowed(families, agent, agent, agent)
+}
+
+func isSidebarBurn(text string) bool {
+	return strings.HasPrefix(text, "Σ ")
+}
+
+// Both writers combine a quota (or PAYG) prefix with the raw context meter.
+// Without a meter, discard only a quota summary corroborated by the recorded
+// subscription bands. A bare percentage must match the band's full text.
+func contextWithoutQuota(tokens map[string]string) (string, bool) {
+	context := tokens["context"]
+	if meter := tokens["context_meter"]; meter != "" {
+		prefix, combined := strings.CutSuffix(context, " · "+meter)
+		return meter, combined && prefix != "" && !isSidebarBurn(prefix)
+	}
+	return "", matchesSidebarQuotaSummary(context, tokens)
+}
+
+func matchesSidebarQuotaSummary(text string, tokens map[string]string) bool {
+	if isSidebarBurn(text) {
+		return false
+	}
+	for part := range strings.SplitSeq(text, " · ") {
+		if !matchesSidebarQuotaWindow(part, tokens) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesSidebarQuotaWindow(part string, tokens map[string]string) bool {
+	partTag, partPercent, tagged := strings.Cut(part, " ")
+	for _, tag := range limits.SidebarWindowTags {
+		for _, suffix := range []string{"high", "mid", "low"} {
+			windowText := tokens["limit_"+tag+"_"+suffix]
+			if windowText == "" {
+				continue
+			}
+			displayTag := ""
+			first, rest, _ := strings.Cut(windowText, " ")
+			if !strings.HasSuffix(first, "%") {
+				// Bar mode prepends "<tag> <bar> " to the window text.
+				displayTag = first
+				_, windowText, _ = strings.Cut(rest, " ")
+			}
+			percent, _, _ := strings.Cut(windowText, " ")
+			if !strings.HasSuffix(percent, "%") {
+				continue
+			}
+			if part == windowText {
+				return true
+			}
+			if !tagged || partPercent != percent {
+				continue
+			}
+			if displayTag != "" {
+				if partTag == displayTag {
+					return true
+				}
+				continue
+			}
+			// Without bars the band records the percentage, not the display
+			// tag. A window can use a duration other than its fixed slot name.
+			if slices.Contains(limits.SidebarWindowTags, partTag) {
+				return true
+			}
+			if duration, err := time.ParseDuration(partTag); err == nil && duration > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // RunUpdate resolves usage for HERDR_PANE_ID and refreshes its sidebar tokens,
 // including while the agent is working. force bypasses unchanged-value checks.
 func RunUpdate(force bool) {
@@ -358,6 +454,7 @@ func RunUpdateForPane(paneID string, force bool) {
 		sid = &pane.AgentSession.Value
 	}
 	snapshot := limits.OpenPaneSnapshot{PaneID: paneID, Agent: *pane.Agent, SessionID: sid, Cwd: cwd}
+	families := limits.ResolvedProviderFamilies()
 
 	// Resolve which specific provider this pane belongs to. A multi-profile
 	// pane with no unique session-store match is intentionally left unresolved.
@@ -369,6 +466,12 @@ func RunUpdateForPane(paneID string, force bool) {
 		claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles,
 	)(snapshot)
 	if !resolved {
+		if unresolvedQuotaDenied(families, snapshot.Agent) {
+			multi := sidebarHasMultipleProfiles(snapshot.Agent, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
+			clearDisabledQuotaTokens(herdrMetadataTokenWriter, paneID, pane.Tokens, multi, force)
+			writeMetadataToken(pane.Tokens, paneID, "provider", formatSidebarProvider(*pane.Agent, p.AgentID(), snapshot), force, retainExistingOnEmpty)
+			return
+		}
 		// Cannot tell which account this pane belongs to: clear rather than
 		// guess into the wrong account's limits/tokens.
 		writeMetadataToken(pane.Tokens, paneID, "limit", "", force, retainExistingOnEmpty)
@@ -382,8 +485,12 @@ func RunUpdateForPane(paneID string, force bool) {
 	}
 
 	billingMode := limits.PaneBillingMode(providerID, snapshot, limits.DefaultBillingDeps())
-	limitsProviderID := limits.SubscriptionLimitsProviderID(providerID, snapshot)
-	displayProviderID := limits.SubscriptionDisplayProviderID(providerID, snapshot)
+	limitsProviderID, quotaAllowed := sidebarQuotaOwner(families, providerID, snapshot)
+	quotaDenied := families != nil && !quotaAllowed
+	var displayProviderID string
+	if quotaAllowed && billingMode == limits.BillingSubscription {
+		displayProviderID = limits.SubscriptionDisplayProviderID(providerID, snapshot)
+	}
 	var providerLimits *limits.ProviderLimits
 	var totalTokens, totalCostUSD float64
 	hasSessionBilling := false
@@ -395,21 +502,17 @@ func RunUpdateForPane(paneID string, force bool) {
 		if billing, ok := limits.SessionBillingForPane(snapshot); ok {
 			totalTokens, totalCostUSD = float64(billing.Tokens), billing.CostUSD
 			hasSessionBilling = true
-		} else {
-			// No session-billing evidence either: fail open (BillingUnknown is
-			// documented to show, not hide) and fall back to the subscription
-			// collector rather than blanking the row.
-			collectOptions := limits.DefaultCollectOptions()
-			collectOptions.Only = map[string]bool{limitsProviderID: true}
-			collected := limits.CollectAllProviderLimits(cwd, nowMs, collectOptions)
-			if len(collected) > 0 {
-				providerLimits = &collected[0]
-			}
 		}
-	default:
-		collectOptions := limits.DefaultCollectOptions()
+	}
+	// BillingUnknown may fall back to quota only if the pane's owner permits
+	// subscription collection. Session billing and context are independent.
+	if quotaAllowed && billingMode != limits.BillingPayAsYouGo && !hasSessionBilling {
 		// Sidebar refresh deliberately collects only this pane's provider and leaves
 		// Attach nil, avoiding the heavier cross-pane activity aggregation path.
+		// Profile ids need not be unique across families.
+		collectOptions := limits.DefaultCollectOptionsWithFamilies(map[string]bool{
+			sidebarQuotaFamily(snapshot.Agent, providerID, limitsProviderID): true,
+		})
 		collectOptions.Only = map[string]bool{limitsProviderID: true}
 		collected := limits.CollectAllProviderLimits(cwd, nowMs, collectOptions)
 		if len(collected) > 0 {
@@ -422,48 +525,27 @@ func RunUpdateForPane(paneID string, force bool) {
 		providerLimits, totalTokens, totalCostUSD, hasSessionBilling, nowMs, limits.ResolvedLimitPercent(),
 	)
 
-	// With 2+ configured accounts of the same family, the $limit row's job
-	// shifts from "show the limit" to "show which account this pane is"
-	// since that's otherwise invisible in the sidebar. The limit percentage
-	// moves down into $context instead.
-	multiProfile := (*pane.Agent == "claude" && len(claudeProfiles) > 1) ||
-		(*pane.Agent == "codex" && len(codexProfiles) > 1) ||
-		(*pane.Agent == "grok" && len(grokProfiles) > 1) ||
-		(*pane.Agent == "opencode" && len(openCodeProfiles) > 1)
-	accountText := ""
+	// When the account occupies $limit, the usage summary moves into $context.
+	_, accountText := sidebarAccountIdentity(snapshot.Agent, providerID, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
 	limitToken := limitText
-	if multiProfile {
-		switch *pane.Agent {
-		case "claude":
-			if profile, ok := findClaudeProfile(claudeProfiles, providerID); ok {
-				accountText = resolveSidebarAccountLabel(profile)
-			}
-		case "codex":
-			if profile, ok := findCodexProfile(codexProfiles, providerID); ok {
-				accountText = profile.Label
-			}
-		case "grok":
-			if profile, ok := findGrokProfile(grokProfiles, providerID); ok {
-				accountText = profile.Label
-			}
-		case "opencode":
-			if profile, ok := findOpenCodeProfile(openCodeProfiles, providerID); ok {
-				accountText = profile.Label
-			}
-		}
-		if accountText != "" {
-			limitToken = accountText
-		}
+	if accountText != "" {
+		limitToken = accountText
 	}
-	writeMetadataToken(pane.Tokens, paneID, "limit", limitToken, force, retainExistingOnEmpty)
-	writeLimitBandTokens(pane.Tokens, paneID, limitToken, limitBandSource(providerLimits, hasSessionBilling), force, retainExistingOnEmpty)
+	// Working panes keep last-known burn when the session read is incomplete,
+	// but quota opt-out must take effect without waiting for the pane to idle.
+	if quotaDenied && retainExistingOnEmpty && limitToken == "" {
+		clearNonBurnLimitTokens(herdrMetadataTokenWriter, paneID, pane.Tokens, force)
+	} else {
+		writeMetadataToken(pane.Tokens, paneID, "limit", limitToken, force, retainExistingOnEmpty)
+		writeLimitBandTokens(pane.Tokens, paneID, limitToken, limitBandSource(providerLimits, hasSessionBilling), force, retainExistingOnEmpty)
+	}
 	// Per-window bands: each number carries its own colour, so a 37% month is
 	// red while a comfortable 5h stays default. Cleared for pay-as-you-go rows.
 	var windowBands []limits.SidebarWindowBand
 	if providerLimits != nil && !hasSessionBilling {
 		windowBands = limits.FormatSidebarWindowBands(*providerLimits, limits.ResolvedLimitPercent(), nowMs)
 	}
-	writeWindowBandTokens(pane.Tokens, paneID, windowBands, retainExistingOnEmpty)
+	writeWindowBandTokens(pane.Tokens, paneID, windowBands, retainExistingOnEmpty && !quotaDenied)
 
 	// Stands in for Herdr's `agent` token so a pay-as-you-go pane names the
 	// backend it is actually billing ("deepseek") instead of the harness.
@@ -488,8 +570,20 @@ func RunUpdateForPane(paneID string, force bool) {
 		contextPrefix = limitText
 	}
 
+	var retainedContext string
+	var staleQuotaContext bool
+	if quotaDenied {
+		retainedContext, staleQuotaContext = contextWithoutQuota(pane.Tokens)
+	}
+	contextText := func(statusText string) string {
+		if statusText == "" && retainExistingOnEmpty && staleQuotaContext {
+			statusText = retainedContext
+		}
+		return combineLimitAndContext(contextPrefix, statusText)
+	}
+
 	if usage == nil {
-		writeMetadataToken(pane.Tokens, paneID, "context", contextPrefix, force, retainExistingOnEmpty)
+		writeMetadataToken(pane.Tokens, paneID, "context", contextText(""), force, retainExistingOnEmpty && !staleQuotaContext)
 		// No meter this pass: keep the internal token's policy aligned with
 		// $context so the periodic publisher never rebuilds on a stale meter.
 		writeMetadataToken(pane.Tokens, paneID, "context_meter", "", force, retainExistingOnEmpty)
@@ -502,7 +596,7 @@ func RunUpdateForPane(paneID string, force bool) {
 	maxCols := core.EstimateStatusMaxColumns(&sidebarW)
 	maxCols = reserveColumnsFor(maxCols, contextPrefix)
 	statusText := core.FormatUsageStatus(*usage, core.FormatUsageOptions{MaxColumns: maxCols})
-	writeMetadataToken(pane.Tokens, paneID, "context", combineLimitAndContext(contextPrefix, statusText), force, retainExistingOnEmpty)
+	writeMetadataToken(pane.Tokens, paneID, "context", contextText(statusText), force, retainExistingOnEmpty && !staleQuotaContext)
 	// The multi-profile periodic publisher rewrites only the limit prefix of
 	// $context. Publishing the raw meter here saves that consumer from parsing
 	// the row, whose first " · " is no longer the prefix boundary once

@@ -12,6 +12,7 @@
 package update
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -155,10 +156,10 @@ func beatWatchLock(f *os.File) func() {
 	}
 }
 
-func collectWatchProviders(cwd *string, nowMs int64) []limits.ProviderLimits {
-	opts := limits.DefaultCollectOptions()
+func collectWatchProviders(cwd *string, nowMs int64, families map[string]bool) []limits.ProviderLimits {
+	opts := limits.DefaultCollectOptionsWithFamilies(families)
 	snaps, panesOK := ListOpenPaneSnapshots()
-	opts.Only = limits.BillingProviderFilter(snaps, panesOK, limits.DefaultBillingDeps())
+	opts.FilterQuotaProviders(snaps, panesOK, false)
 	return limits.CollectAllProviderLimits(cwd, nowMs, opts)
 }
 
@@ -172,6 +173,7 @@ type watchLoop struct {
 	now     func() time.Time
 	sleep   func(time.Duration)
 	stop    <-chan struct{}
+	refresh func()
 	skip    func(time.Time) bool
 	tick    func()
 	acquire func(time.Time) (*os.File, bool)
@@ -200,6 +202,9 @@ func (w watchLoop) run() {
 		now := w.now()
 		if w.touch != nil {
 			w.touch(lock, now)
+		}
+		if w.refresh != nil {
+			w.refresh()
 		}
 		if w.skip != nil && w.skip(now) {
 			return true
@@ -248,6 +253,8 @@ func RunWatch(cwd *string, now func() time.Time, sleep func(time.Duration), stop
 	if sleep == nil {
 		sleep = time.Sleep
 	}
+	var families map[string]bool
+	var lastPolicyError string
 	watchLoop{
 		now:     now,
 		sleep:   sleep,
@@ -258,10 +265,20 @@ func RunWatch(cwd *string, now func() time.Time, sleep func(time.Duration), stop
 		touch:   touchWatchLock,
 		owns:    ownsWatchLock,
 		beat:    beatWatchLock,
+		refresh: func() {
+			policy := limits.ResolvedQuotaPolicy()
+			families = policy.Families
+			if policy.Err == nil {
+				lastPolicyError = ""
+			} else if message := policy.Err.Error(); message != lastPolicyError {
+				fmt.Fprintf(os.Stderr, "usagebar watch: %s\n", message)
+				lastPolicyError = message
+			}
+		},
 		tick: func() {
 			tickNow := now()
 			nowMs := tickNow.UnixMilli()
-			PublishCollectedLimits(collectWatchProviders(cwd, nowMs), nowMs)
+			PublishCollectedLimits(collectWatchProviders(cwd, nowMs, families), nowMs)
 			PublishOpenPaneCaches(tickNow)
 		},
 	}.run()

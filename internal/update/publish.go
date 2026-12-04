@@ -6,8 +6,8 @@
  * $limit is account state, so one collect updates every pane that bills the
  * same account. $context stays event-driven except the multi-profile limit
  * prefix that already lives on that row. Empty snapshots never blank a
- * last-known-good token. Pay-as-you-go burn is pane-session state and is
- * left to the event path.
+ * last-known-good token unless quota is disabled. Pay-as-you-go burn is
+ * pane-session state and is left to the event path.
  */
 package update
 
@@ -29,6 +29,7 @@ type LimitPublishPane struct {
 	Resolved         bool
 	BillingMode      limits.BillingMode
 	LimitsProviderID string
+	QuotaFamily      string
 	MultiProfile     bool
 	AccountLabel     string
 	Tokens           map[string]string
@@ -50,16 +51,17 @@ type LimitPublishTarget struct {
 // LimitPublishTargets decides $limit (and multi-profile $context prefix)
 // writes from one collected snapshot. It does not I/O.
 func LimitPublishTargets(providers []limits.ProviderLimits, panes []LimitPublishPane, nowMs int64, percent core.LimitPercent) []LimitPublishTarget {
-	byID := make(map[string]limits.ProviderLimits, len(providers))
+	type key struct{ family, id string }
+	byID := make(map[key]limits.ProviderLimits, len(providers))
 	for _, provider := range providers {
-		byID[provider.ProviderID] = provider
+		byID[key{provider.Family, provider.ProviderID}] = provider
 	}
 	var out []LimitPublishTarget
 	for _, pane := range panes {
 		if !pane.Resolved || pane.BillingMode == limits.BillingPayAsYouGo {
 			continue
 		}
-		provider, ok := byID[pane.LimitsProviderID]
+		provider, ok := byID[key{pane.QuotaFamily, pane.LimitsProviderID}]
 		if !ok {
 			continue
 		}
@@ -98,6 +100,55 @@ func contextWithLimitPrefix(tokens map[string]string, limitText string) string {
 	return combineLimitAndContext(limitText, tokenValue(tokens, "context_meter"))
 }
 
+// Window bands are subscription-only. In the absence of billing probes,
+// their presence identifies a single-profile limit row as subscription too,
+// except for burn. A corroborated summary is stale even after the pane's
+// current profile configuration would put an account label in $limit.
+func clearDisabledQuotaTokens(writer metadataTokenWriter, paneID string, tokens map[string]string, multiProfile, force bool) {
+	meter, combined := contextWithoutQuota(tokens)
+	if combined {
+		writeMetadataTokenWith(writer, tokens, paneID, "context", meter, force)
+	}
+
+	hasWindows := false
+	for _, tag := range limits.SidebarWindowTags {
+		for _, suffix := range []string{"high", "mid", "low", "warning"} {
+			if tokens["limit_"+tag+"_"+suffix] != "" {
+				hasWindows = true
+				break
+			}
+		}
+		if hasWindows {
+			break
+		}
+	}
+	if !hasWindows {
+		return
+	}
+
+	limit := tokens["limit"]
+	staleLimit := matchesSidebarQuotaSummary(limit, tokens)
+	writeWindowBandTokensWith(writer, tokens, paneID, nil, false)
+	if (multiProfile || combined) && limit != "" && !isSidebarBurn(limit) && !staleLimit {
+		// The account label is not a quota value, but its old band color was.
+		writeLimitBandTokensWith(writer, tokens, paneID, limit, -1, force, false)
+		return
+	}
+	clearNonBurnLimitTokens(writer, paneID, tokens, force)
+}
+
+func clearNonBurnLimitTokens(writer metadataTokenWriter, paneID string, tokens map[string]string, force bool) {
+	limit := tokens["limit"]
+	if !isSidebarBurn(limit) {
+		writeMetadataTokenWith(writer, tokens, paneID, "limit", "", force)
+	}
+	for _, name := range core.LimitTokenNames {
+		if !isSidebarBurn(tokens[name]) {
+			writeMetadataTokenWith(writer, tokens, paneID, name, "", force)
+		}
+	}
+}
+
 func applyLimitPublishTargets(writer metadataTokenWriter, panes []LimitPublishPane, targets []LimitPublishTarget) {
 	tokensByPane := make(map[string]map[string]string, len(panes))
 	for _, pane := range panes {
@@ -119,6 +170,19 @@ func applyLimitPublishTargets(writer metadataTokenWriter, panes []LimitPublishPa
 	}
 }
 
+func sidebarHasMultipleProfiles(
+	agent string,
+	claudeProfiles []claude.ClaudeProfile,
+	codexProfiles []codex.CodexProfile,
+	grokProfiles []grok.GrokProfile,
+	openCodeProfiles []opencode.OpenCodeProfile,
+) bool {
+	return (agent == "claude" && len(claudeProfiles) > 1) ||
+		(agent == "codex" && len(codexProfiles) > 1) ||
+		(agent == "grok" && len(grokProfiles) > 1) ||
+		(agent == "opencode" && len(openCodeProfiles) > 1)
+}
+
 func sidebarAccountIdentity(
 	agent, providerID string,
 	claudeProfiles []claude.ClaudeProfile,
@@ -126,10 +190,7 @@ func sidebarAccountIdentity(
 	grokProfiles []grok.GrokProfile,
 	openCodeProfiles []opencode.OpenCodeProfile,
 ) (multi bool, account string) {
-	multi = (agent == "claude" && len(claudeProfiles) > 1) ||
-		(agent == "codex" && len(codexProfiles) > 1) ||
-		(agent == "grok" && len(grokProfiles) > 1) ||
-		(agent == "opencode" && len(openCodeProfiles) > 1)
+	multi = sidebarHasMultipleProfiles(agent, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
 	if !multi {
 		return false, ""
 	}
@@ -171,30 +232,55 @@ func PublishCollectedLimitsWith(
 	if !ok {
 		return
 	}
+	families := limits.ResolvedProviderFamilies()
 	claudeProfiles := limits.ResolvedClaudeProfiles()
 	codexProfiles := limits.ResolvedCodexProfiles()
 	grokProfiles := limits.ResolvedGrokProfiles()
 	openCodeProfiles := limits.ResolvedOpenCodeProfiles()
+	clearQuota := func(snap limits.OpenPaneSnapshot) {
+		multi := sidebarHasMultipleProfiles(snap.Agent, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
+		clearDisabledQuotaTokens(writer, snap.PaneID, getPane(snap.PaneID).Tokens, multi, false)
+	}
+	if families != nil && len(families) == 0 {
+		// No quota owner can be eligible, so clean up without resolving sessions.
+		for _, snap := range snaps {
+			clearQuota(snap)
+		}
+		return
+	}
 	resolve := limits.BuildHarnessPaneProviderResolver(claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
 	billing := limits.DefaultBillingDeps()
 	panes := make([]LimitPublishPane, 0, len(snaps))
 	for _, snap := range snaps {
 		providerID, resolved := resolve(snap)
-		info := getPane(snap.PaneID)
-		pane := LimitPublishPane{
-			PaneID:   snap.PaneID,
-			Resolved: resolved,
-			Tokens:   info.Tokens,
+		if !resolved {
+			if unresolvedQuotaDenied(families, snap.Agent) {
+				clearQuota(snap)
+			}
+			continue
 		}
-		if resolved {
-			pane.BillingMode = limits.PaneBillingMode(providerID, snap, billing)
-			pane.LimitsProviderID = limits.SubscriptionLimitsProviderID(providerID, snap)
-			pane.MultiProfile, pane.AccountLabel = sidebarAccountIdentity(
-				snap.Agent, providerID, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles,
-			)
+		limitsProviderID, quotaAllowed := sidebarQuotaOwner(families, providerID, snap)
+		if !quotaAllowed {
+			if families != nil {
+				clearQuota(snap)
+			}
+			continue
+		}
+		if len(providers) == 0 {
+			continue
+		}
+		multi, account := sidebarAccountIdentity(snap.Agent, providerID, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
+		pane := LimitPublishPane{
+			PaneID:           snap.PaneID,
+			Resolved:         true,
+			BillingMode:      limits.PaneBillingMode(providerID, snap, billing),
+			LimitsProviderID: limitsProviderID,
+			QuotaFamily:      sidebarQuotaFamily(snap.Agent, providerID, limitsProviderID),
+			MultiProfile:     multi,
+			AccountLabel:     account,
+			Tokens:           getPane(snap.PaneID).Tokens,
 		}
 		panes = append(panes, pane)
 	}
 	applyLimitPublishTargets(writer, panes, LimitPublishTargets(providers, panes, nowMs, limits.ResolvedLimitPercent()))
-
 }

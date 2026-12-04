@@ -170,7 +170,7 @@ func layoutOnPipe(t *testing.T) limits.PanelLayout {
 	original := os.Stdout
 	os.Stdout = write
 	defer func() { os.Stdout = original }()
-	return currentLayout()
+	return currentLayout(testPluginConfig().LimitPercent)
 }
 
 // TestCheckForUpdateTrailingCurrentVersionUsesBinaryVersion covers a
