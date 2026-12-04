@@ -41,6 +41,19 @@ panel. The preview uses synthetic account data.
 
 - Usage toggles the panel like Files and Changes: the first click selects
   `usage` in the `panel-body` stack and shows `panel`, the second hides it.
+- `app/keys.json` is an opt-in fragment for the user's existing Desktop
+  `keys.json` (the herdr-app home). It is not a replacement keymap. The install
+  script does not write or remove it. Merge only the `layout:agent-usage`
+  entry, `ctrl-shift-u` → `agent-usage-tabs.open-usage`, into that file.
+  Before adopting or remapping, check `global`, `terminal`, and
+  `layout:agent-usage`: a terminal binding wins over the layout, and the layout
+  wins over global. If the chord is already assigned in any of those
+  sections, use an unused chord instead. With this layout active,
+  `Ctrl+Shift+U` from the focused terminal opens the same panel as the
+  Usage button, whether the panel was hidden or showing Files or Changes.
+  Pressing it again leaves Usage visible; the button still toggles. Delete
+  the entry to remove the shortcut. The TUI's `config.toml` bindings are
+  unchanged.
 - **Open panes** lists the accounts behind the agents open in Herdr; **All**
   lists every configured account. **Compact** folds each account to one line.
   Both choices persist.
@@ -95,6 +108,10 @@ panel. The preview uses synthetic account data.
   and the layout, runs `herdr-app check` on each mod and rolls back if one
   fails. It refuses to overwrite files it did not install;
   `scripts/herdr-app-install.sh uninstall` removes exactly what it added.
+- **The shortcut is hand-merged.** `app/keys.json` stays in the repo. Install
+  copies mods and the layout only, and uninstall removes only what that
+  manifest recorded. Put the one `layout:agent-usage` entry into the existing
+  Desktop `keys.json`; do not replace the file or another scope.
 - **Copying by hand breaks things.** `mods/agent-usage-tabs/model.js` is a
   symlink to `../agent-usage/model.js` (Herdr loads modules only from the
   mod's own folder, so the installed copy must be a real file; a raw GitHub

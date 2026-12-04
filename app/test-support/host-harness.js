@@ -1,6 +1,9 @@
 // Test-only host for the real herdr-app mods. Product files are not edited.
 // Load with vm.SourceTextModule so gpui-kit / gpui-base / herdr resolve to
 // stubs. Time advances only through Host.advance; there is no wall clock.
+// nextCommand waits until deliverCommand. The host routes a mod command as
+// its unprefixed name. layout.select, layout.show, and layout.hide update
+// the layout tree so a test can read panel visibility and the selected child.
 import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -46,6 +49,15 @@ export function parentDir(file) {
 function norm(p) {
   const s = String(p);
   return s.length > 1 ? s.replace(/\/+$/, "") : s;
+}
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
 }
 
 // Every fluent call must return this proxy. Returning the raw function drops
@@ -131,6 +143,7 @@ export class Host {
     this.spawns = [];
     this.spawnErrors = [];
     this.commandWaiters = [];
+    this.runs = [];
     this.layout = layoutWith();
     this.autoResolve = false;
     this.onRead = null;
@@ -240,6 +253,29 @@ export class Host {
 
   notify(n) { this.nativeNotifies.push(n); }
 
+  // The mod compares nextCommand() to the unprefixed name ("open-usage").
+  deliverCommand(name) {
+    const resolve = this.commandWaiters.shift();
+    if (!resolve) throw new Error(`nextCommand has no waiter for ${name}`);
+    resolve(name);
+  }
+
+  // Mirror the layout commands the tabs mod issues. Other commands are recorded
+  // and leave the tree unchanged.
+  run(name, args) {
+    this.runs.push({ name, args: args ?? null });
+    if (!this.layout) return;
+    if (name === "layout.select") {
+      const node = findNode(this.layout, args?.stack);
+      if (node) node.active = args?.child;
+      return;
+    }
+    if (name === "layout.show" || name === "layout.hide") {
+      const node = findNode(this.layout, args?.id);
+      if (node) node.hidden = name === "layout.hide";
+    }
+  }
+
   async advance(ms) {
     this.now += ms;
     const jobs = [];
@@ -289,7 +325,7 @@ function herdrModule(host) {
     this.setExport("theme", () => ({ foreground: "#fff", muted: "#888", dim: "#666", border: "#333", background: "#111", chrome: "#222", hover: "#333", raised: "#444", selected: "#555", ansi1: "red", ansi2: "green", ansi3: "yellow", working: "#0ff", done: "#0f0", blocked: "#f80" }));
     this.setExport("settings", () => ({ font_family: "Test Mono", zoom: 1 }));
     this.setExport("spaces", () => [{ id: "s1", active: true, tabs: [] }]);
-    this.setExport("run", () => {});
+    this.setExport("run", (name, args) => host.run(name, args));
     this.setExport("openOverlay", () => {});
     this.setExport("window", () => ({ platform: "macos", titlebar: "native", fullscreen: false, buttons: false }));
     this.setExport("shared", () => ["files", "changes"]);
