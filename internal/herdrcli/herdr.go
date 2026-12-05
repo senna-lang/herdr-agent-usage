@@ -81,7 +81,7 @@ func OpenLimitsPane() int {
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
 			return exitErr.ExitCode()
 		}
 		fmt.Fprintf(os.Stderr, "usagebar: herdr plugin pane open failed: %v\n", err)

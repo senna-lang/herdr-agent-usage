@@ -36,11 +36,23 @@ func TestBridgeCommand_Windows(t *testing.T) {
 		{`C:\Users\me\herdr\plugins\usagebar`, "C:/Users/me/herdr/plugins/usagebar/bin/usagebar.exe statusline"},
 		{`D:\My Plugins\usagebar`, `"D:/My Plugins/usagebar/bin/usagebar.exe" statusline`},
 		{"/path/to/herdr-agent-usage", "/path/to/herdr-agent-usage/bin/usagebar.exe statusline"},
+		{`C:\Users\Jo (Work)\usagebar\`, `"C:/Users/Jo (Work)/usagebar/bin/usagebar.exe" statusline`},
+		{`C:\a&b$c\usagebar`, `"C:/a&b$c/usagebar/bin/usagebar.exe" statusline`},
+		{`\\srv\share\usagebar`, "//srv/share/usagebar/bin/usagebar.exe statusline"},
 	}
 	for _, tc := range cases {
 		if got := bridgeCommand(tc.root, "run-statusline.sh", "statusline"); got != tc.want {
 			t.Errorf("bridgeCommand(%q) = %q, want %q", tc.root, got, tc.want)
 		}
+	}
+}
+
+// A backslash or quote in a macOS/Linux root must not break the JSON snippet.
+func TestJSONStringEscapesBackslashAndQuote(t *testing.T) {
+	in := `a\b"c`
+	var out string
+	if err := json.Unmarshal([]byte(`"`+jsonString(in)+`"`), &out); err != nil || out != in {
+		t.Fatalf("round trip of %q = %q, %v", in, out, err)
 	}
 }
 

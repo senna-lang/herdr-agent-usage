@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -84,6 +85,9 @@ func writeHerdrShim(t *testing.T, path, logPath string) {
 }
 
 func TestHerdrBinPathResolution_ParityWithLimitsPaneEntrypoint(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX entrypoint and executable-bit semantics; Windows rule: TestIsRunnableFile_WindowsAcceptsRegularFile")
+	}
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skipf("bash is required to exercise the plugin entrypoint: %v", err)
@@ -128,7 +132,37 @@ func TestHerdrBinPathResolution_ParityWithLimitsPaneEntrypoint(t *testing.T) {
 				t.Fatalf("%s failed: %v; output = %s", openLimitsPaneScript, err, out)
 			}
 			assertHerdrInvocation(t, wantLog, otherLog)
+
+			// The open-limits action runs `usagebar open-limits-pane`, which
+			// must reach the same herdr with the same arguments.
+			for _, log := range []string{f.pathLog, f.overrideLog} {
+				_ = os.Remove(log)
+			}
+			var code int
+			captureStderr(t, func() { code = OpenLimitsPane() })
+			if code != 0 {
+				t.Fatalf("OpenLimitsPane() = %d, want 0", code)
+			}
+			assertHerdrInvocation(t, wantLog, otherLog)
 		})
+	}
+}
+
+// OpenLimitsPane reports herdr's own exit code, so a failed pane open fails
+// the action.
+func TestOpenLimitsPane_PropagatesExitCode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the herdr stand-in is a shell script")
+	}
+	shim := filepath.Join(t.TempDir(), "herdr")
+	if err := os.WriteFile(shim, []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HERDR_BIN_PATH", shim)
+	var code int
+	captureStderr(t, func() { code = OpenLimitsPane() })
+	if code != 3 {
+		t.Fatalf("OpenLimitsPane() = %d, want 3", code)
 	}
 }
 

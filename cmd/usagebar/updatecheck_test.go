@@ -206,6 +206,9 @@ func TestCheckForUpdateVersionFromManifest(t *testing.T) {
 		{"no root", []string{"--quiet"}, map[string]string{}, version},
 		{"no manifest", []string{"--quiet"}, map[string]string{"HERDR_PLUGIN_ROOT": t.TempDir()}, version},
 	}
+	prevRoot := executableRoot
+	executableRoot = func() string { return "" }
+	t.Cleanup(func() { executableRoot = prevRoot })
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.env["HERDR_PLUGIN_CONFIG_DIR"] = t.TempDir()
@@ -219,5 +222,23 @@ func TestCheckForUpdateVersionFromManifest(t *testing.T) {
 				t.Fatalf("CurrentVersion = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Herdr may not export HERDR_PLUGIN_ROOT to every hook; the binary then reads
+// the manifest of the checkout it is installed in.
+func TestCheckForUpdateVersionFromExecutableRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "herdr-plugin.toml"), []byte("version = \"4.5.6\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prevRoot := executableRoot
+	executableRoot = func() string { return root }
+	t.Cleanup(func() { executableRoot = prevRoot })
+	spy := &updateCheckSpy{result: updatecheck.Result{Checked: true}}
+	var stdout, stderr bytes.Buffer
+	checkForUpdate([]string{"--quiet"}, map[string]string{"HERDR_PLUGIN_CONFIG_DIR": t.TempDir()}, spy.run, &stdout, &stderr)
+	if got := spy.options[0].CurrentVersion; got != "4.5.6" {
+		t.Fatalf("CurrentVersion = %q, want 4.5.6", got)
 	}
 }

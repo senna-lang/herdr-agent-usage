@@ -96,7 +96,7 @@ function Get-Sha256([string]$path) {
 function Get-ExpectedSha256([string]$sums, [string]$name) {
   $records = @()
   foreach ($line in Get-Content -LiteralPath $sums) {
-    if ($line -match '^([0-9A-Fa-f]{64}) [ *](.+)$' -and $Matches[2] -eq $name) {
+    if ($line -match '^([0-9A-Fa-f]{64}) [ *](.+)$' -and $Matches[2] -ceq $name) {
       $records += $Matches[1].ToLowerInvariant()
     } elseif ($line -match "[ *]$([regex]::Escape($name))$") {
       Write-Err "usagebar: SHA256SUMS has a malformed record for $name."
@@ -161,6 +161,15 @@ function Test-Resolvable {
   if ($env:USAGEBAR_BIN -and (Test-Path -LiteralPath $env:USAGEBAR_BIN -PathType Leaf)) { return $true }
   if (Test-Path -LiteralPath $target -PathType Leaf) { return $true }
   return [bool](Get-Command usagebar.exe -CommandType Application -ErrorAction SilentlyContinue)
+}
+
+# Herdr runs "bin/usagebar" and tries that exact path before PATHEXT, so an
+# extensionless bin\usagebar (make build or ensure-binary.sh run from Git Bash)
+# would shadow bin\usagebar.exe and fail with "not a valid Win32 application".
+$shadow = Join-Path $root 'bin\usagebar'
+if (Test-Path -LiteralPath $shadow -PathType Leaf) {
+  Write-Err 'usagebar: removing bin\usagebar, which would shadow bin\usagebar.exe on Windows'
+  Remove-Item -LiteralPath $shadow -Force -ErrorAction SilentlyContinue
 }
 
 $mode = if ($args.Count -gt 0) { $args[0] } else { '' }

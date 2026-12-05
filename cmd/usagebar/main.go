@@ -138,11 +138,11 @@ Usage:
                                      Print due toasts as JSON (all providers,
                                      Claude included) and record them as shown
   usagebar check-update [--current-version X.Y.Z] [--force] [--quiet]
-                                     Without --current-version, the version in
-                                     $HERDR_PLUGIN_ROOT/herdr-plugin.toml
-  usagebar open-limits-pane          Open the limits pane as a right split
                                      Check GitHub Releases for a newer plugin version
                                      USAGEBAR_DISABLE_UPDATE_CHECK=1 disables it
+                                     Without --current-version, the version in the
+                                     plugin root's herdr-plugin.toml
+  usagebar open-limits-pane          Open the limits pane as a right split
   usagebar statusline                Claude Code statusLine (stdin rate_limits)
   usagebar cursor-statusline         Cursor CLI statusLine (stdin context_window)
   usagebar antigravity-statusline    Antigravity CLI statusLine (stdin context_window+quota)
@@ -188,8 +188,13 @@ func checkForUpdate(
 	currentVersion := flagValue(args, "--current-version")
 	if currentVersion == "" {
 		// Locally built binaries carry no release ldflags, so the installed
-		// checkout's manifest is the source of truth (as in run-update-check.sh).
+		// checkout's manifest is the source of truth (as in run-update-check.sh):
+		// HERDR_PLUGIN_ROOT when Herdr exports it, else the checkout this binary
+		// sits in (<root>/bin/usagebar).
 		currentVersion = manifestVersion(env["HERDR_PLUGIN_ROOT"])
+	}
+	if currentVersion == "" {
+		currentVersion = manifestVersion(executableRoot())
 	}
 	if currentVersion == "" {
 		currentVersion = version
@@ -979,6 +984,17 @@ func runAntigravityStatusLine(policy setup.QuotaPolicy) {
 // manifestVersionPattern matches the top-level version line of
 // herdr-plugin.toml, the same line run-update-check.sh reads with awk.
 var manifestVersionPattern = regexp.MustCompile(`(?m)^version = "([^"]+)"`)
+
+// executableRoot is the plugin root this binary is installed in (the parent
+// of its bin directory), or "" when the executable path is unknown. A
+// variable so tests can point it elsewhere.
+var executableRoot = func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(filepath.Dir(exe))
+}
 
 // manifestVersion is the version recorded in root/herdr-plugin.toml, or ""
 // when root is empty or the manifest is missing or has no version line.
