@@ -60,15 +60,25 @@ function findNode(node, id) {
   return null;
 }
 
-// Every fluent call must return this proxy. Returning the raw function drops
-// the traps, so render's `.id(...).size_full()` throws on the next property.
 function chain() {
-  const proxy = new Proxy(function () { return proxy; }, {
-    get(_target, prop) {
+  const node = { attrs: {}, elements: [] };
+  const proxy = new Proxy(node, {
+    get(target, prop) {
       if (prop === "then") return undefined;
-      return proxy;
+      if (Object.hasOwn(target, prop)) return target[prop];
+      return (value, action) => {
+        if (prop === "when") {
+          if (value) action(proxy);
+        } else if (prop === "child") {
+          node.elements.push(value);
+        } else if (prop === "children") {
+          node.elements.push(...value);
+        } else {
+          node.attrs[prop] = value;
+        }
+        return proxy;
+      };
     },
-    apply() { return proxy; },
   });
   return proxy;
 }
@@ -99,7 +109,7 @@ export function parseExec(command, args, options = {}) {
     env.HERDR_PLUGIN_CONFIG_DIR = cmdArgs[1];
     cmdArgs = cmdArgs.slice(2);
   }
-  const sub = cmdArgs.find((w) => w === "collect" || w === "notify") ?? "";
+  const sub = cmdArgs[0] ?? "";
   return { binary, args: cmdArgs, env, sub, raw: { command, args, options } };
 }
 
@@ -155,6 +165,14 @@ export class Host {
     this.storage.clear();
     this.agents = () => [];
     this.panes = () => [];
+    this.terminals = () => [];
+    this.hc = () => jsonResult(null, 1);
+    this.checking = false;
+    this.windowVisible = true;
+    this.props = {};
+    this.agentOrder = [];
+    this.overlays = [];
+    this.shared = new Map();
   }
 
   installGlobals() {
@@ -312,11 +330,13 @@ function synthetic(specifier, names, init) {
   return new vm.SyntheticModule(names, init, { identifier: `stub:${specifier}` });
 }
 
-function herdrModule(host) {
+function herdrModule(host, legacy) {
   return synthetic("herdr", [
     "exec", "home", "appHome", "readTextFile", "watchFolder", "notify",
     "agents", "panes", "layout", "theme", "settings",
     "spaces", "run", "openOverlay", "window", "shared", "nextCommand",
+    "terminals", "hc", "focused", "props", "setShared", "setAgentOrder", "closeOverlay",
+    ...(legacy ? [] : ["checking"]),
   ], function () {
     this.setExport("exec", (command, args, options) => host.noteExec(command, args, options));
     this.setExport("home", () => HOME);
@@ -331,10 +351,21 @@ function herdrModule(host) {
     this.setExport("settings", () => ({ font_family: "Test Mono", zoom: 1 }));
     this.setExport("spaces", () => [{ id: "s1", active: true, tabs: [] }]);
     this.setExport("run", (name, args) => host.run(name, args));
-    this.setExport("openOverlay", () => {});
-    this.setExport("window", () => ({ platform: "macos", titlebar: "native", fullscreen: false, buttons: false }));
-    this.setExport("shared", () => ["files", "changes"]);
+    this.setExport("openOverlay", (overlay) => host.overlays.push(overlay));
+    this.setExport("window", () => ({
+      platform: "macos", titlebar: "native", fullscreen: false, buttons: false,
+      ...(legacy ? {} : { visible: host.windowVisible }),
+    }));
+    this.setExport("shared", (name) => host.shared.get(name) ?? ["files", "changes"]);
     this.setExport("nextCommand", () => new Promise((resolve) => { host.commandWaiters.push(resolve); }));
+    this.setExport("terminals", () => host.terminals());
+    this.setExport("hc", (args) => host.hc(args));
+    if (!legacy) this.setExport("checking", () => host.checking);
+    this.setExport("focused", () => null);
+    this.setExport("props", () => host.props);
+    this.setExport("setShared", (name, value) => host.shared.set(name, value));
+    this.setExport("setAgentOrder", (addresses) => { host.agentOrder = addresses; });
+    this.setExport("closeOverlay", () => {});
   });
 }
 
@@ -355,10 +386,10 @@ function baseModule() {
   });
 }
 
-export async function loadDefault(file, host) {
+export async function loadDefault(file, host, { legacy = false } = {}) {
   const cache = new Map();
   const stubs = new Map([
-    ["herdr", herdrModule(host)],
+    ["herdr", herdrModule(host, legacy)],
     ["gpui-kit", kitModule()],
     ["gpui-base", baseModule()],
   ]);

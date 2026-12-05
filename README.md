@@ -681,7 +681,8 @@ open agent panes as a JSON array (or `-` for stdin) instead of asking Herdr.
 [herdr-app](https://herdr.dev) (the desktop herdr) does not load herdr
 plugins; `app/` holds an Agent Usage panel for it instead: a `usage` panel in
 the right column beside Files and Changes, a Usage button in the tab bar, and
-rate-limit toasts through herdr-app's own notifications
+per-agent context usage in the left Agents list, and rate-limit toasts
+through herdr-app's own notifications
 ([design](docs/design/herdr-app/SPEC.md)). It needs Go and herdr-app, not the
 herdr TUI or this plugin installed in it. [`app/RECIPE.md`](app/RECIPE.md)
 describes the layout for the [Herdr gallery](https://herdr.dev/gallery/) and
@@ -695,10 +696,19 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
 ```
 
 - **What it adds** to `~/.config/herdr-app`: `mods/agent-usage` (the panel),
-  `mods/agent-usage-tabs` (a clone of the shipped `tabs` mod with a Usage
-  button), and `layouts/agent-usage.json` (a clone of `main` whose
-  `panel-body` stack also holds the panel and whose tab bar uses that clone).
+  `mods/agent-usage-tabs` (the tab bar with the Usage button),
+  `mods/agent-usage-agents` (the Agents list with context usage), and
+  `layouts/agent-usage.json` (a clone of `main` that uses those mods and adds
+  Usage to the right panel stack).
   It refuses to install over anything it did not install itself.
+- **Context in Agents:** The expanded sidebar shows context used beside each
+  measurable session (for example `⛁ 42% (84k)`), or a token count when the
+  context window is unknown. It refreshes independently of the right Usage
+  panel. On macOS and Linux it can show local Claude Code, Codex, OMP and Pi
+  sessions when Desktop reports a foreground process holding an identifiable
+  transcript open. Unverified sessions and older Desktop versions without
+  the required APIs keep their normal Agents rows without context.
+  The sidebar never guesses from the working directory.
 - **Shortcut (opt-in):** `app/keys.json` is a fragment for the Desktop keymap in
   the herdr-app home (`~/.config/herdr-app/keys.json`, or `$HERDR_APP_HOME/keys.json`).
   Install and uninstall leave that file alone. Merge only this entry into the
@@ -728,15 +738,11 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   alone. If both rename and copy recovery fail, the old backup is retained
   and its recovery path is printed. This handles command errors, not process
   crashes, `SIGKILL` or power loss.
-- **Vendored files:** `app/mods/agent-usage-tabs/main.js` and
-  `app/layouts/agent-usage.json` are adapted from herdr-app 0.1.12's shipped
-  `tabs` mod and `main` layout (the layout JSON cannot hold a comment; its
-  `cloned_from` records the source). To re-sync after a herdr-app update, diff
-  them against the shipped `mods/tabs/main.js` and `layouts/main.json` in the
-  herdr-app home and re-apply the additions: the Usage button, `open-usage`
-  command, `showPanel` helper and background toast polling in the mod, and
-  the `usage` child of the `panel-body` stack plus the tab bar's mod name in
-  the layout.
+- **Vendored files:** The `agent-usage` layout and `agent-usage-tabs` derive from
+  herdr-app 0.1.12's shipped `main` layout and `tabs` mod; `agent-usage-agents`
+  derives from 0.1.20's `agents` mod. To re-sync after a herdr-app update,
+  diff against the corresponding files in the herdr-app home and re-apply
+  the changes listed in [`app/RECIPE.md`](app/RECIPE.md).
 - **Binary:** `~/.local/bin/usagebar` (`AGENT_USAGE_BIN`). **Config:**
   `~/.config/agent-usage/config.toml` (`AGENT_USAGE_CONFIG_DIR`), the same
   format as the plugin config above, so `[[claude.profiles]]`,

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 )
 
@@ -91,5 +93,51 @@ func TestProvider_CwdOnly(t *testing.T) {
 	got := Provider.ResolveUsage(provider.UsageResolveInput{Cwd: &cwd})
 	if got == nil || got.ContextTokens != 1000 || got.WindowTokens == nil || *got.WindowTokens != 200_000 {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestOpenTranscriptCodexExactCustomHome(t *testing.T) {
+	ambient := withTempCodexHome(t)
+	custom := t.TempDir()
+	const id = "019f656b-0657-78e2-b16f-9ed6b087283a"
+	const cwd = "/shared/project"
+	now := time.Unix(1, 0)
+	writeUsageRollout(t, ambient, id, "2026/07/15", cwd, now, 100_000, 200_000)
+	active := writeUsageRollout(t, custom, id, "2026/07/15", cwd, now, 50_000, 200_000)
+	invalid := []string{
+		writeUsageRollout(t, custom, id, "2026/7/15", cwd, now, 10_000, 200_000),
+		writeUsageRollout(t, custom, "not-a-uuid", "2026/07/15", cwd, now, 10_000, 200_000),
+	}
+	t.Chdir(custom)
+	invalid = append(invalid, filepath.Join("sessions", "2026", "07", "15", filepath.Base(active)))
+	for _, path := range invalid {
+		if got := Provider.ResolveOpenTranscriptUsage([]string{path}); got != nil {
+			t.Fatalf("unproven path %q supplied usage: %+v", path, got)
+		}
+	}
+
+	archiveDir := filepath.Join(custom, "archived_sessions")
+	if err := os.Mkdir(archiveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(archiveDir, filepath.Base(active))
+	data, err := os.ReadFile(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{active, archive} {
+		got := Provider.ResolveOpenTranscriptUsage([]string{path, path})
+		if got == nil || got.ContextTokens != 50_000 {
+			t.Fatalf("path %q: got %+v, want 50000 tokens", path, got)
+		}
+		if status := core.FormatUsageStatus(*got, core.FormatUsageOptions{}); !strings.Contains(status, "25%") {
+			t.Fatalf("path %q: status = %q, want 25%%", path, status)
+		}
+	}
+	if got := Provider.ResolveOpenTranscriptUsage([]string{active, archive}); got != nil {
+		t.Fatalf("distinct paths for the same UUID supplied usage: %+v", got)
 	}
 }

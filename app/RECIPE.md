@@ -1,7 +1,7 @@
 # Agent Usage
 
-The stock Herdr window with one addition: a **Usage** button in the tab bar,
-next to Files and Changes, that opens an Agent Usage panel in the right column.
+The stock Herdr window with an Agent Usage panel on the right, a **Usage**
+button next to Files and Changes, and session context usage in the Agents list.
 The panel shows how much of each coding-agent subscription is left (Claude,
 Codex, OpenCode Go, Grok, Antigravity, Kilo, Devin): every 5h / 7d / 30d
 window with a coloured bar, the reset countdown and a run-out warning. When a
@@ -16,6 +16,9 @@ panel. The preview uses synthetic account data.
   **Usage** button with a three-bar icon (`mods/agent-usage/usage.svg`), the
   same shape as its neighbours: h26, px8, gap 5, radius 6, text 12, `selected`
   background while the panel shows.
+- **Agents** (left sidebar): a measured session shows its context usage, e.g.
+  `⛁ 42% (84k)`. The row keeps its normal status and focus behavior; the
+  collapsed sidebar rail does not show the metric.
 - **Panel** (right column, 368px, min 280, max 900): a card shaped like the
   shipped Changes panel, radius 10, 1px `border`, text 13.
   - Header, h42: **Agent Usage** in semibold, an `N accounts` chip, and an
@@ -65,14 +68,17 @@ panel. The preview uses synthetic account data.
   `Session limit · work` / `Codex limit · personal`, body
   `N% remaining · resets in 1h 12m`; `warning` at 50 / 20, `error` at 10 / 5.
   Clicking one runs `agent-usage-tabs.open-usage`, which opens the panel.
-- Agent statuses (working, blocked, done, idle) look exactly as in the stock
-  window; this layout does not change them.
+- Agent statuses (working, blocked, done, idle) look as in the stock window.
+  Context refreshes independently of the right panel. It is shown only when
+  Desktop reports a local foreground process holding a supported transcript
+  open. Without that evidence or on older Desktop versions without the
+  required APIs, the list still works and the context line is omitted.
 
 ## Built from
 
 - `layouts/agent-usage.json`: a clone of the shipped `main` layout (0.1.12,
-  recorded in `cloned_from`). Two changes: the `tabs` block uses the
-  `agent-usage-tabs` mod, and the `panel-body` stack gets a third child
+  recorded in `cloned_from`). The `tabs` and `agents` blocks use the
+  `agent-usage-tabs` and `agent-usage-agents` mods, and `panel-body` gets a third child
   `{ "id": "usage", "type": "block", "content": { "mod": "agent-usage" } }`.
 - `mods/agent-usage-tabs`: a clone of the shipped `tabs` mod. It adds the
   Usage button, the `open-usage` command (`nextCommand()`), a `showPanel`
@@ -80,6 +86,9 @@ panel. The preview uses synthetic account data.
   `layout.show {id: "panel"}`) and the toast poll, which runs
   `usagebar notify --json --panes <open panes>` and passes each toast to
   `notify()`.
+- `mods/agent-usage-agents`: a clone of the shipped `agents` mod. It adds
+  context text to measured rows using `usagebar pane-context --panes <local
+  foreground processes>`; the command does not fetch account quotas.
 - `mods/agent-usage` (`place: none`, focusable): the panel. `main.js` holds the
   view and the herdr calls; `model.js` holds the pure logic (report parsing,
   open-pane list, toast mapping, error text). It runs
@@ -98,15 +107,14 @@ panel. The preview uses synthetic account data.
 
 ## Watch out
 
-- **It runs a program and reaches the network.** Both mods `exec` the
-  `usagebar` binary, which reads agent state under the home folder (for
-  example `~/.claude`, `~/.codex`, OpenCode's database) and calls the
-  providers' usage endpoints with the agents' existing logins.
+- **The panel and tab bar reach the network.** They run `usagebar`, which reads
+  agent state under the home folder and calls provider usage endpoints with
+  the agents' existing logins. The Agents list only reads local session data.
 - **Install with the script, not by copying files.** From a clone of
   github.com/senna-lang/herdr-agent-usage run
   `scripts/herdr-app-install.sh install`. It needs Go. It builds `usagebar` to
   `~/.local/bin/usagebar`, seeds `~/.config/agent-usage/config.toml` with
-  `[notify] delivery = "external"`, writes `local.json`, copies the two mods
+  `[notify] delivery = "external"`, writes `local.json`, copies the mods
   and the layout, runs `herdr-app check` on each mod and rolls back if one
   fails. It refuses to overwrite files it did not install;
   `scripts/herdr-app-install.sh uninstall` removes exactly what it added.
@@ -125,10 +133,10 @@ panel. The preview uses synthetic account data.
   `~/.local/bin/usagebar.exe`, writes `C:/...` paths to `local.json` and copies
   the real `model.js` when the checkout has no symlinks. File watches split
   paths on `/` and `\`. There is no prebuilt Windows release binary yet.
-- **The layout is a clone of `main` 0.1.12.** After a Herdr update, diff it
-  and `mods/agent-usage-tabs/main.js` against the shipped `layouts/main.json`
-  and `mods/tabs/main.js`, then re-apply only the additions listed in Built
-  from.
+  The Agents context metric is currently available on macOS and Linux only.
+- **Shipped layouts and mods can change.** After a Herdr update, compare the
+  cloned layout and mods against `layouts/main.json`, `mods/tabs/main.js` and
+  `mods/agents/main.js`, then re-apply the additions listed in Built from.
 - **Herdr TUI and the app together:** Claude's statusLine can point at only
   one usagebar config, and that config's `[notify] delivery` decides whether
   the TUI plugin or this app shows Claude's limit toasts. The README's
@@ -137,10 +145,13 @@ panel. The preview uses synthetic account data.
 
 ## Done when
 
-- `herdr-app check` passes for `mods/agent-usage` and `mods/agent-usage-tabs`.
+- `herdr-app check` passes for `mods/agent-usage`, `mods/agent-usage-tabs` and
+  `mods/agent-usage-agents`.
 - `herdr-app do layout.switch '{"name":"agent-usage"}'` shows the stock window
   with a Usage button after Files and Changes.
 - Clicking Usage opens the panel on the right; clicking it again hides it.
+- A local agent whose current transcript is identifiable shows its context
+  usage in Agents even with the right panel closed.
 - With an agent running in Herdr, **Open panes** lists its account with at
   least one window row and an `updated … ago` line; **All** lists every
   configured account.

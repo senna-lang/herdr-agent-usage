@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/provider"
@@ -100,5 +101,75 @@ func TestOMPProvider_DoesNotUseLatestSessionForIDOnlyInput(t *testing.T) {
 	})
 	if usage != nil {
 		t.Fatalf("usage = %+v; ID-only session must not inherit another pane's transcript", usage)
+	}
+}
+
+func TestOpenTranscriptOMPAndPi(t *testing.T) {
+	isolateHome(t)
+	root := t.TempDir()
+	ompRoot := filepath.Join(root, "omp", "sessions")
+	piRoot := filepath.Join(root, "pi", "sessions")
+	t.Setenv("OMP_SESSIONS_ROOT", ompRoot)
+	t.Setenv("PI_SESSIONS_ROOT", piRoot)
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("OMP_MODELS_DB", writeModelCacheFixture(t, "anthropic", `[{"id":"claude-x","contextWindow":1000000}]`))
+	writePiModelFile(t, filepath.Join(root, "pi", "models-store.json"), `{
+		"anthropic": {"models":[{"id":"claude-x","contextWindow":200000}]}
+	}`)
+
+	const filename = "2026-12-04T00-00-00_7d3c2a10-5b1e-4c8f-9a2d-0e6f4b8c1a95.jsonl"
+	ompPath := filepath.Join(ompRoot, "-project", filename)
+	piPath := filepath.Join(piRoot, "--project--", filename)
+	advisor := filepath.Join(filepath.Dir(ompPath), "nested", "__advisor.scope-reminder.jsonl")
+	otherOMP := filepath.Join(ompRoot, "-second-project", filename)
+	now := time.Unix(1, 0)
+	writeTranscript(t, ompPath, 250_000, now)
+	writeTranscript(t, piPath, 60_000, now)
+	writeTranscript(t, advisor, 100_000, now)
+	writeTranscript(t, otherOMP, 500_000, now)
+
+	for _, tc := range []struct {
+		name       string
+		adapter    provider.OpenTranscriptUsageProvider
+		rootEnv    string
+		path       string
+		other      string
+		tokens     int
+		percentage string
+	}{
+		{"omp", Provider, "OMP_SESSIONS_ROOT", ompPath, piPath, 250_000, "25%"},
+		{"pi", PiProvider, "PI_SESSIONS_ROOT", piPath, ompPath, 60_000, "30%"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unclean := filepath.Dir(tc.path) + "/./" + filepath.Base(tc.path)
+			if got := tc.adapter.ResolveOpenTranscriptUsage([]string{tc.other, advisor, unclean}); got != nil {
+				t.Fatalf("unproven path supplied usage: %+v", got)
+			}
+			got := tc.adapter.ResolveOpenTranscriptUsage([]string{tc.other, tc.path, advisor, tc.path})
+			if got == nil || got.ContextTokens != tc.tokens {
+				t.Fatalf("got %+v, want %d tokens", got, tc.tokens)
+			}
+			if status := core.FormatUsageStatus(*got, core.FormatUsageOptions{}); !strings.Contains(status, tc.percentage) {
+				t.Fatalf("status = %q, want %s", status, tc.percentage)
+			}
+
+			alias := filepath.Join(t.TempDir(), "sessions")
+			if err := os.Symlink(filepath.Dir(filepath.Dir(tc.path)), alias); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(tc.rootEnv, alias)
+			observed, err := filepath.EvalSymlinks(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = tc.adapter.ResolveOpenTranscriptUsage([]string{observed})
+			if got == nil || got.ContextTokens != tc.tokens {
+				t.Fatalf("physical path %q with root %q: got %+v, want %d tokens", observed, alias, got, tc.tokens)
+			}
+		})
+	}
+
+	if got := Provider.ResolveOpenTranscriptUsage([]string{ompPath, ompPath, otherOMP}); got != nil {
+		t.Fatalf("multiple open OMP transcripts supplied usage: %+v", got)
 	}
 }

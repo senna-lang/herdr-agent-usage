@@ -14,7 +14,10 @@ func ResolveUsageForCodex(sessionID, cwd *string) *TokenUsage {
 
 // ResolveUsageForCodexIn is ResolveUsageForCodex scoped to one Codex home.
 func ResolveUsageForCodexIn(home string, sessionID, cwd *string) *TokenUsage {
-	path := ResolveSessionFileIn(home, sessionID, cwd)
+	return resolveUsageForPath(ResolveSessionFileIn(home, sessionID, cwd))
+}
+
+func resolveUsageForPath(path string) *TokenUsage {
 	if path == "" {
 		return nil
 	}

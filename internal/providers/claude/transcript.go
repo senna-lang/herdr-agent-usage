@@ -190,7 +190,10 @@ func ResolveUsageForSession(sessionID string) *TranscriptUsage {
 // ResolveUsageForSessionIn is ResolveUsageForSession scoped to an explicit
 // projects root.
 func ResolveUsageForSessionIn(root, sessionID string) *TranscriptUsage {
-	path := findSessionFileIn(root, sessionID)
+	return resolveUsageForPath(findSessionFileIn(root, sessionID))
+}
+
+func resolveUsageForPath(path string) *TranscriptUsage {
 	if path == "" {
 		return nil
 	}

@@ -364,6 +364,7 @@ func (box *review141InstallBox) installedPaths() []string {
 		box.binPath,
 		filepath.Join(box.appHome, "mods", "agent-usage"),
 		filepath.Join(box.appHome, "mods", "agent-usage-tabs"),
+		filepath.Join(box.appHome, "mods", "agent-usage-agents"),
 		filepath.Join(box.appHome, "layouts", "agent-usage.json"),
 	}
 }

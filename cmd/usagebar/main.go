@@ -36,7 +36,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, "usagebar: %v\n", err)
 		os.Exit(2)
 	}
-	os.Args = append(os.Args[:1], rest...)
+	if len(rest) == 0 {
+		printUsage(os.Stderr)
+		os.Exit(2)
+	}
+	cmd := rest[0]
+	args := rest[1:]
+	if cmd == "pane-context" {
+		os.Exit(runPaneContext(args, os.Stdin, os.Stdout, os.Stderr, lookupOpenTranscripts))
+	}
+
 	limits.SetShowNotification(herdrcli.ShowNotification)
 	env := environment()
 	configDir := setup.ResolvePluginConfigDir(env)
@@ -47,13 +56,6 @@ func main() {
 	limits.SetSidebarWindows(setup.NormalizeSidebarWindows(
 		config.SidebarWindows,
 	))
-
-	if len(os.Args) < 2 {
-		printUsage(os.Stderr)
-		os.Exit(2)
-	}
-	cmd := os.Args[1]
-	args := os.Args[2:]
 
 	switch cmd {
 	case "version", "--version", "-V":
@@ -143,6 +145,8 @@ Usage:
                                      --format v1 prints the versioned contract
                                      (docs/collect-json-v1.md); --panes supplies
                                      the open agent panes instead of asking herdr
+  usagebar pane-context --panes JSON|-
+                                     Print context for host panes with an open transcript
   usagebar opencode-check            Debug: report the OpenCode Go usage path
                                      (browser session import → opencode.ai fetch)
   usagebar version

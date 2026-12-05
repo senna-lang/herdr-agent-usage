@@ -1,5 +1,5 @@
-// Mod boundary: herdr-app loads a mod's modules only from inside its own folder,
-// and agent-usage-tabs must share agent-usage's single model.js through a link.
+// Mod boundary: herdr-app loads a mod's modules only from inside its own folder.
+// The tabs and agents mods share agent-usage's single model.js through links.
 // Run with: node --experimental-vm-modules --test 'app/**/*.test.js'
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -73,13 +73,15 @@ test("the boundary check flags a sibling-mod import and accepts a folder-local o
   assert.equal(escapesMod(modPath, modPath, "./model.js"), false);
 });
 
-test("agent-usage-tabs/model.js is a symlink to the single agent-usage/model.js", () => {
-  const link = join(modsDir, "agent-usage-tabs", "model.js");
-  const real = join(modsDir, "agent-usage", "model.js");
-  assert.ok(lstatSync(link).isSymbolicLink(), `${link} must be a symbolic link to ${real}`);
-  assert.equal(
-    readFileSync(link, "utf8"),
-    readFileSync(real, "utf8"),
-    `${link} must have the same content as ${real}`,
-  );
-});
+for (const mod of ["agent-usage-tabs", "agent-usage-agents"]) {
+  test(`${mod}/model.js is a symlink to the single agent-usage/model.js`, () => {
+    const link = join(modsDir, mod, "model.js");
+    const real = join(modsDir, "agent-usage", "model.js");
+    assert.ok(lstatSync(link).isSymbolicLink(), `${link} must be a symbolic link to ${real}`);
+    assert.equal(
+      readFileSync(link, "utf8"),
+      readFileSync(real, "utf8"),
+      `${link} must have the same content as ${real}`,
+    );
+  });
+}
