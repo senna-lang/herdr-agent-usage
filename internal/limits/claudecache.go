@@ -219,7 +219,8 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 
 	// cachedUsageUtilization has no account of its own. The oauthAccount
 	// beside it is the login now, not proof of who those windows belong to.
-	consider(CollectClaudeLimitsFromJSON(nowMs, jsonPath), false)
+	fromJSON := CollectClaudeLimitsFromJSON(nowMs, jsonPath)
+	consider(fromJSON, false)
 
 	if snap := readStatusLineSnapshot(nowMs, statusPath); snap.limits != nil {
 		cacheKey := claudeAccountKey(snap.email, snap.org)
@@ -242,6 +243,11 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 		out := *chosen
 		if chosenProven {
 			out.Account = accountKey
+			// The statusLine payload carries no plan. A reading proven to be
+			// this login's takes the plan from the same login's oauthAccount.
+			if out.PlanType == nil && fromJSON != nil {
+				out.PlanType = fromJSON.PlanType
+			}
 		}
 		return out
 	}
