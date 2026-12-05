@@ -20,10 +20,16 @@ import (
 // A payload that cannot produce a usable snapshot is reported as an error and
 // leaves stored state untouched: an empty, partial, or malformed update must
 // never displace the last good observation.
-func RunStatusLineIn(sessionsDir string, payload []byte, paneID string, nowMs int64) (string, error) {
+//
+// When allowQuota is false, only the context observation is stored.
+func RunStatusLineIn(sessionsDir string, payload []byte, paneID string, nowMs int64, allowQuota bool) (string, error) {
 	snap, err := SnapshotFromStatusLine(payload, paneID, nowMs)
 	if err != nil {
 		return "", err
+	}
+	if !allowQuota {
+		snap.Quota = nil
+		snap.PlanTier = ""
 	}
 	if err := WriteSnapshot(sessionsDir, snap); err != nil {
 		return "", err

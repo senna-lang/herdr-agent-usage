@@ -57,7 +57,7 @@ func DefaultBillingDeps() BillingDeps {
 		openCodeIDs[i] = profile.ID
 	}
 
-	return BillingDeps{
+	deps := BillingDeps{
 		PaneMode: func(harnessID string, pane OpenPaneSnapshot) BillingMode {
 			providerID := harnessID
 			switch harnessID {
@@ -83,6 +83,67 @@ func DefaultBillingDeps() BillingDeps {
 			return resolveBilledPane(profiles, codexProfiles, grokProfiles, openCodeProfiles, pane)
 		},
 	}
+	deps.quotaResolvePane = func(families map[string]bool, pane OpenPaneSnapshot) (quotaPaneTarget, bool) {
+		harness := agentToProvider[strings.ToLower(pane.Agent)]
+		pane.Agent = harness
+		if harness == openCodeFamily && !families[harness] {
+			return quotaPaneTarget{}, false
+		}
+		id, direct := resolveDirectBilledPane(profiles, codexProfiles, grokProfiles, openCodeProfiles, harness, pane)
+		if harness == openCodeFamily {
+			if !direct {
+				return quotaPaneTarget{}, false
+			}
+			// OpenCode is a direct profiled owner. Classify its recorded
+			// backend without promoting an API pane to another quota owner
+			// or borrowing credentials from the ambient auth store.
+			var backend string
+			if profile, ok := openCodeProfileByIDIn(openCodeProfiles, id); ok && !profile.Implicit {
+				backend = opencodePaneBackendIDIn(profile.DataDir, pane)
+			} else {
+				backend = opencodePaneBackendID(pane)
+			}
+			return quotaPaneTarget{
+				provider:      quotaProvider{harness, id},
+				harness:       harness,
+				directMode:    OpenCodeBillingModeFromProviderID(&backend),
+				hasDirectMode: true,
+			}, true
+		}
+		if source := paneRouteSourceFor(harness); source.backend != nil {
+			// A denied destination still resolves to its own family, never
+			// activating the source as an unresolved direct profile.
+			if route, ok, blocked := quotaRouteForBackend(families, source.backend(pane), source.credential); ok || blocked {
+				collectorID := route.CollectorProviderID
+				return quotaPaneTarget{provider: quotaProvider{collectorID, collectorID}, harness: harness, routed: true}, true
+			}
+		}
+		if !direct || !families[harness] {
+			return quotaPaneTarget{}, false
+		}
+		return quotaPaneTarget{provider: quotaProvider{harness, id}, harness: harness}, true
+	}
+	deps.quotaAccountMode = func(provider quotaProvider) BillingMode {
+		switch provider.family {
+		case claudeFamily:
+			return accountBillingModeWith(profiles, nil, provider.id)
+		case grokFamily:
+			return accountBillingModeWith(nil, grokProfiles, provider.id)
+		default:
+			return BillingUnknown
+		}
+	}
+	deps.quotaPaneMode = func(target quotaPaneTarget, pane OpenPaneSnapshot) BillingMode {
+		if target.routed {
+			return BillingSubscription
+		}
+		if target.hasDirectMode {
+			return target.directMode
+		}
+		pane.Agent = target.harness
+		return paneBillingModeForFamily(profiles, codexProfiles, grokProfiles, openCodeProfiles, target.provider.family, target.provider.id, pane)
+	}
+	return deps
 }
 
 func resolveBilledPane(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, pane OpenPaneSnapshot) (providerID, harnessID string, ok bool) {
@@ -90,6 +151,20 @@ func resolveBilledPane(profiles []claude.ClaudeProfile, codexProfiles []codex.Co
 	if !ok {
 		return "", "", false
 	}
+	if !isProfileQuotaFamily(harnessID) {
+		if route, routed := paneSubscriptionRoute(harnessID, pane); routed {
+			return route.CollectorProviderID, harnessID, true
+		}
+	}
+	providerID, ok = resolveDirectBilledPane(profiles, codexProfiles, grokProfiles, openCodeProfiles, harnessID, pane)
+	return providerID, harnessID, ok
+}
+
+func isProfileQuotaFamily(family string) bool {
+	return family == claudeFamily || family == codexFamily || family == grokFamily || family == openCodeFamily
+}
+
+func resolveDirectBilledPane(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, harnessID string, pane OpenPaneSnapshot) (providerID string, ok bool) {
 	switch harnessID {
 	case "claude":
 		providerID, ok = BuildClaudePaneProviderResolver(profiles)(pane)
@@ -100,12 +175,9 @@ func resolveBilledPane(profiles []claude.ClaudeProfile, codexProfiles []codex.Co
 	case "opencode":
 		providerID, ok = BuildOpenCodePaneProviderResolver(openCodeProfiles)(pane)
 	default:
-		if route, routed := paneSubscriptionRoute(harnessID, pane); routed {
-			return route.CollectorProviderID, harnessID, true
-		}
-		return harnessID, harnessID, true
+		return harnessID, true
 	}
-	return providerID, harnessID, ok
+	return providerID, ok
 }
 
 // paneBillingModeWith dispatches by provider id against an explicit profile
@@ -114,6 +186,10 @@ func resolveBilledPane(profiles []claude.ClaudeProfile, codexProfiles []codex.Co
 // CLAUDE_CONFIG_DIR — the read side (panel/sidebar) never sees that env var, so
 // per-profile billing detection must thread the resolved profile's paths.
 func paneBillingModeWith(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, providerID string, pane OpenPaneSnapshot) BillingMode {
+	return paneBillingModeForFamily(profiles, codexProfiles, grokProfiles, openCodeProfiles, "", providerID, pane)
+}
+
+func paneBillingModeForFamily(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, family, providerID string, pane OpenPaneSnapshot) BillingMode {
 	if session, found := SessionBillingForPane(pane); found {
 		// The adapter has already classified its own billing routes, so
 		// this layer never interprets a vendor billing string.
@@ -126,31 +202,35 @@ func paneBillingModeWith(profiles []claude.ClaudeProfile, codexProfiles []codex.
 			return BillingUnknown
 		}
 	}
-	if providers.ProviderHasCapability(providerID, providers.CapSubscriptionOnly) {
+	canonicalID := providerID
+	if family != "" {
+		canonicalID = family
+	}
+	if providers.ProviderHasCapability(canonicalID, providers.CapSubscriptionOnly) {
 		// The product offers no per-session backend choice, so every session
 		// meters against the account's plan the moment it exists.
 		return BillingSubscription
 	}
-	if profile, ok := profileByIDIn(profiles, providerID); ok {
+	if profile, ok := profileByIDIn(profiles, providerID); ok && (family == "" || family == claudeFamily) {
 		return claudePaneBillingModeIn(profile.ConfigDir, pane)
 	}
-	if profile, ok := codexProfileByIDIn(codexProfiles, providerID); ok {
+	if profile, ok := codexProfileByIDIn(codexProfiles, providerID); ok && (family == "" || family == codexFamily) {
 		return codexPaneBillingModeIn(profile.Home, pane)
 	}
-	if profile, ok := grokProfileByIDIn(grokProfiles, providerID); ok {
+	if profile, ok := grokProfileByIDIn(grokProfiles, providerID); ok && (family == "" || family == grokFamily) {
 		if profile.Implicit {
 			return grokPaneBillingMode(pane)
 		}
 		return grokPaneBillingModeIn(profile.Home, pane)
 	}
-	if profile, ok := openCodeProfileByIDIn(openCodeProfiles, providerID); ok {
+	if profile, ok := openCodeProfileByIDIn(openCodeProfiles, providerID); ok && (family == "" || family == openCodeFamily) {
 		if profile.Implicit {
 			return opencodePaneBillingMode(pane)
 		}
 		return opencodePaneBillingModeIn(profile.DataDir, pane)
 	}
 
-	switch providerID {
+	switch canonicalID {
 	case "opencode":
 		if _, ok := paneSubscriptionRoute(providerID, pane); ok {
 			return BillingSubscription
@@ -759,29 +839,32 @@ func kiloPaneBackendID(pane OpenPaneSnapshot) string {
 	return kilo.BackendForKilo(pane.SessionID, pane.Cwd)
 }
 
-func ompPiSubscriptionRoute(providerID string, pane OpenPaneSnapshot) (SubscriptionRoute, bool) {
-	backendID := ompPiPaneBackendID(providerID, pane)
-	credentialType := paneCredentialType(providerID, pane)
-	return SubscriptionRouteForProviderAuth(backendID, credentialType)
+type paneRouteSource struct {
+	backend    func(OpenPaneSnapshot) string
+	credential func(string) string
+}
+
+func paneRouteSourceFor(providerID string) paneRouteSource {
+	switch providerID {
+	case "omp":
+		return paneRouteSource{ompPaneBackendID, omp.CredentialType}
+	case "pi":
+		return paneRouteSource{piPaneBackendID, omp.PiCredentialType}
+	case "opencode":
+		return paneRouteSource{opencodePaneBackendID, opencode.CredentialType}
+	case "kilo":
+		// Consult only Kilo's credential store for the exact session backend.
+		return paneRouteSource{kiloPaneBackendID, kilo.CredentialType}
+	default:
+		return paneRouteSource{}
+	}
 }
 
 func paneCredentialType(providerID string, pane OpenPaneSnapshot) string {
-	switch providerID {
-	case "omp":
-		return omp.CredentialType(ompPiPaneBackendID(providerID, pane))
-	case "pi":
-		return omp.PiCredentialType(ompPiPaneBackendID(providerID, pane))
-	case "opencode":
-		backendID := opencodePaneBackendID(pane)
-		return opencode.CredentialType(backendID)
-	case "kilo":
-		// Only Kilo's own credential store is consulted, for the exact backend
-		// the session named. Probing a sibling provider's key would answer with
-		// a credential that has nothing to do with the queried account.
-		return kilo.CredentialType(kiloPaneBackendID(pane))
-	default:
-		return ""
+	if source := paneRouteSourceFor(providerID); source.backend != nil {
+		return source.credential(source.backend(pane))
 	}
+	return ""
 }
 
 func paneHasOAuthCredential(providerID string, pane OpenPaneSnapshot) bool {
@@ -791,18 +874,43 @@ func paneHasOAuthCredential(providerID string, pane OpenPaneSnapshot) bool {
 // paneSubscriptionRoute resolves the subscription owner for harnesses that
 // may delegate a turn to another provider account.
 func paneSubscriptionRoute(providerID string, pane OpenPaneSnapshot) (SubscriptionRoute, bool) {
-	switch providerID {
-	case "omp", "pi":
-		return ompPiSubscriptionRoute(providerID, pane)
-	case "opencode":
-		backendID := opencodePaneBackendID(pane)
-		return SubscriptionRouteForProviderAuth(backendID, paneCredentialType(providerID, pane))
-	case "kilo":
-		backendID := kiloPaneBackendID(pane)
-		return SubscriptionRouteForProviderAuth(backendID, paneCredentialType(providerID, pane))
-	default:
+	if harness := agentToProvider[strings.ToLower(pane.Agent)]; harness != "" && harness != providerID {
 		return SubscriptionRoute{}, false
 	}
+	if source := paneRouteSourceFor(providerID); source.backend != nil {
+		return subscriptionRouteForBackend(source.backend(pane), source.credential)
+	}
+	return SubscriptionRoute{}, false
+}
+
+func subscriptionRouteForBackend(backend string, credential func(string) string) (SubscriptionRoute, bool) {
+	if route, ok := SubscriptionRouteForProviderAuth(backend, ""); ok {
+		return route, true
+	}
+	return SubscriptionRouteForProviderAuth(backend, credential(backend))
+}
+
+// quotaRouteForBackend classifies explicit gateways without credential IO
+// and checks the possible OAuth destination before looking up credentials.
+func quotaRouteForBackend(families map[string]bool, backend string, credential func(string) string) (route SubscriptionRoute, ok, blocked bool) {
+	if route, ok := SubscriptionRouteForProviderAuth(backend, ""); ok {
+		if families[route.CollectorProviderID] {
+			return route, true, false
+		}
+		return route, false, true
+	}
+	// A profile without credential evidence cannot claim an OAuth route.
+	if credential == nil {
+		return SubscriptionRoute{}, false, false
+	}
+	if route, ok := SubscriptionRouteForProviderAuth(backend, "oauth"); ok {
+		if !families[route.CollectorProviderID] {
+			return route, false, true
+		}
+		resolved, resolvedOK := SubscriptionRouteForProviderAuth(backend, credential(backend))
+		return resolved, resolvedOK, false
+	}
+	return SubscriptionRoute{}, false, false
 }
 
 // ompSessionPath resolves an OMP transcript path without borrowing another

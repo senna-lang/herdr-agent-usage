@@ -1,0 +1,363 @@
+package update
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/herdrcli"
+	"github.com/senna-lang/herdr-agent-usage/internal/limits"
+)
+
+func useSidebarQuotaConfig(t *testing.T, config string) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", root)
+	t.Setenv("USAGEBAR_STATE_DIR", filepath.Join(root, "state"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, ".claude"))
+	if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func useQuotaHerdr(t *testing.T, root, listed, pane string) string {
+	t.Helper()
+	bin := filepath.Join(root, "fake-herdr")
+	const script = `#!/bin/sh
+case "$1 $2" in
+  'pane list') [ -n "$QUOTA_PANES" ] || exit 1; printf '%s\n' "$QUOTA_PANES";;
+  'pane get') printf '%s\n' "$QUOTA_PANE";;
+  'pane report-metadata') printf '%s\n' "$*" >> "$QUOTA_METADATA";;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(root, "metadata.log")
+	t.Setenv("HERDR_BIN_PATH", bin)
+	t.Setenv("QUOTA_PANES", listed)
+	t.Setenv("QUOTA_PANE", pane)
+	t.Setenv("QUOTA_METADATA", log)
+	return log
+}
+
+func quotaMetadata(t *testing.T, log string) string {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestRunUpdateForPane_DisabledQuotaClearsWorkingSubscription(t *testing.T) {
+	root := useSidebarQuotaConfig(t, `[ui]
+providers = ["codex"]
+[[claude.profiles]]
+id = "codex"
+config_dir = "~/.claude"
+`)
+	log := useQuotaHerdr(t, root, "", `{"result":{"pane":{"agent":"claude","agent_status":"working","tokens":{
+  "limit":"5h 72%","limit_mid":"5h 72%","limit_5h_mid":"72% 2h",
+  "context":"⛁ 14% (136k)","context_meter":"⛁ 14% (136k)","cache_mid":"cache hit 65%"
+}}}}`)
+
+	RunUpdateForPane("p1", false)
+
+	metadata := quotaMetadata(t, log)
+	for _, name := range []string{"limit", "limit_mid", "limit_5h_mid"} {
+		if !strings.Contains(metadata, "--clear-token "+name+"\n") {
+			t.Errorf("stale %s was not cleared from working pane: %q", name, metadata)
+		}
+	}
+	for _, name := range []string{"context", "context_meter", "cache_mid"} {
+		if strings.Contains(metadata, "--clear-token "+name+"\n") {
+			t.Errorf("nonquota %s was cleared: %q", name, metadata)
+		}
+	}
+}
+
+func TestStartup_DisabledQuotaStripsPrefixAndKeepsAccount(t *testing.T) {
+	for _, tt := range []struct {
+		name, session, status, label, context, meter, band5h, band7d, wantContext string
+	}{
+		{
+			name: "resolved working", session: "session-work", status: "working", label: "wrong account",
+			context: "5h 75% · 7d 25% · ⛁ 14% (136k)", meter: "⛁ 14% (136k)", wantContext: "--token context=⛁ 14% (136k)\n",
+			band5h: "5h ▰▰▰▰▰▰▱▱ 75% 1h", band7d: "25% 2d",
+		},
+		{
+			name: "unresolved idle", session: "missing", status: "idle", label: "work",
+			context: "5h 75% · 7d 25% · ⛁ 14% (136k)", meter: "⛁ 14% (136k)", wantContext: "--token context=⛁ 14% (136k)\n",
+			band5h: "5h ▰▰▰▰▰▰▱▱ 75% 1h", band7d: "25% 2d",
+		},
+		{
+			name: "quota-only context while working", session: "session-work", status: "working", label: "work",
+			context: "5h 75% · 7d 25%", wantContext: "--clear-token context\n",
+			band5h: "5h ▰▰▰▰▰▰▱▱ 75% 1h", band7d: "25% 2d",
+		},
+		{
+			name: "compact one-window context with no reset", session: "session-work", status: "working", label: "work",
+			context: "72%", band5h: "72%", wantContext: "--clear-token context\n",
+		},
+		{
+			name: "standalone context percentage is not a quota", session: "session-work", status: "working", label: "work",
+			context: "72%", band5h: "72% 2h",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := useSidebarQuotaConfig(t, `[ui]
+providers = []
+[[claude.profiles]]
+id = "home"
+config_dir = "~/.claude"
+[[claude.profiles]]
+id = "work"
+label = "work"
+config_dir = "~/claude-work"
+`)
+			project := filepath.Join(root, "claude-work", "projects", "-tmp")
+			if err := os.MkdirAll(project, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(project, "session-work.jsonl"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			log := useQuotaHerdr(t, root, `{"result":{"panes":[{"pane_id":"p1","agent":"claude"}]}}`,
+				`{"result":{"pane":{"agent":"claude","agent_status":"`+tt.status+`","agent_session":{"kind":"id","value":"`+tt.session+`"},"tokens":{
+  "limit":"`+tt.label+`","limit_low":"`+tt.label+`","limit_5h_high":"`+tt.band5h+`","limit_7d_low":"`+tt.band7d+`",
+  "context":"`+tt.context+`","context_meter":"`+tt.meter+`","cache_mid":"cache hit 65%"
+}}}}`)
+
+			RepublishOpenAgentPanes()
+
+			metadata := quotaMetadata(t, log)
+			for _, want := range []string{"--token limit_high=work\n", "--clear-token limit_5h_high\n"} {
+				if !strings.Contains(metadata, want) {
+					t.Errorf("missing %q: %q", want, metadata)
+				}
+			}
+			if tt.band7d != "" && !strings.Contains(metadata, "--clear-token limit_7d_low\n") {
+				t.Errorf("stale 7d band was not cleared: %q", metadata)
+			}
+			if tt.wantContext != "" {
+				if !strings.Contains(metadata, tt.wantContext) {
+					t.Errorf("missing %q: %q", tt.wantContext, metadata)
+				}
+			} else if strings.Contains(metadata, "--clear-token context\n") || strings.Contains(metadata, "--token context=") {
+				t.Errorf("standalone context was overwritten: %q", metadata)
+			}
+			if tt.label != "work" && !strings.Contains(metadata, "--token limit=work\n") {
+				t.Errorf("not updated to the resolved account label: %q", metadata)
+			}
+			for _, name := range []string{"limit", "context_meter", "cache_mid"} {
+				if strings.Contains(metadata, "--clear-token "+name+"\n") {
+					t.Errorf("cleared nonquota %s: %q", name, metadata)
+				}
+			}
+		})
+	}
+}
+
+func TestPublishCollectedLimits_DisabledQuotaPreservesBurnAndContext(t *testing.T) {
+	root := useSidebarQuotaConfig(t, `[ui]
+providers = []
+[[claude.profiles]]
+id = "home"
+config_dir = "~/.claude"
+[[claude.profiles]]
+id = "work"
+config_dir = "~/claude-work"
+`)
+	useQuotaHerdr(t, root, `{"result":{"panes":[{"pane_id":"subscription","agent":"claude"},{"pane_id":"account","agent":"claude"},{"pane_id":"payg","agent":"claude"}]}}`, "")
+	panes := map[string]map[string]string{
+		"subscription": {
+			"limit": "5h 72%", "limit_mid": "5h 72%", "limit_5h_mid": "72% 2h",
+			// No reset is shown on a narrow context meter. The recorded quota
+			// band includes a reset, so it doesn't corroborate this percentage.
+			"context": "72%",
+		},
+		"account": {
+			"limit": "work", "limit_mid": "work", "limit_5h_mid": "72% 2h",
+		},
+		"payg": {
+			"limit": "Σ 230k $0.30", "limit_high": "Σ 230k $0.30", "limit_low": "5h 15%", "limit_5h_low": "15% 1h",
+			"context": "Σ 230k $0.30 · ⛁ 20% (40k)", "context_meter": "⛁ 20% (40k)",
+		},
+	}
+	writer := metadataTokenWriter{
+		set: func(id, _, name, value string) bool {
+			panes[id][name] = value
+			return true
+		},
+		clear: func(id, _, name string) bool {
+			delete(panes[id], name)
+			return true
+		},
+	}
+	PublishCollectedLimitsWith(writer, func(id string) herdrcli.PaneInfo {
+		return herdrcli.PaneInfo{Tokens: panes[id]}
+	}, []limits.ProviderLimits{{Family: "claude", ProviderID: "claude", Primary: window(7, 300)}}, 0)
+
+	for _, tc := range []struct{ pane, name, want string }{
+		{"subscription", "limit", ""},
+		{"subscription", "limit_mid", ""},
+		{"subscription", "limit_5h_mid", ""},
+		{"subscription", "context", "72%"},
+		{"account", "limit", "work"},
+		{"account", "limit_high", "work"},
+		{"account", "limit_mid", ""},
+		{"account", "limit_5h_mid", ""},
+		{"payg", "limit", "Σ 230k $0.30"},
+		{"payg", "limit_high", "Σ 230k $0.30"},
+		{"payg", "limit_low", ""},
+		{"payg", "limit_5h_low", ""},
+		{"payg", "context", "Σ 230k $0.30 · ⛁ 20% (40k)"},
+	} {
+		if got := panes[tc.pane][tc.name]; got != tc.want {
+			t.Errorf("%s/%s = %q, want %q", tc.pane, tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestPublishCollectedLimits_QuotaUsesRoutedOwner(t *testing.T) {
+	root := useSidebarQuotaConfig(t, "[ui]\nproviders = [\"codex\"]\n")
+	session := filepath.Join(root, "routed.jsonl")
+	if err := os.WriteFile(session, []byte(`{"type":"message","message":{"role":"assistant","provider":"openai-codex-oauth","model":"gpt","usage":{"totalTokens":100}}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	useQuotaHerdr(t, root, `{"result":{"panes":[{"pane_id":"routed","agent":"omp","agent_session":{"kind":"path","value":"`+session+`"}}]}}`, "")
+	tokens := map[string]string{"limit": "5h 50%", "limit_5h_mid": "50%"}
+	writer := metadataTokenWriter{
+		set:   func(_, _, name, value string) bool { tokens[name] = value; return true },
+		clear: func(_, _, name string) bool { delete(tokens, name); return true },
+	}
+	PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo {
+		return herdrcli.PaneInfo{Tokens: tokens}
+	}, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Primary: window(20, 300)}}, 0)
+	if got := tokens["limit"]; got != "5h 80%" {
+		t.Fatalf("route to the allowed quota owner did not refresh $limit: %q", got)
+	}
+
+	for _, tt := range []struct {
+		name, settings string
+		missingSession bool
+	}{
+		{name: "route owner disabled", settings: `["claude"]`},
+		{name: "all quota disabled", settings: `[]`},
+		{name: "missing route", settings: `["codex"]`, missingSession: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.missingSession {
+				if err := os.Remove(session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte("[ui]\nproviders = "+tt.settings+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tokens["limit"] = "5h 72%"
+			tokens["limit_5h_mid"] = "72%"
+			PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo {
+				return herdrcli.PaneInfo{Tokens: tokens}
+			}, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Primary: window(30, 300)}}, 0)
+			if got := tokens["limit"]; got != "" {
+				t.Fatalf("pane without an allowed route kept $limit: %q", got)
+			}
+		})
+	}
+}
+
+func TestPublishCollectedLimits_QuotaMatchesFamilyWhenProfileIDsCollide(t *testing.T) {
+	rows := []limits.ProviderLimits{
+		{Family: "claude", ProviderID: "codex", Primary: window(20, 300)},
+		{Family: "codex", ProviderID: "codex", Primary: window(90, 300)},
+	}
+	panes := []LimitPublishPane{
+		{PaneID: "p1", Resolved: true, LimitsProviderID: "codex", QuotaFamily: "claude"},
+		{PaneID: "p2", Resolved: true, LimitsProviderID: "codex", QuotaFamily: "codex"},
+	}
+	got := LimitPublishTargets(rows, panes, 0, "")
+	if len(got) != 2 || got[0].LimitToken != "5h 80%" || got[1].LimitToken != "5h 10%" {
+		t.Fatalf("cross-family id collision misattributed quota: %#v", got)
+	}
+}
+
+func TestCollectWatchProviders_MissingPaneSnapshotsKeepQuotaPolicy(t *testing.T) {
+	for _, tt := range []struct{ setting, want string }{
+		{`["claude"]`, "claude"},
+		{`["claude", "typo"]`, ""},
+		{`[]`, ""},
+	} {
+		t.Run(tt.setting, func(t *testing.T) {
+			root := useSidebarQuotaConfig(t, "[ui]\nproviders = "+tt.setting+"\n")
+			useQuotaHerdr(t, root, "", "")
+			got := collectWatchProviders(nil, 0, limits.ResolvedQuotaPolicy().Families)
+			if tt.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("missing panes expanded denied quotas: %+v", got)
+				}
+			} else if len(got) != 1 || got[0].ProviderID != tt.want {
+				t.Fatalf("missing panes lost allowed quota %s: %+v", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestCollectWatch_ReportsChangedQuotaPolicyErrors(t *testing.T) {
+	const valid = "[ui]\nproviders = [\"claude\"]\n"
+	const invalid = "[ui]\nproviders = [\"claude\", \"typo\"]\n"
+	root := useSidebarQuotaConfig(t, valid)
+	useQuotaHerdr(t, root, `{"result":{"panes":[]}}`, "")
+	t.Setenv("USAGEBAR_PANE_HEARTBEAT_PATH", filepath.Join(root, "heartbeat"))
+
+	stderrFile, err := os.Create(filepath.Join(root, "watch.stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderrFile.Close()
+	prevStderr := os.Stderr
+	os.Stderr = stderrFile
+	defer func() { os.Stderr = prevStderr }()
+
+	steps := []struct {
+		config   string
+		wantLogs int
+	}{
+		{valid, 0},
+		{invalid, 1},
+		{invalid, 1},
+		{valid, 1},
+		{invalid, 2},
+	}
+	now := time.Unix(1_700_000_000, 0)
+	stop := make(chan struct{})
+	step := 0
+	RunWatch(nil, func() time.Time { return now }, func(delay time.Duration) {
+		got := quotaMetadata(t, stderrFile.Name())
+		const diagnostic = "usagebar watch: [ui] providers has invalid entries at positions 2; use quota family IDs"
+		if total := strings.Count(got, diagnostic); total != steps[step].wantLogs {
+			t.Errorf("tick %d: got %d diagnostics, want %d: %q", step, total, steps[step].wantLogs, got)
+		}
+		step++
+		if step == len(steps) {
+			close(stop)
+			return
+		}
+		now = now.Add(delay)
+		if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte(steps[step].config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if step == 1 {
+			// Diagnostics still run when the panel owns the quota refresh.
+			TouchPaneHeartbeat(now)
+		}
+	}, stop)
+	if step != len(steps) {
+		t.Fatalf("watch stopped after %d ticks, want %d", step, len(steps))
+	}
+}

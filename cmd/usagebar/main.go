@@ -12,11 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/herdrcli"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/antigravity"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/cursor"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/opencode"
 	"github.com/senna-lang/herdr-agent-usage/internal/ratelimit"
 	"github.com/senna-lang/herdr-agent-usage/internal/setup"
 	"github.com/senna-lang/herdr-agent-usage/internal/update"
@@ -36,7 +38,9 @@ func main() {
 	}
 	os.Args = append(os.Args[:1], rest...)
 	limits.SetShowNotification(herdrcli.ShowNotification)
-	config := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(environment()))
+	env := environment()
+	configDir := setup.ResolvePluginConfigDir(env)
+	config := setup.LoadPluginConfig(configDir)
 	limits.SetSidebarBars(config.SidebarBars)
 	// $limit presentation is a plugin-config choice, read once per process so
 	// every hook (status, watch, startup) renders the same shape.
@@ -57,6 +61,7 @@ func main() {
 	case "help", "--help", "-h":
 		printUsage(os.Stdout)
 	case "status", "update":
+		reportQuotaPolicyError(cmd, config.QuotaPolicy)
 		// force when invoked as a plugin action (refresh)
 		force := os.Getenv("HERDR_PLUGIN_ACTION_ID") != "" || hasFlag(args, "--force")
 		update.RunUpdate(force)
@@ -66,17 +71,18 @@ func main() {
 		report := setup.RunSetup(setup.SetupOptions{WriteToast: writeToast})
 		fmt.Print(strings.Join(report.Lines, "\n") + "\n")
 	case "limits", "panel":
-		if err := runLimitsPane(args); err != nil {
+		if err := runLimitsPane(args, config, configDir); err != nil {
 			fmt.Fprintf(os.Stderr, "usagebar limits: %v\n", err)
 			os.Exit(1)
 		}
 	case "notify":
 		if hasFlag(args, "--json") {
-			runNotifyJSON(args)
+			runNotifyJSON(args, config)
 			return
 		}
-		runNotify()
+		runNotify(config)
 	case "startup":
+		reportQuotaPolicyError(cmd, config.QuotaPolicy)
 		// Herdr [[startup]] / live handoff: restore every open pane's tokens.
 		update.RepublishOpenAgentPanes()
 		startIdleWatch()
@@ -86,19 +92,19 @@ func main() {
 		runUpdateCheck(args)
 	case "statusline":
 		// Claude Code statusLine bridge (stdin JSON → cache + toasts + summary stdout)
-		runStatusLine()
+		runStatusLine(env, config)
 	case "cursor-statusline":
 		// Cursor CLI statusLine bridge (stdin JSON → context snapshot + summary stdout)
 		runCursorStatusLine()
 	case "antigravity-statusline":
 		// Antigravity CLI statusLine bridge (stdin JSON → context+quota snapshot + summary stdout)
-		runAntigravityStatusLine()
+		runAntigravityStatusLine(config.QuotaPolicy)
 	case "collect":
 		// debug: print JSON of collected limits once
-		runCollectJSON(args)
+		runCollectJSON(args, config)
 	case "opencode-check":
 		// debug: report each stage of the OpenCode Go usage path
-		runOpenCodeCheck()
+		runOpenCodeCheck(config.QuotaPolicy)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", cmd)
 		printUsage(os.Stderr)
@@ -118,7 +124,7 @@ Usage:
   usagebar watch                     Idle $limit refresh while the limits pane is closed
   usagebar limits|panel              Interactive limits panel (q quit, r refresh)
                                      Shows providers with an open agent pane;
-                                     --all shows every provider
+                                     --all shows every allowed provider
   usagebar limits --once [--all]     Print panel once to stdout
   usagebar notify                    Check non-Claude primary rate-limit toasts
   usagebar notify --json [--panes JSON|-]
@@ -132,8 +138,8 @@ Usage:
   usagebar antigravity-statusline    Antigravity CLI statusLine (stdin context_window+quota)
   usagebar setup [--write-toast]     Seed plugin config / show snippets
   usagebar collect [--all] [--quotas-only] [--format v1] [--panes JSON|-]
-                                     Print limits as JSON; --quotas-only skips
-                                     pane activity, API spend and cache diagnostics;
+                                     Print limits as JSON; --all shows every allowed provider.
+                                     --quotas-only skips pane activity, API spend and cache diagnostics;
                                      --format v1 prints the versioned contract
                                      (docs/collect-json-v1.md); --panes supplies
                                      the open agent panes instead of asking herdr
@@ -337,60 +343,49 @@ type panelSnapshot struct {
 	lowCachePanes []limits.LowCachePane
 }
 
-// collectPanel gathers everything the panel shows. activeOnly hides providers
-// that have no open agent pane in Herdr (the panel default; --all overrides).
-// When the pane query fails, all subscription providers are shown (fail-open).
-func collectPanel(nowMs int64, activeOnly bool) panelSnapshot {
-	return collectSnapshot(nowMs, activeOnly, true, openPaneSnapshots)
-}
-
 // paneSource lists the open agent panes and whether the list is trustworthy.
 type paneSource func() ([]limits.OpenPaneSnapshot, bool)
 
-// Quota dashboards do not need activity transcripts. With all providers selected,
-// they also do not need Herdr; active-provider filtering still needs the pane list.
-func collectSnapshot(nowMs int64, activeOnly, includeActivity bool, listPanes paneSource) panelSnapshot {
+// Quota-only dashboards need Herdr only when filtering by open panes.
+// The family policy applies whether or not we have panes.
+func collectSnapshot(nowMs int64, activeOnly, includeActivity bool, listPanes paneSource, cfg setup.PluginConfig) panelSnapshot {
 	var snaps []limits.OpenPaneSnapshot
 	var panesOK bool
-	if activeOnly || includeActivity {
+	if includeActivity || (activeOnly && !cfg.QuotaPolicy.Disabled()) {
 		snaps, panesOK = listPanes()
 	}
-	opts := limits.DefaultCollectOptions()
-	if activeOnly {
-		opts.Only = limits.ActiveProviderFilter(snaps, panesOK)
-		// Subscription gate: hide providers whose open panes all run on
-		// pay-as-you-go backends (--all bypasses both filters).
-		billing := limits.BillingProviderFilter(snaps, panesOK, limits.DefaultBillingDeps())
-		opts.Only = limits.IntersectFilters(opts.Only, billing)
-	}
-	if includeActivity {
-		opts.Attach = func(providers []limits.ProviderLimits, now int64) []limits.ProviderLimits {
-			return limits.CollectAndAttachPaneActivity(providers, snaps, now)
+	snap := panelSnapshot{providers: []limits.ProviderLimits{}}
+	if !cfg.QuotaPolicy.Disabled() {
+		opts := limits.DefaultCollectOptionsWithFamilies(cfg.QuotaPolicy.Families)
+		if activeOnly {
+			opts.FilterQuotaProviders(snaps, panesOK, true)
 		}
+		if includeActivity {
+			opts.Attach = func(providers []limits.ProviderLimits, now int64) []limits.ProviderLimits {
+				return limits.CollectAndAttachPaneActivity(providers, snaps, now)
+			}
+		}
+		base := limits.CollectAllProviderLimits(resolveCwd(), nowMs, opts)
+		hist := limits.LoadUsageHistory()
+		res := limits.EnrichRunOut(base, hist, nowMs, limits.DefaultRunOutOptions)
+		limits.SaveUsageHistory(res.History)
+		snap.providers = res.Providers
 	}
-	base := limits.CollectAllProviderLimits(resolveCwd(), nowMs, opts)
-	hist := limits.LoadUsageHistory()
-	res := limits.EnrichRunOut(base, hist, nowMs, limits.DefaultRunOutOptions)
-	limits.SaveUsageHistory(res.History)
 	if !includeActivity {
-		return panelSnapshot{providers: res.Providers}
+		return snap
 	}
 
 	// Pay-as-you-go blocks have no quota to run out of, so they skip the
 	// run-out enrichment entirely. Cache diagnostics stay sidebar-only except
 	// the explicit red-band warnings passed to the panel.
-	var lowCachePanes []limits.LowCachePane
-	if limits.ResolvedCacheDisplay() {
-		lowCachePanes = update.CollectLowCachePanes(snaps)
+	if cfg.CacheDisplay {
+		snap.lowCachePanes = update.CollectLowCachePanes(snaps)
 	}
-	return panelSnapshot{
-		providers:     res.Providers,
-		apiUsage:      limits.CollectAPIProviderUsage(snaps, nowMs),
-		lowCachePanes: lowCachePanes,
-	}
+	snap.apiUsage = limits.CollectAPIProviderUsage(snaps, nowMs)
+	return snap
 }
 
-func currentLayout() limits.PanelLayout {
+func currentLayout(percent core.LimitPercent) limits.PanelLayout {
 	cols, rows := 44, 24
 	// Prefer live TTY size (Herdr pane size), then COLUMNS/LINES.
 	if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
@@ -413,8 +408,7 @@ func currentLayout() limits.PanelLayout {
 		}
 	}
 	color := term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("NO_COLOR") == ""
-	cfg := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(environment()))
-	return limits.PanelLayout{Columns: cols, Rows: rows, Color: color, LimitPercent: cfg.LimitPercent}
+	return limits.PanelLayout{Columns: cols, Rows: rows, Color: color, LimitPercent: percent}
 }
 
 // paintFrame draws text on the alternate screen.
@@ -425,25 +419,33 @@ func paintFrame(text string) {
 	_, _ = os.Stdout.WriteString("\x1b[H\x1b[2J\x1b[3J" + text + "\x1b[J\x1b[H")
 }
 
-func runLimitsPane(args []string) error {
+func runLimitsPane(args []string, cfg setup.PluginConfig, configDir string) error {
+	reportQuotaPolicyError("limits", cfg.QuotaPolicy)
 	once := hasFlag(args, "--once")
-	// Default: show only providers with an open agent pane; --all shows every provider.
+	// --all bypasses the open-pane filter, not the quota policy.
 	activeOnly := !hasFlag(args, "--all")
-	layoutFor := func() limits.PanelLayout {
-		layout := currentLayout()
-		if activeOnly {
-			layout.EmptyMessage = "(no agent panes open)"
-		}
-		return layout
+	collectPanel := func(nowMs int64) panelSnapshot {
+		return collectSnapshot(nowMs, activeOnly, true, openPaneSnapshots, cfg)
 	}
 	formatPanel := func(snap panelSnapshot, nowMs int64) string {
-		layout := layoutFor()
+		layout := currentLayout(cfg.LimitPercent)
+		quotaMessage := quotaPolicyMessage(cfg.QuotaPolicy)
+		if quotaMessage != "" {
+			layout.EmptyMessage = quotaMessage
+		} else if activeOnly {
+			layout.EmptyMessage = "(no agent panes open)"
+		}
 		layout.LowCachePanes = snap.lowCachePanes
+		if quotaMessage != "" && len(snap.apiUsage) != 0 {
+			// EmptyMessage is not rendered when there are PAYG blocks.
+			layout.Rows = max(1, layout.Rows-1)
+			return "  " + quotaMessage + "\n" + limits.FormatUsagePanel(snap.providers, snap.apiUsage, nowMs, layout)
+		}
 		return limits.FormatUsagePanel(snap.providers, snap.apiUsage, nowMs, layout)
 	}
 	if once || !term.IsTerminal(int(os.Stdout.Fd())) {
 		nowMs := time.Now().UnixMilli()
-		snap := collectPanel(nowMs, activeOnly)
+		snap := collectPanel(nowMs)
 		text := formatPanel(snap, nowMs)
 		fmt.Print(text)
 		if !strings.HasSuffix(text, "\n") {
@@ -479,8 +481,11 @@ func runLimitsPane(args []string) error {
 	}
 
 	renderFull := func() {
+		if cachedLoaded {
+			cfg = setup.LoadPluginConfig(configDir)
+		}
 		nowMs := time.Now().UnixMilli()
-		cachedSnap = collectPanel(nowMs, activeOnly)
+		cachedSnap = collectPanel(nowMs)
 		cachedLoaded = true
 		cachedNowMs = nowMs
 		update.PublishCollectedLimits(cachedSnap.providers, nowMs)
@@ -580,27 +585,37 @@ func runLimitsPane(args []string) error {
 	}
 }
 
-func runNotify() {
-	env := environment()
-	config := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(env))
-	if !config.HerdrDelivers() {
+func quotaPolicyMessage(policy setup.QuotaPolicy) string {
+	if policy.Err != nil {
+		return "(invalid [ui] providers; quotas disabled)"
+	}
+	if policy.Disabled() {
+		return "(subscription quotas disabled)"
+	}
+	return ""
+}
+
+func reportQuotaPolicyError(command string, policy setup.QuotaPolicy) {
+	if policy.Err != nil {
+		fmt.Fprintf(os.Stderr, "usagebar %s: %v\n", command, policy.Err)
+	}
+}
+
+func runNotify(config setup.PluginConfig) {
+	reportQuotaPolicyError("notify", config.QuotaPolicy)
+	if !config.HerdrDelivers() || config.QuotaPolicy.Disabled() {
 		return
 	}
 	nowMs := time.Now().UnixMilli()
-	opts := limits.DefaultCollectOptions()
-	// Never toast about subscription windows for pay-as-you-go setups.
-	snaps, panesOK := openPaneSnapshots()
-	opts.Only = limits.BillingProviderFilter(snaps, panesOK, limits.DefaultBillingDeps())
-	providers := limits.CollectAllProviderLimits(resolveCwd(), nowMs, opts)
+	providers := collectNotifiableLimits(nowMs, config.QuotaPolicy.Families, openPaneSnapshots)
 	limits.NotifyProviderPrimaryLimitsWithThresholds(providers, nowMs, config.RemainingThresholds, config.LimitPercent)
-
 }
 
 // runNotifyJSON prints every toast due now for a host to post itself and
-// records them as shown. Like herdr delivery it honours [notify] enabled and
-// the billing gate (no toasts for pay-as-you-go setups); --panes supplies the
-// open panes that gate reads.
-func runNotifyJSON(args []string) {
+// records them as shown. Like herdr delivery it honours [notify] enabled,
+// the quota policy and the billing gate (no toasts for pay-as-you-go setups).
+// --panes supplies the open panes that billing reads.
+func runNotifyJSON(args []string, config setup.PluginConfig) {
 	// Reject a bad --panes before the enabled shortcut, so a disabled
 	// config cannot turn a malformed flag into an empty success.
 	listPanes, err := collectPaneSource(args)
@@ -608,20 +623,23 @@ func runNotifyJSON(args []string) {
 		fmt.Fprintf(os.Stderr, "usagebar notify: %v\n", err)
 		os.Exit(2)
 	}
-	env := environment()
-	config := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(env))
+	reportQuotaPolicyError("notify", config.QuotaPolicy)
 	report := limits.PendingToastsReport{Version: limits.CollectReportVersion, Toasts: []limits.PendingToast{}}
-	if config.NotifyEnabled {
+	if config.NotifyEnabled && !config.QuotaPolicy.Disabled() {
 		nowMs := time.Now().UnixMilli()
-		opts := limits.DefaultCollectOptions()
-		snaps, panesOK := listPanes()
-		opts.Only = limits.BillingProviderFilter(snaps, panesOK, limits.DefaultBillingDeps())
-		providers := limits.CollectAllProviderLimits(resolveCwd(), nowMs, opts)
+		providers := collectNotifiableLimits(nowMs, config.QuotaPolicy.Families, listPanes)
 		report = limits.CollectPendingToasts(providers, nowMs, config.RemainingThresholds, config.LimitPercent)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(report)
+}
+
+func collectNotifiableLimits(nowMs int64, families map[string]bool, listPanes paneSource) []limits.ProviderLimits {
+	opts := limits.DefaultCollectOptionsWithFamilies(families)
+	snaps, panesOK := listPanes()
+	opts.FilterQuotaProviders(snaps, panesOK, false)
+	return limits.CollectAllProviderLimits(resolveCwd(), nowMs, opts)
 }
 
 func startIdleWatch() {
@@ -638,20 +656,29 @@ func startIdleWatch() {
 	_ = cmd.Start()
 }
 
-func runStatusLine() {
+func runStatusLine(env map[string]string, config setup.PluginConfig) {
+	reportQuotaPolicyError("statusline", config.QuotaPolicy)
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[usagebar-rate] read stdin: %v\n", err)
 		os.Exit(1)
 	}
 	stdinJSON := string(data)
+	allowQuota := config.QuotaPolicy.Allows(claude.Provider.AgentID())
+	promptCache := ratelimit.ParsePromptCache(stdinJSON)
+	if !allowQuota && promptCache == nil {
+		return
+	}
+	var rateLimits *ratelimit.RateLimitsInput
+	if allowQuota {
+		rateLimits = ratelimit.ParseRateLimits(stdinJSON)
+	}
 	nowMs := time.Now().UnixMilli()
 
 	// Route this statusLine invocation to the profile matching its own
 	// CLAUDE_CONFIG_DIR. The statusLine runs inside the Claude process, so the
 	// env var identifies the account; when it is unset Claude is running the
 	// default account and the profile for ~/.claude is the match.
-	env := environment()
 	profile, profiles, known := setup.ResolveActiveClaudeProfile(env)
 	if !known {
 		// Profiles are configured but none match this CLAUDE_CONFIG_DIR: skip all
@@ -661,42 +688,46 @@ func runStatusLine() {
 		// Claude status line renders.
 		fmt.Fprintf(os.Stderr, "[usagebar-rate] no claude profile matches CLAUDE_CONFIG_DIR=%s; configured config_dirs: %s (skipping cache write and notifications)\n",
 			describeConfigDir(env["CLAUDE_CONFIG_DIR"]), describeProfileDirs(profiles))
-		printStatusLineSummary(stdinJSON)
+		printStatusLineSummary(rateLimits, config.LimitPercent)
 		return
 	}
 
-	rateLimits := ratelimit.ParseRateLimits(stdinJSON)
-	promptCache := ratelimit.ParsePromptCache(stdinJSON)
-	if rateLimits != nil || promptCache != nil {
-		input := limits.RateLimitsInput{}
-		if rateLimits != nil {
-			if rateLimits.FiveHour != nil {
-				input.FiveHour = &struct {
-					UsedPercentage float64
-					ResetsAt       int64
-				}{rateLimits.FiveHour.UsedPercentage, rateLimits.FiveHour.ResetsAt}
-			}
-			if rateLimits.SevenDay != nil {
-				input.SevenDay = &struct {
-					UsedPercentage float64
-					ResetsAt       int64
-				}{rateLimits.SevenDay.UsedPercentage, rateLimits.SevenDay.ResetsAt}
-			}
+	input := limits.RateLimitsInput{}
+	if rateLimits != nil {
+		if rateLimits.FiveHour != nil {
+			input.FiveHour = &struct {
+				UsedPercentage float64
+				ResetsAt       int64
+			}{rateLimits.FiveHour.UsedPercentage, rateLimits.FiveHour.ResetsAt}
 		}
-		if promptCache != nil {
-			input.PromptCachePresent = true
-			input.PromptCacheExpiresAt = promptCache.ExpiresAt
+		if rateLimits.SevenDay != nil {
+			input.SevenDay = &struct {
+				UsedPercentage float64
+				ResetsAt       int64
+			}{rateLimits.SevenDay.UsedPercentage, rateLimits.SevenDay.ResetsAt}
 		}
+	}
+	hasWindows := input.FiveHour != nil || input.SevenDay != nil
+	if hasWindows {
+		input = limits.WithClaudeAccountProvenance(input, profile.JSONPath)
+	}
+	if promptCache != nil {
+		input.PromptCachePresent = true
+		input.PromptCacheExpiresAt = promptCache.ExpiresAt
+	}
+	if hasWindows || input.PromptCachePresent {
 		// Empty-payload guard lives in WriteClaudeLimitsCacheGuarded so `{}`
 		// cannot clobber a valid cache.
-		if _, err := limits.WriteClaudeLimitsCacheGuarded(limits.WithClaudeAccountProvenance(input, profile.JSONPath), nowMs, profile.LimitsCache); err != nil {
+		if _, err := limits.WriteClaudeLimitsCacheGuarded(input, nowMs, profile.LimitsCache); err != nil {
 			fmt.Fprintf(os.Stderr, "[usagebar-rate] cache write failed: %v\n", err)
 		}
+	}
+	if !allowQuota {
+		return
 	}
 
 	notify := statusLineNotifier(herdrcli.ShowNotification, profile, profiles)
 
-	config := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(env))
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -705,7 +736,7 @@ func runStatusLine() {
 		}()
 		runStatusLineNotifications(profile, stdinJSON, nowMs, config, notify)
 	}()
-	printStatusLineSummary(stdinJSON)
+	printStatusLineSummary(rateLimits, config.LimitPercent)
 }
 
 // statusLineNotifier names the account in a Claude toast title ("Session
@@ -719,9 +750,8 @@ func statusLineNotifier(show ratelimit.ShowNotificationFn, profile claude.Claude
 	return func(title, body string) bool { return show(ratelimit.WithAccountLabel(title, label), body) }
 }
 
-func printStatusLineSummary(stdinJSON string) {
-	config := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(environment()))
-	summary := ratelimit.FormatStatusLineSummary(ratelimit.ParseRateLimits(stdinJSON), config.LimitPercent)
+func printStatusLineSummary(rateLimits *ratelimit.RateLimitsInput, percent core.LimitPercent) {
+	summary := ratelimit.FormatStatusLineSummary(rateLimits, percent)
 	if summary != "" {
 		fmt.Println(summary)
 	}
@@ -748,7 +778,12 @@ func describeProfileDirs(profiles []claude.ClaudeProfile) string {
 // runOpenCodeCheck reports each stage of the OpenCode Go usage path so a
 // failure can be attributed to the browser session or to the fetch, without
 // printing any cookie value.
-func runOpenCodeCheck() {
+func runOpenCodeCheck(policy setup.QuotaPolicy) {
+	reportQuotaPolicyError("opencode-check", policy)
+	if !policy.Allows(opencode.Provider.AgentID()) {
+		fmt.Println("OpenCode quota collection is disabled by [ui] providers.")
+		return
+	}
 	nowMs := time.Now().UnixMilli()
 	cookie := ""
 
@@ -801,7 +836,7 @@ func runOpenCodeCheck() {
 	_ = enc.Encode(pl)
 }
 
-func runCollectJSON(args []string) {
+func runCollectJSON(args []string, cfg setup.PluginConfig) {
 	format, formatSet, err := hostFlagValue(args, "--format")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "usagebar collect: %v\n", err)
@@ -816,9 +851,10 @@ func runCollectJSON(args []string) {
 		fmt.Fprintf(os.Stderr, "usagebar collect: %v\n", err)
 		os.Exit(2)
 	}
+	reportQuotaPolicyError("collect", cfg.QuotaPolicy)
 	nowMs := time.Now().UnixMilli()
 	activeOnly := !hasFlag(args, "--all")
-	snap := collectSnapshot(nowMs, activeOnly, !hasFlag(args, "--quotas-only"), listPanes)
+	snap := collectSnapshot(nowMs, activeOnly, !hasFlag(args, "--quotas-only"), listPanes, cfg)
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if format == "" {
@@ -833,8 +869,7 @@ func runCollectJSON(args []string) {
 	if activeOnly {
 		filter = limits.CollectFilterOpenPanes
 	}
-	cfg := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(environment()))
-	_ = enc.Encode(limits.BuildCollectReport(limits.CollectReportInput{
+	report := limits.BuildCollectReport(limits.CollectReportInput{
 		Providers:     snap.providers,
 		APIUsage:      snap.apiUsage,
 		LowCachePanes: snap.lowCachePanes,
@@ -843,7 +878,11 @@ func runCollectJSON(args []string) {
 		Filter:        filter,
 		LimitPercent:  cfg.LimitPercent,
 		NowMs:         nowMs,
-	}))
+	})
+	if message := quotaPolicyMessage(cfg.QuotaPolicy); message != "" {
+		report.EmptyMessage = message
+	}
+	_ = enc.Encode(report)
 }
 
 // collectPaneSource picks where `collect` learns the open agent panes:
@@ -902,7 +941,8 @@ func runCursorStatusLine() {
 // An unusable payload exits non-zero with empty stdout, matching Cursor's
 // bridge: an update carrying no usable snapshot must leave the stored one
 // untouched rather than blanking the rendered line.
-func runAntigravityStatusLine() {
+func runAntigravityStatusLine(policy setup.QuotaPolicy) {
+	reportQuotaPolicyError("antigravity-statusline", policy)
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		os.Exit(1)
@@ -911,7 +951,8 @@ func runAntigravityStatusLine() {
 	if stateDir == "" {
 		os.Exit(1)
 	}
-	text, err := antigravity.RunStatusLineIn(antigravity.SessionsDir(stateDir), data, os.Getenv("HERDR_PANE_ID"), time.Now().UnixMilli())
+	allowQuota := policy.Allows(antigravity.Provider.AgentID())
+	text, err := antigravity.RunStatusLineIn(antigravity.SessionsDir(stateDir), data, os.Getenv("HERDR_PANE_ID"), time.Now().UnixMilli(), allowQuota)
 	if err != nil {
 		os.Exit(1)
 	}

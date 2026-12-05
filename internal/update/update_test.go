@@ -79,8 +79,8 @@ fi
 	}
 }
 
-func TestRunUpdate_HermesUnknownBillingUnavailableContextWritesSessionCache(t *testing.T) {
-	root := t.TempDir()
+func TestRunUpdateForPane_DisabledQuotaKeepsHermesSessionBurnAndCache(t *testing.T) {
+	root := useSidebarQuotaConfig(t, "[ui]\nproviders = []\n")
 	db, err := sql.Open("sqlite", filepath.Join(root, "state.db"))
 	if err != nil {
 		t.Fatal(err)

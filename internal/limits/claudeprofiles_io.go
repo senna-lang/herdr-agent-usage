@@ -42,16 +42,15 @@ func ResolvedLimitPercent() core.LimitPercent {
 
 // ResolvedProviderFamilies is the [ui] providers setting as a family set, or
 // nil when unset (every provider).
+// An empty non-nil set disables quota collection.
 func ResolvedProviderFamilies() map[string]bool {
+	return ResolvedQuotaPolicy().Families
+}
+
+// ResolvedQuotaPolicy loads the current provider allowlist and its diagnostic.
+func ResolvedQuotaPolicy() setup.QuotaPolicy {
 	cfg := setup.LoadPluginConfig(setup.ResolvePluginConfigDir(processEnvMap()))
-	if len(cfg.Providers) == 0 {
-		return nil
-	}
-	families := make(map[string]bool, len(cfg.Providers))
-	for _, id := range cfg.Providers {
-		families[id] = true
-	}
-	return families
+	return cfg.QuotaPolicy
 }
 
 // ResolvedCacheDisplay returns whether cache data may be rendered. It keeps the
