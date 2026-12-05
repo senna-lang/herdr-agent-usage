@@ -184,3 +184,40 @@ func TestCheckForUpdateReportsErrorToStderr(t *testing.T) {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 }
+
+// Without --current-version, check-update takes the installed checkout's
+// version from HERDR_PLUGIN_ROOT/herdr-plugin.toml (the Windows manifest runs
+// the binary directly, with no wrapper to pass the flag), and an explicit flag
+// still wins.
+func TestCheckForUpdateVersionFromManifest(t *testing.T) {
+	root := t.TempDir()
+	manifest := "id = \"usagebar\"\nversion = \"9.8.7\"\nmin_herdr_version = \"0.7.5\"\n"
+	if err := os.WriteFile(filepath.Join(root, "herdr-plugin.toml"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{"manifest", []string{"--quiet"}, map[string]string{"HERDR_PLUGIN_ROOT": root}, "9.8.7"},
+		{"flag wins", []string{"--current-version", "1.2.3"}, map[string]string{"HERDR_PLUGIN_ROOT": root}, "1.2.3"},
+		{"no root", []string{"--quiet"}, map[string]string{}, version},
+		{"no manifest", []string{"--quiet"}, map[string]string{"HERDR_PLUGIN_ROOT": t.TempDir()}, version},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.env["HERDR_PLUGIN_CONFIG_DIR"] = t.TempDir()
+			spy := &updateCheckSpy{result: updatecheck.Result{Checked: true}}
+			var stdout, stderr bytes.Buffer
+			checkForUpdate(tc.args, tc.env, spy.run, &stdout, &stderr)
+			if spy.calls != 1 {
+				t.Fatalf("checker called %d times, want 1", spy.calls)
+			}
+			if got := spy.options[0].CurrentVersion; got != tc.want {
+				t.Fatalf("CurrentVersion = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

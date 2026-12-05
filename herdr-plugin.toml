@@ -4,7 +4,7 @@ version = "0.5.28"
 # [[startup]] hooks landed in Herdr 0.7.5. Sidebar tokens still require 0.7.4+.
 min_herdr_version = "0.7.5"
 description = "Sidebar context meters, provider limit windows, and rate-limit toasts for Claude, Codex, OpenCode Go, OMP, Pi coding agent, Grok, Kilo Code, Devin, and Hermes Agent, plus context meters for Cursor"
-platforms = ["macos", "linux"]
+platforms = ["macos", "linux", "windows"]
 
 # Runs on every `herdr plugin install` and on `herdr plugin update` for
 # GitHub-managed installs (Herdr 0.9.4+). Both replace the managed directory
@@ -15,62 +15,97 @@ platforms = ["macos", "linux"]
 # working install is left untouched.
 # See https://github.com/senna-lang/herdr-agent-usage/issues/48
 [[build]]
+platforms = ["linux", "macos"]
 command = ["bash", "bin/ensure-binary.sh", "--in-tree"]
+
+[[build]]
+platforms = ["windows"]
+command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "bin/ensure-binary.ps1", "--in-tree"]
+
 
 # Restores $title/$provider/$limit/$cache/$context after server start and live
 # handoff. Metadata tokens are ephemeral across a cold restart; event
 # hooks only see the focused pane.
 [[startup]]
+platforms = ["linux", "macos"]
 command = ["bash", "bin/run-startup.sh"]
+
+[[startup]]
+platforms = ["windows"]
+command = ["bin/usagebar", "startup"]
 
 [[events]]
 on = "pane.agent_status_changed"
+platforms = ["linux", "macos"]
 command = ["bash", "bin/run-status.sh"]
 
 [[events]]
 on = "pane.agent_status_changed"
+platforms = ["windows"]
+command = ["bin/usagebar", "status"]
+
+[[events]]
+on = "pane.agent_status_changed"
+platforms = ["linux", "macos"]
 command = ["bash", "bin/run-notify.sh"]
 
 [[events]]
+on = "pane.agent_status_changed"
+platforms = ["windows"]
+command = ["bin/usagebar", "notify"]
+
+[[events]]
 on = "pane.focused"
+platforms = ["linux", "macos"]
 command = ["bash", "bin/run-status.sh"]
 
 [[events]]
 on = "pane.focused"
+platforms = ["windows"]
+command = ["bin/usagebar", "status"]
+
+[[events]]
+on = "pane.focused"
+platforms = ["linux", "macos"]
 command = ["bash", "bin/run-update-check.sh", "--auto"]
+
+[[events]]
+on = "pane.focused"
+platforms = ["windows"]
+command = ["bin/usagebar", "check-update", "--quiet"]
 
 [[actions]]
 id = "refresh"
 title = "Refresh usage status"
 contexts = ["workspace", "pane"]
-command = ["bash", "bin/run-status.sh"]
+command = ["bin/usagebar", "status"]
 
 [[actions]]
 id = "open-limits"
 title = "Open Agent Usage pane"
 contexts = ["workspace", "pane"]
-command = ["bash", "bin/open-limits-pane.sh"]
+command = ["bin/usagebar", "open-limits-pane"]
 
 [[actions]]
 id = "setup"
 title = "Setup Agent Usage (show config snippets)"
 contexts = ["workspace", "pane"]
-command = ["bash", "bin/run-setup.sh"]
+command = ["bin/usagebar", "setup"]
 
 [[actions]]
 id = "enable-toast"
 title = "Enable Herdr toast delivery (safe append)"
 contexts = ["workspace", "pane"]
-command = ["bash", "bin/run-setup.sh", "--write-toast"]
+command = ["bin/usagebar", "setup", "--write-toast"]
 
 [[actions]]
 id = "check-updates"
 title = "Check for Agent Usage updates"
 contexts = ["workspace", "pane"]
-command = ["bash", "bin/run-update-check.sh"]
+command = ["bin/usagebar", "check-update", "--force"]
 
 [[panes]]
 id = "limits"
 title = "Agent Usage"
 placement = "split"
-command = ["bash", "bin/run-limits-pane.sh"]
+command = ["bin/usagebar", "limits"]
