@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
@@ -201,12 +202,15 @@ func resolveUsageForPath(path string) *TranscriptUsage {
 	if err != nil {
 		return nil
 	}
-	return ExtractLatestUsageFromLines(lines)
+	usage := ExtractLatestUsageFromLines(lines)
+	if usage != nil {
+		usage.observedWindowTokens = contextWindowForTranscript(path, time.Now().UnixMilli())
+	}
+	return usage
 }
 
-// ResolveProfileForSession scans each profile's ProjectsRoot for the session's
-// transcript file. Session UUIDs are globally unique, so at most one profile
-// should match; returns ok=false when none do (never guesses).
+// ResolveProfileForSession finds the unique profile containing the session's
+// transcript. A copied transcript can appear in multiple profiles; never guess.
 func ResolveProfileForSession(sessionID string, roots map[string]string) (providerID string, ok bool) {
 	if sessionID == "" {
 		return "", false
@@ -216,8 +220,11 @@ func ResolveProfileForSession(sessionID string, roots map[string]string) (provid
 			continue
 		}
 		if findSessionFileIn(root, sessionID) != "" {
-			return id, true
+			if ok {
+				return "", false
+			}
+			providerID, ok = id, true
 		}
 	}
-	return "", false
+	return providerID, ok
 }

@@ -9,7 +9,6 @@ package ratelimit
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -17,10 +16,7 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
-const (
-	lockRetryInterval = 20 * time.Millisecond
-	lockTimeout       = 2 * time.Second
-)
+const lockTimeout = 2 * time.Second
 
 // baseDir is the single-default notify-state dir. Per-profile isolation is
 // threaded explicitly via the *In variants (resolveDir); the default here stays
@@ -87,25 +83,14 @@ func acquireLock(dir string) (release func(), ok bool) {
 	if err != nil {
 		return nil, false
 	}
-	deadline := time.Now().Add(lockTimeout)
-	for {
-		err := fsutil.LockExclusive(f, false)
-		if err == nil {
-			return func() {
-				_ = fsutil.Unlock(f)
-				_ = f.Close()
-			}, true
-		}
-		if !errors.Is(err, fsutil.ErrLockBusy) {
-			_ = f.Close()
-			return nil, false
-		}
-		if time.Now().After(deadline) {
-			_ = f.Close()
-			return nil, false
-		}
-		time.Sleep(lockRetryInterval)
+	if err := fsutil.LockExclusiveFor(f, lockTimeout); err != nil {
+		_ = f.Close()
+		return nil, false
 	}
+	return func() {
+		_ = fsutil.Unlock(f)
+		_ = f.Close()
+	}, true
 }
 
 // windowStateWire is the on-disk JSON shape for WindowState.
