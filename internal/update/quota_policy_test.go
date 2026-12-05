@@ -1,6 +1,7 @@
 package update
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/senna-lang/herdr-agent-usage/internal/herdrcli"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
 )
 
 func useSidebarQuotaConfig(t *testing.T, config string) string {
@@ -359,5 +361,57 @@ func TestCollectWatch_ReportsChangedQuotaPolicyErrors(t *testing.T) {
 	}, stop)
 	if step != len(steps) {
 		t.Fatalf("watch stopped after %d ticks, want %d", step, len(steps))
+	}
+}
+
+func TestRunUpdateForPane_ClaudeAmbiguousContext(t *testing.T) {
+	root := useSidebarQuotaConfig(t, `[ui]
+providers = []
+
+[[claude.profiles]]
+id = "home"
+label = "home-account"
+config_dir = "~/.claude"
+
+[[claude.profiles]]
+id = "work"
+label = "work-account"
+config_dir = "~/claude-work"
+`)
+	const sessionID = "11111111-2222-4333-8444-555555555555"
+	now := time.Now()
+	transcript := fmt.Sprintf(`{"type":"assistant","sessionId":%q,"timestamp":%q,"message":{"model":"claude-opus-5","usage":{"input_tokens":50000,"output_tokens":1000}}}`+"\n",
+		sessionID, now.UTC().Format(time.RFC3339Nano))
+	profiles := limits.ResolvedClaudeProfiles()
+	if len(profiles) != 2 {
+		t.Fatalf("got %d Claude fixture profiles, want 2", len(profiles))
+	}
+	windows := map[string]int{"home": 200_000, "work": 1_000_000}
+	for _, profile := range profiles {
+		project := filepath.Join(profile.ProjectsRoot, "repo")
+		if err := os.MkdirAll(project, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, sessionID+".jsonl"), []byte(transcript), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		input := fmt.Sprintf(`{"session_id":%q,"context_window":{"context_window_size":%d}}`, sessionID, windows[profile.ID])
+		observation, ok := claude.ParseContextWindowObservation([]byte(input))
+		if !ok {
+			t.Fatalf("invalid observation fixture for Claude profile %q", profile.ID)
+		}
+		if err := profile.WriteContextWindowObservation(profile.ConfigDir, observation, now.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := useQuotaHerdr(t, root, "", fmt.Sprintf(`{"result":{"pane":{"agent":"claude","agent_status":"idle","agent_session":{"kind":"id","value":%q}}}}`, sessionID))
+
+	RunUpdateForPane("p1", false)
+
+	metadata := quotaMetadata(t, log)
+	for _, name := range []string{"context", "context_meter", "limit", "limit_low", "limit_mid", "limit_high"} {
+		if strings.Contains(metadata, "--token "+name+"=") {
+			t.Errorf("ambiguous Claude pane published %s: %q", name, metadata)
+		}
 	}
 }
