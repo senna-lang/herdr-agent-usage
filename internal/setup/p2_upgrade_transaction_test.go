@@ -75,7 +75,7 @@ func p2UpgradeBinary(t *testing.T, box *review141InstallBox, version string) {
 
 func p2UpgradeSources(t *testing.T, box *review141InstallBox, version string) {
 	t.Helper()
-	for _, mod := range []string{"agent-usage", "agent-usage-tabs"} {
+	for _, mod := range []string{"agent-usage", "agent-usage-tabs", "agent-usage-agents"} {
 		p2UpgradeWrite(t, filepath.Join(box.repo, "app", "mods", mod, "transaction-marker.txt"), version+"-"+mod+"\n", 0o640)
 	}
 	p2UpgradeWrite(t, filepath.Join(box.repo, "app", "layouts", "agent-usage.json"), fmt.Sprintf("{\"version\":%q}\n", version), 0o640)
@@ -90,9 +90,10 @@ func p2UpgradeShims(t *testing.T, box *review141InstallBox, phase string) (strin
 	checked := filepath.Join(box.repo, "check-reached")
 	mod := filepath.Join(box.appHome, "mods", "agent-usage")
 	tabs := filepath.Join(box.appHome, "mods", "agent-usage-tabs")
+	agents := filepath.Join(box.appHome, "mods", "agent-usage-agents")
 	layout := filepath.Join(box.appHome, "layouts", "agent-usage.json")
-	newPublished := fmt.Sprintf(`{ [ "$(cat %q 2>/dev/null)" = new-binary ] || [ "$(cat %q 2>/dev/null)" = new-agent-usage ] || [ "$(cat %q 2>/dev/null)" = new-agent-usage-tabs ] || [ "$(cat %q 2>/dev/null)" = '{"version":"new"}' ]; }`, box.binPath, filepath.Join(mod, "transaction-marker.txt"), filepath.Join(tabs, "transaction-marker.txt"), layout)
-	allPublished := fmt.Sprintf(`[ "$(cat %q 2>/dev/null)" = new-binary ] && [ "$(cat %q 2>/dev/null)" = new-agent-usage ] && [ "$(cat %q 2>/dev/null)" = new-agent-usage-tabs ] && [ "$(cat %q 2>/dev/null)" = '{"version":"new"}' ] && [ -f %q ] && [ "$(cat %q 2>/dev/null)" != '{"version":"old-local-json"}' ]`, box.binPath, filepath.Join(mod, "transaction-marker.txt"), filepath.Join(tabs, "transaction-marker.txt"), layout, filepath.Join(mod, "local.json"), filepath.Join(mod, "local.json"))
+	newPublished := fmt.Sprintf(`{ [ "$(cat %q 2>/dev/null)" = new-binary ] || [ "$(cat %q 2>/dev/null)" = new-agent-usage ] || [ "$(cat %q 2>/dev/null)" = new-agent-usage-tabs ] || [ "$(cat %q 2>/dev/null)" = new-agent-usage-agents ] || [ "$(cat %q 2>/dev/null)" = '{"version":"new"}' ]; }`, box.binPath, filepath.Join(mod, "transaction-marker.txt"), filepath.Join(tabs, "transaction-marker.txt"), filepath.Join(agents, "transaction-marker.txt"), layout)
+	allPublished := fmt.Sprintf(`[ "$(cat %q 2>/dev/null)" = new-binary ] && [ "$(cat %q 2>/dev/null)" = new-agent-usage ] && [ "$(cat %q 2>/dev/null)" = new-agent-usage-tabs ] && [ "$(cat %q 2>/dev/null)" = new-agent-usage-agents ] && [ "$(cat %q 2>/dev/null)" = '{"version":"new"}' ] && [ -f %q ] && [ "$(cat %q 2>/dev/null)" != '{"version":"old-local-json"}' ]`, box.binPath, filepath.Join(mod, "transaction-marker.txt"), filepath.Join(tabs, "transaction-marker.txt"), filepath.Join(agents, "transaction-marker.txt"), layout, filepath.Join(mod, "local.json"), filepath.Join(mod, "local.json"))
 	cp := fmt.Sprintf(`#!/bin/sh
 for arg do
   if [ %q = restore-blocked ] && [ -e %q ] && [ "$(cat "$arg/transaction-marker.txt" 2>/dev/null)" = old-agent-usage ]; then
@@ -118,7 +119,7 @@ for arg do
 done
 if [ %q = publish ] && [ ! -e %q ]; then
   case "$dst" in
-    %q|%q|%q|%q)
+    %q|%q|%q|%q|%q)
       if %s; then
         printf 'publish\n' > %q
         printf 'observed\n' > %q
@@ -135,7 +136,7 @@ if { [ %q = restore ] || [ %q = restore-blocked ]; } && [ -e %q ] && [ "$dst" = 
   exit 1
 fi
 exec "$REVIEW141_REAL_MV" "$@"
-`, phase, marker, box.binPath, mod, tabs, layout, newPublished, marker, published,
+`, phase, marker, box.binPath, mod, tabs, agents, layout, newPublished, marker, published,
 		phase, box.manifest, marker, checked, allPublished, marker,
 		phase, phase, marker, mod, filepath.Join(box.repo, "restore-refused"))
 	check := fmt.Sprintf(`#!/bin/sh
