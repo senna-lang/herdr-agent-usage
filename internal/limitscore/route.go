@@ -19,6 +19,31 @@ type SubscriptionRoute struct {
 	DisplayProviderID   string
 }
 
+type subscriptionBackend struct {
+	route         SubscriptionRoute
+	requiresOAuth bool
+}
+
+var subscriptionBackends = map[string]subscriptionBackend{
+	"opencode-go":        {route: SubscriptionRoute{"opencode", "opencode-go"}},
+	"xai-oauth":          {route: SubscriptionRoute{"grok", "grok"}},
+	"anthropic":          {route: SubscriptionRoute{"claude", "claude"}, requiresOAuth: true},
+	"openai":             {route: SubscriptionRoute{"codex", "codex"}, requiresOAuth: true},
+	"openai-codex":       {route: SubscriptionRoute{"codex", "codex"}, requiresOAuth: true},
+	"openai-codex-oauth": {route: SubscriptionRoute{"codex", "codex"}},
+}
+
+// HasAllowedSubscriptionRoute reports whether any route leads to the allowed
+// collector families, before a caller needs to resolve the session backend.
+func HasAllowedSubscriptionRoute(families map[string]bool) bool {
+	for _, backend := range subscriptionBackends {
+		if families == nil || families[backend.route.CollectorProviderID] {
+			return true
+		}
+	}
+	return false
+}
+
 // OMPPiSubscriptionRoute maps the provider id recorded in an OMP/Pi session
 // to one of the subscription collectors this plugin already implements.
 //
@@ -34,25 +59,9 @@ func OMPPiSubscriptionRoute(backendID string) (SubscriptionRoute, bool) {
 // required for ambiguous provider ids such as "anthropic"; the same id with
 // an API key remains pay-as-you-go.
 func SubscriptionRouteForProviderAuth(backendID, credentialType string) (SubscriptionRoute, bool) {
-	backendID = strings.ToLower(strings.TrimSpace(backendID))
-	credentialType = strings.ToLower(strings.TrimSpace(credentialType))
-	switch strings.ToLower(strings.TrimSpace(backendID)) {
-	case "opencode-go":
-		return SubscriptionRoute{CollectorProviderID: "opencode", DisplayProviderID: "opencode-go"}, true
-	case "xai-oauth":
-		return SubscriptionRoute{CollectorProviderID: "grok", DisplayProviderID: "grok"}, true
-	case "anthropic":
-		if strings.Contains(credentialType, "oauth") {
-			return SubscriptionRoute{CollectorProviderID: "claude", DisplayProviderID: "claude"}, true
-		}
-	case "openai", "openai-codex":
-		if strings.Contains(credentialType, "oauth") {
-			return SubscriptionRoute{CollectorProviderID: "codex", DisplayProviderID: "codex"}, true
-		}
-	case "openai-codex-oauth":
-		return SubscriptionRoute{CollectorProviderID: "codex", DisplayProviderID: "codex"}, true
-	default:
+	backend, ok := subscriptionBackends[strings.ToLower(strings.TrimSpace(backendID))]
+	if !ok || (backend.requiresOAuth && !strings.Contains(strings.ToLower(strings.TrimSpace(credentialType)), "oauth")) {
 		return SubscriptionRoute{}, false
 	}
-	return SubscriptionRoute{}, false
+	return backend.route, true
 }

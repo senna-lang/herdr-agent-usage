@@ -1,3 +1,8 @@
+//go:build !windows
+
+// These tests drive bin/ensure-binary.sh and other bash scripts and probe
+// processes with syscall.Kill, so they run on Linux and macOS only.
+
 package setup
 
 import (

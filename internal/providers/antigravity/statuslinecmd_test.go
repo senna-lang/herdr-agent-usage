@@ -11,7 +11,7 @@ import (
 
 func TestRunStatusLineIn_RecordsAndRenders(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sessions")
-	text, err := RunStatusLineIn(dir, []byte(capturedPayload), "w1:p1", now)
+	text, err := RunStatusLineIn(dir, []byte(capturedPayload), "w1:p1", now, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -30,11 +30,33 @@ func TestRunStatusLineIn_RecordsAndRenders(t *testing.T) {
 	}
 }
 
+func TestRunStatusLineIn_QuotaDisabledReplacesOnlyContext(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sessions")
+	text, err := RunStatusLineIn(dir, []byte(capturedPayload), "w1:p1", now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotText, err := RunStatusLineIn(dir, []byte(capturedPayload), "w1:p1", now+1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotText != text || gotText == "" {
+		t.Fatalf("disabled quota changed context line from %q to %q", text, gotText)
+	}
+	snap, err := ReadSnapshot(dir, "11111111-2222-3333-4444-555555555555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.ContextTokens != 18558 || snap.UpdatedAtMs != now+1 || snap.PlanTier != "" || len(snap.Quota) != 0 {
+		t.Fatalf("want fresh context without quota: %+v", snap)
+	}
+}
+
 // The central guarantee: an unusable update must leave the last good snapshot
 // exactly as it was, rather than blanking or truncating it.
 func TestRunStatusLineIn_BadPayloadPreservesLastGoodSnapshot(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sessions")
-	if _, err := RunStatusLineIn(dir, []byte(capturedPayload), "w1:p1", now); err != nil {
+	if _, err := RunStatusLineIn(dir, []byte(capturedPayload), "w1:p1", now, true); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	// Compare encoded bytes: Snapshot holds pointer/map fields, so struct
@@ -52,7 +74,7 @@ func TestRunStatusLineIn_BadPayloadPreservesLastGoodSnapshot(t *testing.T) {
 		`{"context_window":{"total_input_tokens":123}}`,
 		`{"conversation_id":"11111111-2222-3333-4444-555555555555"}`,
 	} {
-		if _, err := RunStatusLineIn(dir, []byte(payload), "w1:p1", now+1); err == nil {
+		if _, err := RunStatusLineIn(dir, []byte(payload), "w1:p1", now+1, true); err == nil {
 			t.Fatalf("payload %q: expected an error", payload)
 		}
 		after, err := os.ReadFile(filepath.Join(dir, "11111111-2222-3333-4444-555555555555.json"))
@@ -74,7 +96,7 @@ func TestRunStatusLineIn_PrunesStaleSnapshots(t *testing.T) {
 			t.Fatalf("seed: %v", err)
 		}
 	}
-	if _, err := RunStatusLineIn(dir, []byte(capturedPayload), "w1:p1", now); err != nil {
+	if _, err := RunStatusLineIn(dir, []byte(capturedPayload), "w1:p1", now, true); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	if _, err := ReadSnapshot(dir, "old"); err == nil {

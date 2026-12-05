@@ -54,8 +54,8 @@ func processProviderWith(
 }
 
 // CheckProviderPrimaryLimitsWithThresholds is the pure state transition for
-// non-Claude primary windows. Every configured Claude profile id is excluded
-// because Claude's statusLine owns its own per-profile alerts.
+// non-Claude primary windows. Claude's statusLine owns its own per-profile
+// alerts, so Claude rows are excluded here.
 func CheckProviderPrimaryLimitsWithThresholds(
 	providers []ProviderLimits,
 	current ProviderNotifyState,
@@ -87,7 +87,8 @@ func checkProviderPrimaryLimitsWith(
 	}
 	for _, provider := range providers {
 		// A second view of an account already listed would repeat its toast.
-		if claude.IsClaudeProviderID(provider.ProviderID, claudeProfiles) || provider.SameAccountAs != "" {
+		isClaude := provider.Family == claudeFamily || (provider.Family == "" && claude.IsClaudeProviderID(provider.ProviderID, claudeProfiles))
+		if isClaude || provider.SameAccountAs != "" {
 			continue
 		}
 		prev := current[provider.ProviderID]

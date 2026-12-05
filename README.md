@@ -322,6 +322,8 @@ remaining_thresholds = [50, 20, 10, 5]
 [ui]
 limit_percent = "remaining"  # or "used"
 cache_display = true         # false hides sidebar and pane cache displays
+# providers = ["claude", "codex"]  # optional subscription quota allowlist
+```
 
 `enabled = false` suppresses all Agent Usage toasts, including remaining-limit
 warnings and update-available notices; statusLine summaries and cached limits
@@ -331,9 +333,14 @@ window, from least to most severe. `limit_percent = "used"` inverts the displaye
 number (and bar fill) on the pane, sidebar `$limit`, statusLine, and toast body;
 notify firing stays on remaining thresholds. `cache_display = false` clears cache
 metadata from every sidebar pane and suppresses the Agent Usage low-cache warning.
-`providers = ["claude", "codex"]` (optional, under `[ui]`) collects and shows only
-those providers (`claude`, `codex`, `opencode`, `grok`, `agy`, `kilo`, `devin`); unset,
-every provider is collected as before. Unknown ids are ignored and named by `usagebar setup`.
+`providers = ["claude", "codex"]` (optional, under `[ui]`) limits subscription quota
+collection to those families. Use family IDs (`claude`, `codex`, `opencode`,
+`grok`, `agy`, `kilo`, `devin`), not profile IDs: all configured profiles in an
+allowed family are eligible. Omit `providers` to allow all quota families, or
+set `providers = []` to disable quota collection. A blank, unknown, or otherwise
+invalid entry disables all quota collection; `usagebar setup` explains the
+error. This does not filter pay-as-you-go usage or context. `--all` does not
+override the allowlist.
 `delivery = "external"` (optional, under `[notify]`; the default is `"herdr"`) is
 for a host that posts toasts itself: the herdr hooks and the Claude statusLine
 bridge stay silent, and `usagebar notify --json` returns the toasts due now.
@@ -742,12 +749,16 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   `[[codex.profiles]]` and friends work unchanged. The panel runs
   `usagebar collect --format v1`; the always-visible tab bar polls
   `usagebar notify --json` even before the Usage panel has been opened
-  ([contract](docs/collect-json-v1.md)). Both set `HERDR_PLUGIN_CONFIG_DIR` to
-  that folder; install seeds it with `[notify] delivery = "external"`.
+  ([contract](docs/collect-json-v1.md)). Both point usagebar at that folder
+  (`HERDR_PLUGIN_CONFIG_DIR` through `/usr/bin/env`, or `--config-dir` on
+  Windows); install seeds it with `[notify] delivery = "external"`.
 - **Claude statusLine (optional, recommended):** it keeps the 5h window fresh.
   Use one command for every Claude config dir; it routes by
   `CLAUDE_CONFIG_DIR` and must see the same config:
   `HERDR_PLUGIN_CONFIG_DIR=$HOME/.config/agent-usage $HOME/.local/bin/usagebar statusline`.
+  On Windows, call `usagebar.exe --config-dir ~/.config/agent-usage statusline`
+  from the statusLine command (a bash script: pipe its stdin to that command and
+  drop the output).
   Without it, Claude limits come from each dir's `.claude.json`.
   **Using both herdr TUI and herdr-app:** a statusLine command pointing at this
   external-delivery config also suppresses Claude's statusLine toasts in the
@@ -755,6 +766,13 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   or point statusLine at the TUI plugin config with `delivery = "herdr"`.
   Different config directories do not provide independent Claude delivery:
   the profile's cache and notification state are shared.
+- **Windows:** run the install script from Git Bash (Git for Windows), with Go
+  and herdr-app on `PATH`. It builds `~/.local/bin/usagebar.exe` and writes
+  `C:/...` paths into `local.json`; the mods run the `.exe` directly with
+  `--config-dir`, since Windows has no `/usr/bin/env` and herdr-app's `exec()`
+  takes no environment. A checkout without symlink support is fine: install
+  copies the target of `agent-usage-tabs/model.js`. The herdr TUI plugin
+  itself remains macOS and Linux only.
 - Config dirs share windows only when the observation proves the same account.
   For Claude, the statusLine bridge records email and organization UUID with
   the windows; both must match the current login. Legacy untagged caches and
@@ -767,11 +785,11 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   harnesses, including those whose quota fetch failed. Claude installation
   evidence comes from its login/settings/project files, not the
   `herdr-usagebar` directory usagebar creates itself.
-  To collect and show a fixed list instead, set
-  `[ui] providers = ["claude", "codex"]` (provider ids: `claude`, `codex`,
-  `opencode`, `grok`, `agy`, `kilo`, `devin`); this also limits the herdr pane and
-  sidebar collection. Unknown ids in `[ui] providers` are ignored, and
-  `usagebar setup` lists them.
+  To restrict subscription quotas in the panel, herdr pane, and sidebar, set
+  `[ui] providers = ["claude", "codex"]`. All mode still respects this allowlist
+  and considers all configured profiles in the allowed families. An empty list
+  disables quotas; an invalid list also disables quotas and `usagebar setup`
+  explains why.
 - The panel's pure logic is in `app/mods/agent-usage/model.js`; the view and
   herdr calls stay in `main.js`. herdr-app loads a mod's modules only from its
   own folder, so `app/mods/agent-usage-tabs/model.js` is a link to that single

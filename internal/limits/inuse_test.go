@@ -58,7 +58,7 @@ func TestResolvedProviderFamilies(t *testing.T) {
 	if ResolvedProviderFamilies() != nil {
 		t.Fatal("unset must mean every provider")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[ui]\nproviders = [\"Claude\", \" codex \", \"\"]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[ui]\nproviders = [\"Claude\", \" codex \"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got := ResolvedProviderFamilies()

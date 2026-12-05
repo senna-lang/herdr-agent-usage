@@ -141,6 +141,17 @@ test("tabs loads usagebar paths from the panel local.json", async () => {
   assert.equal(call.env.HERDR_PLUGIN_CONFIG_DIR, "/opt/agent-usage");
 });
 
+test("tabs runs a Windows usagebar.exe with --config-dir instead of /usr/bin/env", async () => {
+  const binary = "C:/Users/user-1/.local/bin/usagebar.exe", configDir = "C:/Users/user-1/.config/agent-usage";
+  host.files.set(LOCAL_JSON, JSON.stringify({ binary, configDir }));
+  await boot();
+  const [call] = host.pending("notify");
+  assert.ok(call, `init poll missing: ${host.debug()}`);
+  assert.equal(call.raw.command, binary);
+  assert.deepEqual(call.raw.args.slice(0, 3), ["--config-dir", configDir, "notify"]);
+  assert.equal(call.env.HERDR_PLUGIN_CONFIG_DIR, configDir);
+});
+
 test("tabs falls back to the panel default paths when local.json is missing", async () => {
   await boot();
   const [call] = host.pending("notify");

@@ -13,6 +13,11 @@ usagebar collect --format v1 [--all] [--quotas-only] [--panes JSON|-]
   herdr: `[{"paneId":"p1","agent":"claude","label":"api","cwd":"/repo"}]`
   (`agent` is the herdr agent id; entries without one are ignored; `-` reads
   the array from stdin). An empty array means no agent panes are open.
+- `[ui] providers` limits subscription quotas to the listed families, including
+  all configured profiles in each allowed family. It does not filter
+  pay-as-you-go usage. Omit the key to allow all quota families; an empty or
+  invalid list yields no quota providers. `--all` skips only open-pane
+  filtering; it does not override this allowlist.
 - `--quotas-only` skips pane shares, pay-as-you-go blocks and cache warnings.
 - Without `--format` the command prints the older, unversioned debug shape.
 - `--format` and `--panes` require non-empty values. Missing values and
@@ -41,7 +46,7 @@ Adding fields is compatible. Renaming or removing one bumps `version`.
     "home": "/home/me/.claude-work", // the account's config/home dir, where its agent writes readings
     "configured": true,              // from an explicit [[<family>.profiles]] entry
     "inUse": true,                   // false: nothing on this machine (no install, no profile,
-                                     // no data); hosts hide these. Always true with [ui] providers
+                                     // no data); hosts hide these. True for explicitly allowed quota families.
     "sameAccountAs": "",             // providerId of an earlier entry with the same account:
                                      // show the account once; its windows are shared (freshest wins)
     "planType": "Max",

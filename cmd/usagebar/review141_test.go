@@ -129,8 +129,8 @@ func TestReview141StatusLineWritesAccountProvenance(t *testing.T) {
 
 	got := review141RunEnv(t, env, &stdin, "statusline")
 
-	if got.code != 0 {
-		t.Fatalf("exit %d, stderr %q; want statusline to write the cache", got.code, got.stderr)
+	if got.code != 0 || got.stdout != "5h:45%\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want statusline summary", got.code, got.stdout, got.stderr)
 	}
 	written, err := os.ReadFile(cachePath)
 	if err != nil {

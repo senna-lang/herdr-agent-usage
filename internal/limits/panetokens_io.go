@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
 	providercontract "github.com/senna-lang/herdr-agent-usage/internal/provider"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/codex"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/grok"
@@ -230,11 +232,16 @@ func TokensForPaneDefault(providerID string, pane OpenPaneSnapshot, startMs, end
 }
 
 func tokensForPaneWith(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, providerID string, pane OpenPaneSnapshot, startMs, endMs int64) float64 {
+	return tokensForPaneInFamily(profiles, codexProfiles, grokProfiles, openCodeProfiles, quotaProvider{id: providerID}, pane, startMs, endMs)
+}
+
+func tokensForPaneInFamily(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, provider quotaProvider, pane OpenPaneSnapshot, startMs, endMs int64) float64 {
+	providerID := provider.id
 	if profile, ok := openCodeProfileByIDIn(openCodeProfiles, providerID); ok && !profile.Implicit && pane.Agent == "opencode" {
 		rows := opencodeSessionRowsForPaneIn(profile.DataDir, pane, startMs, endMs)
 		return SumOpenCodeProviderTokensInWindow(rows, "opencode-go", startMs, endMs)
 	}
-	if pane.Agent == "opencode" {
+	if pane.Agent == "opencode" && provider.family == "" {
 		backendID := opencodePaneBackendID(pane)
 		if route, ok := paneSubscriptionRoute("opencode", pane); ok && route.CollectorProviderID == providerID {
 			return opencodeTokensForPane(pane, backendID, startMs, endMs)
@@ -245,7 +252,8 @@ func tokensForPaneWith(profiles []claude.ClaudeProfile, codexProfiles []codex.Co
 	// recorded on this session; never mix earlier API backends into its share.
 	if pane.Agent == "omp" || pane.Agent == "pi" {
 		backendID := ompPiPaneBackendID(pane.Agent, pane)
-		if route, ok := paneSubscriptionRoute(pane.Agent, pane); ok && route.CollectorProviderID == providerID {
+		// Scoped activity has already proved the route during pane attribution.
+		if route, ok := activityPaneRoute(provider, pane, backendID); ok && route.CollectorProviderID == providerID {
 			if pane.Agent == "omp" {
 				tokens, _ := ompActivityForPaneBackend(pane, backendID, startMs, endMs)
 				return tokens
@@ -295,6 +303,14 @@ func tokensForPaneWith(profiles []claude.ClaudeProfile, codexProfiles []codex.Co
 	default:
 		return 0
 	}
+}
+
+func activityPaneRoute(provider quotaProvider, pane OpenPaneSnapshot, backend string) (SubscriptionRoute, bool) {
+	if provider.family != "" {
+		route, ok, _ := quotaRouteForBackend(map[string]bool{provider.family: true}, backend, paneRouteSourceFor(pane.Agent).credential)
+		return route, ok
+	}
+	return paneSubscriptionRoute(pane.Agent, pane)
 }
 
 // PaneTotalUsage sums what the pane spent on its pay-as-you-go backend —
@@ -406,7 +422,15 @@ func TotalTokensForProviderDefault(providerID string, startMs, endMs int64) floa
 // totalTokensForProviderWith is TotalTokensForProviderDefault dispatched against
 // an explicit profile snapshot (see DefaultPaneActivityDeps).
 func totalTokensForProviderWith(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, providerID string, startMs, endMs int64) float64 {
-	routed := routedSubscriptionTotal(providerID, startMs, endMs)
+	return totalTokensForProviderInFamily(profiles, codexProfiles, grokProfiles, openCodeProfiles, quotaProvider{id: providerID}, startMs, endMs)
+}
+
+func totalTokensForProviderInFamily(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, provider quotaProvider, startMs, endMs int64) float64 {
+	providerID := provider.id
+	var routed float64
+	if provider.family == "" || provider.family == providerID {
+		routed = routedSubscriptionTotal(providerID, startMs, endMs)
+	}
 	if profile, ok := profileByIDIn(profiles, providerID); ok {
 		return claudeTotalIn(profile.ProjectsRoot, startMs, endMs) + routed
 	}
@@ -440,6 +464,10 @@ func totalTokensForProviderWith(profiles []claude.ClaudeProfile, codexProfiles [
 // collector's native one. This keeps the provider block authoritative when
 // OMP/Pi/OpenCode all spend the same subscription account.
 func routedSubscriptionTotal(providerID string, startMs, endMs int64) float64 {
+	families := map[string]bool{providerID: true}
+	if !limitscore.HasAllowedSubscriptionRoute(families) {
+		return 0
+	}
 	var total float64
 	for _, source := range []struct {
 		harness string
@@ -450,13 +478,7 @@ func routedSubscriptionTotal(providerID string, startMs, endMs int64) float64 {
 	} {
 		byBackend := scanOMPPiRowsByBackend(source.paths, startMs)
 		for backendID, rows := range byBackend {
-			credentialType := ""
-			if source.harness == "omp" {
-				credentialType = omp.CredentialType(backendID)
-			} else {
-				credentialType = omp.PiCredentialType(backendID)
-			}
-			route, ok := SubscriptionRouteForProviderAuth(backendID, credentialType)
+			route, ok, _ := quotaRouteForBackend(families, backendID, paneRouteSourceFor(source.harness).credential)
 			if !ok || route.CollectorProviderID != providerID {
 				continue
 			}
@@ -476,6 +498,7 @@ func routedSubscriptionTotal(providerID string, startMs, endMs int64) float64 {
 }
 
 func openCodeRoutedSubscriptionTotal(providerID string, startMs, endMs int64) float64 {
+	families := map[string]bool{providerID: true}
 	dbPath := ResolveOpenCodeLimitsDBPath()
 	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
 	if err != nil {
@@ -499,7 +522,7 @@ func openCodeRoutedSubscriptionTotal(providerID string, startMs, endMs int64) fl
 	}
 	var total float64
 	for _, backendID := range backendIDs {
-		route, ok := SubscriptionRouteForProviderAuth(backendID, opencode.CredentialType(backendID))
+		route, ok, _ := quotaRouteForBackend(families, backendID, opencode.CredentialType)
 		if !ok || route.CollectorProviderID != providerID {
 			continue
 		}
@@ -890,9 +913,81 @@ func grokTotalIn(home string, startMs, endMs int64) float64 {
 	return sum
 }
 
-// CollectAndAttachPaneActivity attaches activity using DefaultPaneActivityDeps.
-func CollectAndAttachPaneActivity(providers []ProviderLimits, openPanes []OpenPaneSnapshot, nowMs int64) []ProviderLimits {
-	return AttachPaneActivity(providers, openPanes, nowMs, DefaultPaneActivityDeps())
+// CollectAndAttachPaneActivity attaches quota activity only to available rows.
+func CollectAndAttachPaneActivity(rows []ProviderLimits, openPanes []OpenPaneSnapshot, nowMs int64) []ProviderLimits {
+	if len(rows) == 0 || len(openPanes) == 0 {
+		return rows
+	}
+	available := make(map[string]bool)
+	routeOwners := make(map[string]bool)
+	for _, row := range rows {
+		if row.Family == "" {
+			return AttachPaneActivity(rows, openPanes, nowMs, DefaultPaneActivityDeps())
+		}
+		available[row.Family] = true
+		if row.Family == row.ProviderID {
+			routeOwners[row.Family] = true
+		}
+	}
+	var profiles []claude.ClaudeProfile
+	var codexProfiles []codex.CodexProfile
+	var grokProfiles []grok.GrokProfile
+	var openCodeProfiles []opencode.OpenCodeProfile
+	if available[claudeFamily] {
+		profiles = ResolvedClaudeProfiles()
+	}
+	if available[codexFamily] {
+		codexProfiles = ResolvedCodexProfiles()
+	}
+	if available[grokFamily] {
+		grokProfiles = ResolvedGrokProfiles()
+	}
+	if available[openCodeFamily] {
+		openCodeProfiles = ResolvedOpenCodeProfiles()
+	}
+	resolve := BuildHarnessPaneProviderResolver(profiles, codexProfiles, grokProfiles, openCodeProfiles)
+	canRoute := limitscore.HasAllowedSubscriptionRoute(routeOwners)
+	return AttachPaneActivity(rows, openPanes, nowMs, PaneActivityDeps{
+		quotaResolve: func(pane OpenPaneSnapshot) (quotaProvider, bool) {
+			family := agentToProvider[pane.Agent]
+			if available[family] {
+				id, ok := resolve(pane)
+				return quotaProvider{family, id}, ok
+			}
+			if canRoute && providers.ProviderHasCapability(family, providers.CapRoutesToCollector) {
+				source := paneRouteSourceFor(family)
+				if source.backend != nil {
+					if route, ok, _ := quotaRouteForBackend(routeOwners, source.backend(pane), source.credential); ok {
+						id := route.CollectorProviderID
+						return quotaProvider{id, id}, true
+					}
+				}
+			}
+			return quotaProvider{}, false
+		},
+		quotaTokens: func(provider quotaProvider, pane OpenPaneSnapshot, startMs, endMs int64) float64 {
+			c, x, g, o := profilesForQuotaFamily(provider.family, profiles, codexProfiles, grokProfiles, openCodeProfiles)
+			return tokensForPaneInFamily(c, x, g, o, provider, pane, startMs, endMs)
+		},
+		quotaTotal: func(provider quotaProvider, startMs, endMs int64) float64 {
+			c, x, g, o := profilesForQuotaFamily(provider.family, profiles, codexProfiles, grokProfiles, openCodeProfiles)
+			return totalTokensForProviderInFamily(c, x, g, o, provider, startMs, endMs)
+		},
+	})
+}
+
+func profilesForQuotaFamily(family string, profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile) ([]claude.ClaudeProfile, []codex.CodexProfile, []grok.GrokProfile, []opencode.OpenCodeProfile) {
+	switch family {
+	case claudeFamily:
+		return profiles, nil, nil, nil
+	case codexFamily:
+		return nil, codexProfiles, nil, nil
+	case grokFamily:
+		return nil, nil, grokProfiles, nil
+	case openCodeFamily:
+		return nil, nil, nil, openCodeProfiles
+	}
+	return nil, nil, nil, nil
 }
 
 func ompActivityForPane(pane OpenPaneSnapshot, startMs, endMs int64) (tokens float64, costUSD float64) {
