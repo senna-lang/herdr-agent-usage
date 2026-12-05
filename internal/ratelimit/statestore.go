@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"time"
 
-
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
@@ -84,7 +83,7 @@ func acquireLock(dir string) (release func(), ok bool) {
 	if err := fsutil.MkdirPrivate(filepath.Dir(path)); err != nil {
 		return nil, false
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, fsutil.PrivateFileMode)
+	f, err := fsutil.OpenPrivateLock(path)
 	if err != nil {
 		return nil, false
 	}

@@ -5,7 +5,6 @@ package fsutil
 import (
 	"errors"
 	"os"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -43,20 +42,30 @@ func TouchFile(f *os.File, t time.Time) error {
 // files. Unlike os.OpenFile it shares delete access, so the lock's path can be
 // removed or reclaimed while a holder still has it open, as on Unix.
 func OpenPrivateExclusive(path string) (*os.File, error) {
-	name, err := windows.UTF16PtrFromString(path)
+	// FILE_FLAG_OPEN_REPARSE_POINT keeps the final component from being followed,
+	// matching O_EXCL. The descriptor is required; a nil attribute is not used.
+	sa, err := protectedOwnerSecurityAttributes()
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	h, err := windows.CreateFile(name,
+	return openPrivateWindowsFile(path, sa,
 		windows.GENERIC_WRITE,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT)
+}
+
+// OpenPrivateLock opens a persistent lock file. OPEN_ALWAYS applies the
+// protected DACL only when the file is created; an existing file keeps its
+// ACL and is not replaced. The handle is synchronous and does not share delete.
+func OpenPrivateLock(path string) (*os.File, error) {
+	sa, err := protectedOwnerSecurityAttributes()
 	if err != nil {
-		var errno syscall.Errno
-		if errors.As(err, &errno) {
-			err = errno // syscall.Errno maps ERROR_FILE_EXISTS to os.ErrExist
-		}
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	return os.NewFile(uintptr(h), path), nil
+	return openPrivateWindowsFile(path, sa,
+		windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
+		windows.OPEN_ALWAYS,
+		windows.FILE_ATTRIBUTE_NORMAL)
 }

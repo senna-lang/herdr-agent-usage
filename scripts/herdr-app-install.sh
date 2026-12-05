@@ -22,15 +22,23 @@
 #                             mod's default is agent-usage-tabs.open-usage)
 set -euo pipefail
 
+# Windows runs this script in Git Bash (Git for Windows / MSYS2). herdr-app is a
+# native Windows program there: it needs usagebar.exe and C:/... paths in
+# local.json. Cygwin is unsupported. OSTYPE is bash's own (msys in Git Bash):
+# no external command, so a minimal PATH still works. Reject Cygwin before any
+# install, status, or uninstall stage and before any state change.
+case "${OSTYPE:-}" in
+  cygwin*)
+    echo "herdr-app-install: Cygwin is unsupported; use Git Bash (Git for Windows)" >&2
+    exit 1
+    ;;
+esac
+
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app_home="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 
-# Windows runs this script in Git Bash (MSYS2) or Cygwin. herdr-app is a native
-# Windows program there: it needs usagebar.exe and C:/... paths in local.json.
-# OSTYPE is bash's own (msys in Git Bash, cygwin in Cygwin): no external
-# command, so a minimal PATH still works.
 case "${OSTYPE:-}" in
-  msys* | cygwin*) windows=1 ;;
+  msys*) windows=1 ;;
   *) windows=0 ;;
 esac
 if [[ $windows -eq 1 ]]; then

@@ -70,7 +70,7 @@ jobs:
 
       - name: Test platform code
         run: |
-          go test ./internal/fsutil/ -run 'Lock|Touch|OpenPrivate'
+          go test ./internal/fsutil/ -run 'Lock|Touch|Private'
           go test ./internal/update/ -run 'Watch|Lock'
           go test ./internal/ratelimit/ ./internal/updatecheck/
           go test ./cmd/usagebar/ -run 'ConfigDir'

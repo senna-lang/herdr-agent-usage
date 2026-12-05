@@ -41,3 +41,10 @@ func TouchFile(f *os.File, t time.Time) error {
 func OpenPrivateExclusive(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, PrivateFileMode)
 }
+
+// OpenPrivateLock opens a persistent lock file, creating it owner-only when
+// it is missing. The file is never truncated or replaced when it already
+// exists.
+func OpenPrivateLock(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_RDWR, PrivateFileMode)
+}

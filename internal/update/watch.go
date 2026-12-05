@@ -44,7 +44,7 @@ func WatchAlreadyRunning(now time.Time) bool {
 // The guard file is never removed: all watchers must lock the same inode
 // while checking or replacing the lock path.
 func withWatchLockGuard(path string, action func()) bool {
-	guard, err := os.OpenFile(path+".guard", os.O_CREATE|os.O_RDWR, fsutil.PrivateFileMode)
+	guard, err := fsutil.OpenPrivateLock(path + ".guard")
 	if err != nil {
 		return false
 	}
