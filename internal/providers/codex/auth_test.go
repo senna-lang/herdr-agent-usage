@@ -4,6 +4,7 @@
 package codex
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -84,5 +85,42 @@ func TestAccountIDNeverReturnsSecrets(t *testing.T) {
 		if got == secret {
 			t.Fatalf("AccountID() leaked %q", secret)
 		}
+	}
+}
+
+func TestEmailIn(t *testing.T) {
+	// A JWT whose payload carries the email claim; header and signature are
+	// not checked, so placeholders are enough.
+	jwt := func(payload string) string {
+		return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".sig"
+	}
+	auth := func(idToken string) string {
+		return `{"tokens":{"access_token":"secret-access","id_token":"` + idToken + `","account_id":"acct"}}`
+	}
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"email claim", auth(jwt(`{"email":"dev@example.com","sub":"x"}`)), "dev@example.com"},
+		{"no email claim", auth(jwt(`{"sub":"x"}`)), ""},
+		{"not an email", auth(jwt(`{"email":"nobody"}`)), ""},
+		{"id_token not a JWT", auth("secret-id"), ""},
+		{"bad base64 payload", auth("a.!!!.c"), ""},
+		{"no tokens", `{"OPENAI_API_KEY":"sk-x"}`, ""},
+		{"invalid json", `{`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := EmailIn(writeCodexAuth(t, tc.body)); got != tc.want {
+				t.Errorf("EmailIn = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := EmailIn(""); got != "" {
+		t.Errorf("EmailIn(\"\") = %q, want empty", got)
+	}
+	if got := EmailIn(t.TempDir()); got != "" {
+		t.Errorf("EmailIn(no auth.json) = %q, want empty", got)
 	}
 }

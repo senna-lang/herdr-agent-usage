@@ -56,7 +56,11 @@ type PluginConfig struct {
 	ClaudeProfiles []claude.ProfileSpec
 	// CodexProfiles are the configured [[codex.profiles]] entries (unresolved).
 	// Empty means the single implicit "codex" profile is synthesized downstream.
-	CodexProfiles    []codex.ProfileSpec
+	CodexProfiles []codex.ProfileSpec
+	// CodexShowEmail shows each Codex account's login email (the id_token's
+	// email claim in auth.json) instead of its CODEX_HOME. Off by default:
+	// auth.json holds credentials, so reading the token is opt-in.
+	CodexShowEmail   bool
 	GrokProfiles     []grok.ProfileSpec
 	OpenCodeProfiles []opencode.ProfileSpec
 }
@@ -148,7 +152,8 @@ type pluginConfigWire struct {
 		Profiles []profileWire `toml:"profiles"`
 	} `toml:"claude"`
 	Codex struct {
-		Profiles []codexProfileWire `toml:"profiles"`
+		ShowEmail *bool              `toml:"show_email"`
+		Profiles  []codexProfileWire `toml:"profiles"`
 	} `toml:"codex"`
 
 	Grok struct {
@@ -276,6 +281,11 @@ func DefaultPluginConfigTOML(config PluginConfig) string {
 		"# label = \"product\"",
 		"# codex_home = \"~/.codex-dev\"",
 		"",
+		"# Show each Codex account's login email instead of its CODEX_HOME. Off by",
+		"# default: the email is read from the id_token in auth.json (display only).",
+		"# [codex]",
+		"# show_email = true",
+		"",
 		"# Multi-account Grok: one GROK_HOME per profile.",
 		"# [[grok.profiles]]",
 		"# id = \"grok\"",
@@ -341,6 +351,9 @@ func ParsePluginConfigTOML(raw string) PluginConfig {
 	}
 	if wire.UI.CacheDisplay != nil {
 		cfg.CacheDisplay = *wire.UI.CacheDisplay
+	}
+	if wire.Codex.ShowEmail != nil {
+		cfg.CodexShowEmail = *wire.Codex.ShowEmail
 	}
 	if wire.UI.SidebarBars != nil {
 		cfg.SidebarBars = *wire.UI.SidebarBars
