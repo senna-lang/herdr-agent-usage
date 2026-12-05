@@ -9,6 +9,7 @@
 package codex
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -40,4 +41,46 @@ func AccountIDIn(home string) string {
 		return ""
 	}
 	return strings.TrimSpace(*parsed.Tokens.AccountID)
+}
+
+// EmailIn returns the login email for display, read from the "email" claim of
+// the id_token in auth.json under home, or "" when there is none. The token is
+// decoded without verifying its signature, so the result is a label only: it
+// never decides which account a reading belongs to (AccountIDIn does that).
+// No token or other claim leaves this function.
+func EmailIn(home string) string {
+	if home == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "auth.json"))
+	if err != nil {
+		return ""
+	}
+	var parsed struct {
+		Tokens *struct {
+			IDToken string `json:"id_token"`
+		} `json:"tokens"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil || parsed.Tokens == nil {
+		return ""
+	}
+	parts := strings.Split(parsed.Tokens.IDToken, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Email string `json:"email"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	email := strings.TrimSpace(claims.Email)
+	if !strings.Contains(email, "@") {
+		return ""
+	}
+	return email
 }

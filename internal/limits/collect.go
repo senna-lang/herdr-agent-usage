@@ -113,6 +113,7 @@ func DefaultCollectOptionsWithFamilies(families map[string]bool) CollectOptions 
 
 	codexProfiles := ResolvedCodexProfiles()
 	multiCodex := len(codexProfiles) > 1
+	codexShowEmail := ResolvedCodexShowEmail()
 	codexCollectors := make([]CodexProfileCollector, len(codexProfiles))
 	for i, profile := range codexProfiles {
 		codexCollectors[i] = CodexProfileCollector{
@@ -120,7 +121,7 @@ func DefaultCollectOptionsWithFamilies(families map[string]bool) CollectOptions 
 			Label: profile.Label,
 			Collector: func(_ *string, nowMs int64) ProviderLimits {
 				pl := CollectCodexLimitsIn(profile.Home, profile.ID, profile.Label, nowMs)
-				return applyCodexProfileGrouping(pl, profile, multiCodex)
+				return applyCodexProfileGrouping(pl, profile, multiCodex, codexShowEmail)
 			},
 		}
 	}
