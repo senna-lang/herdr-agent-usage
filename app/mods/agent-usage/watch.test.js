@@ -82,6 +82,22 @@ async function collectStartsAt(origin, since, limitMs) {
   return host.now - origin;
 }
 
+test("a Windows cache path arms a watch on its backslash parent folder", async () => {
+  const winDir = String.raw`C:\Users\user-1\.claude\herdr-usagebar`;
+  const winCache = `${winDir}\\claude-limits-latest.json`;
+  host.files.set(winCache, "v1");
+  host.layout = layoutWith({ panelHidden: false, active: "usage" });
+  const view = new Usage();
+  view.init({}, host.cx);
+  await flush();
+  const [collect] = host.pending("collect");
+  assert.ok(collect, `init collect missing: ${host.debug()}`);
+  collect.settle(jsonResult(report({ watchDirs: [], watchFiles: [winCache] })));
+  await flush();
+  assert.ok(host.watched.has(winDir),
+    `the cache's own folder must be watched, not the whole path: ${host.debug()}`);
+});
+
 test("usage-history rewrite does not start a collect", async () => {
   await boot();
   assert.ok(host.watched.has(parentDir(CACHE)), `cache parent must be watched so a history rewrite can be ignored: ${host.debug()}`);

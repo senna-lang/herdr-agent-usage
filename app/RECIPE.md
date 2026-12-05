@@ -41,6 +41,19 @@ panel. The preview uses synthetic account data.
 
 - Usage toggles the panel like Files and Changes: the first click selects
   `usage` in the `panel-body` stack and shows `panel`, the second hides it.
+- `app/keys.json` is an opt-in fragment for the user's existing Desktop
+  `keys.json` (the herdr-app home). It is not a replacement keymap. The install
+  script does not write or remove it. Merge only the `layout:agent-usage`
+  entry, `ctrl-shift-u` → `agent-usage-tabs.open-usage`, into that file.
+  Before adopting or remapping, check `global`, `terminal`, and
+  `layout:agent-usage`: a terminal binding wins over the layout, and the layout
+  wins over global. If the chord is already assigned in any of those
+  sections, use an unused chord instead. With this layout active,
+  `Ctrl+Shift+U` from the focused terminal opens the same panel as the
+  Usage button, whether the panel was hidden or showing Files or Changes.
+  Pressing it again leaves Usage visible; the button still toggles. Delete
+  the entry to remove the shortcut. The TUI's `config.toml` bindings are
+  unchanged.
 - **Open panes** lists the accounts behind the agents open in Herdr; **All**
   lists every configured account. **Compact** folds each account to one line.
   Both choices persist.
@@ -72,7 +85,9 @@ panel. The preview uses synthetic account data.
   open-pane list, toast mapping, error text). It runs
   `usagebar collect --format v1 [--all] --panes <open panes>` through
   `exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=<config dir>", <binary>, ...])`
-  and uses `watchFolder` for faster refreshes.
+  and uses `watchFolder` for faster refreshes. On Windows (`binary` ends in
+  `.exe`) it runs `exec(<binary>, ["--config-dir", <config dir>, ...])` instead,
+  since there is no `/usr/bin/env` and `exec()` takes no environment.
 - The `usagebar` program from this repository (Go). It reads the files the
   agents already keep under the home folder and the providers' usage
   endpoints, and computes every percent, colour band and reset string. The
@@ -95,6 +110,10 @@ panel. The preview uses synthetic account data.
   and the layout, runs `herdr-app check` on each mod and rolls back if one
   fails. It refuses to overwrite files it did not install;
   `scripts/herdr-app-install.sh uninstall` removes exactly what it added.
+- **The shortcut is hand-merged.** `app/keys.json` stays in the repo. Install
+  copies mods and the layout only, and uninstall removes only what that
+  manifest recorded. Put the one `layout:agent-usage` entry into the existing
+  Desktop `keys.json`; do not replace the file or another scope.
 - **Copying by hand breaks things.** `mods/agent-usage-tabs/model.js` is a
   symlink to `../agent-usage/model.js` (Herdr loads modules only from the
   mod's own folder, so the installed copy must be a real file; a raw GitHub
@@ -102,7 +121,10 @@ panel. The preview uses synthetic account data.
   files and `app/test-support` are development files and are not installed.
   Without the binary, the panel shows
   `usagebar not found at ~/.local/bin/usagebar` and no toasts arrive.
-- **macOS and Linux only**: `usagebar` has no Windows build.
+- **Windows**: install from Git Bash with Go on `PATH`; the script builds
+  `~/.local/bin/usagebar.exe`, writes `C:/...` paths to `local.json` and copies
+  the real `model.js` when the checkout has no symlinks. File watches split
+  paths on `/` and `\`. There is no prebuilt Windows release binary yet.
 - **The layout is a clone of `main` 0.1.12.** After a Herdr update, diff it
   and `mods/agent-usage-tabs/main.js` against the shipped `layouts/main.json`
   and `mods/tabs/main.js`, then re-apply only the additions listed in Built

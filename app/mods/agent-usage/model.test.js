@@ -5,6 +5,7 @@ import {
   FAMILIES, OPEN_COMMAND, bandColors, fillWidth, emptyTitle, clock, tilde, sourceText, ago, openPanes,
   groupAccounts, groupName, accountTitle, hint, percentWord, shareLine, noDataText, metaText, calloutParts,
   compactName, compactPlaceholder, lowCacheText, emptyStateTitle, footerText, errorText, toastNotifications,
+  usagebarCommand,
 } from "./model.js";
 
 const HOME = "/home/user-1";
@@ -12,6 +13,21 @@ const row = (over = {}) => ({
   providerId: "claude", family: "claude", label: "Claude", profileLabel: "", accountLabel: "", groupLabel: "",
   identity: "", home: "", planType: null, status: "ok", windows: [], source: "claude statusLine cache",
   fetchedAtMs: 0, ...over,
+});
+
+test("usagebarCommand sets the config dir through /usr/bin/env on POSIX", () => {
+  assert.deepEqual(usagebarCommand({ binary: "/opt/usagebar", configDir: "/opt/agent-usage" }, ["collect", "--all"]), {
+    command: "/usr/bin/env",
+    args: ["HERDR_PLUGIN_CONFIG_DIR=/opt/agent-usage", "/opt/usagebar", "collect", "--all"],
+  });
+});
+
+test("usagebarCommand runs a Windows .exe directly with --config-dir", () => {
+  const paths = { binary: "C:/Users/user-1/.local/bin/usagebar.EXE", configDir: "C:/Users/user-1/.config/agent-usage" };
+  assert.deepEqual(usagebarCommand(paths, ["notify", "--json"]), {
+    command: "C:/Users/user-1/.local/bin/usagebar.EXE",
+    args: ["--config-dir", "C:/Users/user-1/.config/agent-usage", "notify", "--json"],
+  });
 });
 
 test("bandColors maps the report bands to theme colours", () => {

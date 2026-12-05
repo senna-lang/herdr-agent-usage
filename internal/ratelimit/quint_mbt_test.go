@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"golang.org/x/sys/unix"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
 const (
@@ -133,7 +133,10 @@ func replayQuintInvocation(t *testing.T, dir string, start int, steps []quintRep
 	})
 	if saveFailed {
 		// Only remove the blocker directory; do not erase a file written by Go.
-		if err := unix.Rmdir(path); err != nil {
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+			t.Fatalf("step %d (%s): state save blocker is not a directory: %v", lastIndex, last.Action, err)
+		}
+		if err := os.Remove(path); err != nil {
 			t.Fatalf("step %d (%s): remove state save blocker: %v", lastIndex, last.Action, err)
 		}
 	}
@@ -212,8 +215,8 @@ func assertQuintReplayLock(t *testing.T, dir string, index int, wantHeld bool) {
 		t.Fatalf("step %d: open replay lock: %v", index, err)
 	}
 	defer lock.Close()
-	err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-	if (wantHeld && !errors.Is(err, unix.EWOULDBLOCK)) || (!wantHeld && err != nil) {
+	err = fsutil.LockExclusive(lock, false)
+	if (wantHeld && !errors.Is(err, fsutil.ErrLockBusy)) || (!wantHeld && err != nil) {
 		t.Fatalf("step %d: flock probe = %v, want held = %t", index, err, wantHeld)
 	}
 }

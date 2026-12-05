@@ -1,0 +1,5 @@
+{
+  "layout:agent-usage": {
+    "ctrl-shift-u": "agent-usage-tabs.open-usage"
+  }
+}

@@ -699,6 +699,27 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   button), and `layouts/agent-usage.json` (a clone of `main` whose
   `panel-body` stack also holds the panel and whose tab bar uses that clone).
   It refuses to install over anything it did not install itself.
+- **Shortcut (opt-in):** `app/keys.json` is a fragment for the Desktop keymap in
+  the herdr-app home (`~/.config/herdr-app/keys.json`, or `$HERDR_APP_HOME/keys.json`).
+  Install and uninstall leave that file alone. Merge only this entry into the
+  existing file; leave every other scope and binding as they are:
+
+  ```json
+  "layout:agent-usage": {
+    "ctrl-shift-u": "agent-usage-tabs.open-usage"
+  }
+  ```
+
+  Before adopting or remapping, check `global`, `terminal`, and
+  `layout:agent-usage`. A terminal binding wins over the layout, and the layout
+  wins over global. If `ctrl-shift-u` is already assigned in any of those
+  sections, keep that binding and use an unused chord for the new entry.
+  With the `agent-usage` layout active, press `Ctrl+Shift+U` from a focused
+  terminal to open the same panel as the Usage button. The shortcut shows the
+  panel when hidden, switches from Files or Changes, and leaves Usage open
+  when pressed again. Delete the entry to remove the shortcut.
+  Bindings in the Herdr TUI config (`~/.config/herdr/config.toml`)
+  stay as they are.
 - **Upgrade failures:** the binary, mods, layout and `local.json` are staged
   before replacing installed files. Previous copies are kept until every mod
   passes `herdr-app check` and the ownership manifest is committed. A command
@@ -722,12 +743,16 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   `[[codex.profiles]]` and friends work unchanged. The panel runs
   `usagebar collect --format v1`; the always-visible tab bar polls
   `usagebar notify --json` even before the Usage panel has been opened
-  ([contract](docs/collect-json-v1.md)). Both set `HERDR_PLUGIN_CONFIG_DIR` to
-  that folder; install seeds it with `[notify] delivery = "external"`.
+  ([contract](docs/collect-json-v1.md)). Both point usagebar at that folder
+  (`HERDR_PLUGIN_CONFIG_DIR` through `/usr/bin/env`, or `--config-dir` on
+  Windows); install seeds it with `[notify] delivery = "external"`.
 - **Claude statusLine (optional, recommended):** it keeps the 5h window fresh.
   Use one command for every Claude config dir; it routes by
   `CLAUDE_CONFIG_DIR` and must see the same config:
   `HERDR_PLUGIN_CONFIG_DIR=$HOME/.config/agent-usage $HOME/.local/bin/usagebar statusline`.
+  On Windows, call `usagebar.exe --config-dir ~/.config/agent-usage statusline`
+  from the statusLine command (a bash script: pipe its stdin to that command and
+  drop the output).
   Without it, Claude limits come from each dir's `.claude.json`.
   **Using both herdr TUI and herdr-app:** a statusLine command pointing at this
   external-delivery config also suppresses Claude's statusLine toasts in the
@@ -735,6 +760,13 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   or point statusLine at the TUI plugin config with `delivery = "herdr"`.
   Different config directories do not provide independent Claude delivery:
   the profile's cache and notification state are shared.
+- **Windows:** run the install script from Git Bash (Git for Windows), with Go
+  and herdr-app on `PATH`. It builds `~/.local/bin/usagebar.exe` and writes
+  `C:/...` paths into `local.json`; the mods run the `.exe` directly with
+  `--config-dir`, since Windows has no `/usr/bin/env` and herdr-app's `exec()`
+  takes no environment. A checkout without symlink support is fine: install
+  copies the target of `agent-usage-tabs/model.js`. The herdr TUI plugin
+  itself remains macOS and Linux only.
 - Config dirs share windows only when the observation proves the same account.
   For Claude, the statusLine bridge records email and organization UUID with
   the windows; both must match the current login. Legacy untagged caches and
