@@ -13,7 +13,8 @@
 #
 # Environment:
 #   HERDR_APP_HOME            herdr-app home (default ~/.config/herdr-app)
-#   AGENT_USAGE_BIN           where the binary goes (default ~/.local/bin/usagebar)
+#   AGENT_USAGE_BIN           where the binary goes (default ~/.local/bin/usagebar,
+#                             ~/.local/bin/usagebar.exe on Windows)
 #   AGENT_USAGE_CONFIG_DIR    usagebar config for the app (default ~/.config/agent-usage);
 #                             config.toml there holds [[claude.profiles]] etc.
 #   AGENT_USAGE_OPEN_COMMAND  command a toast runs to open the panel, only for a
@@ -21,9 +22,30 @@
 #                             mod's default is agent-usage-tabs.open-usage)
 set -euo pipefail
 
+# Windows runs this script in Git Bash (Git for Windows / MSYS2). herdr-app is a
+# native Windows program there: it needs usagebar.exe and C:/... paths in
+# local.json. Cygwin is unsupported. OSTYPE is bash's own (msys in Git Bash):
+# no external command, so a minimal PATH still works. Reject Cygwin before any
+# install, status, or uninstall stage and before any state change.
+case "${OSTYPE:-}" in
+  cygwin*)
+    echo "herdr-app-install: Cygwin is unsupported; use Git Bash (Git for Windows)" >&2
+    exit 1
+    ;;
+esac
+
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app_home="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-bin="${AGENT_USAGE_BIN:-$HOME/.local/bin/usagebar}"
+
+case "${OSTYPE:-}" in
+  msys*) windows=1 ;;
+  *) windows=0 ;;
+esac
+if [[ $windows -eq 1 ]]; then
+  bin="${AGENT_USAGE_BIN:-$HOME/.local/bin/usagebar.exe}"
+else
+  bin="${AGENT_USAGE_BIN:-$HOME/.local/bin/usagebar}"
+fi
 config_dir="${AGENT_USAGE_CONFIG_DIR:-$HOME/.config/agent-usage}"
 manifest="$config_dir/herdr-app-install.manifest"
 
@@ -192,18 +214,44 @@ json_string() {
   printf '"%s"' "$s"
 }
 
+# native_path gives the path as herdr-app sees it: unchanged on macOS and
+# Linux, C:/Users/... (cygpath -m) for a /c/Users/... path on Windows.
+native_path() {
+  if [[ $windows -eq 1 ]] && command -v cygpath >/dev/null; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 # local.json tells the panel where its binary and config are. openCommand is
 # written only when AGENT_USAGE_OPEN_COMMAND is set, for a layout whose tab bar
 # is not agent-usage-tabs; otherwise the mod's own default applies.
 write_local_json() {
   local out="$1/local.json"
   {
-    printf '{\n  "binary": %s,\n  "configDir": %s' "$(json_string "$bin")" "$(json_string "$config_dir")"
+    printf '{\n  "binary": %s,\n  "configDir": %s' "$(json_string "$(native_path "$bin")")" "$(json_string "$(native_path "$config_dir")")"
     if [[ -n "${AGENT_USAGE_OPEN_COMMAND:-}" ]]; then
       printf ',\n  "openCommand": %s' "$(json_string "$AGENT_USAGE_OPEN_COMMAND")"
     fi
     printf '\n}\n'
   } > "$out"
+}
+
+# A checkout without symlink support (Git for Windows' default) holds a link
+# such as mods/agent-usage-tabs/model.js as a text file with the target path,
+# which cp -L copies as is. Replace each such file with its target's contents.
+# Without git (a release tarball) there is nothing to look up; the trailing
+# || true keeps set -E's ERR trap from firing inside the process substitution.
+materialize_links() {
+  local rel="$1" tmp="$2" mode path target
+  command -v git >/dev/null || return 0
+  while read -r mode _ _ path; do
+    [[ "$mode" == 120000 && ! -L "$repo/$path" ]] || continue
+    target="$(dirname "$repo/$path")/$(cat "$repo/$path")"
+    [[ -f "$target" ]] || die "$path links to a missing $target"
+    cp "$target" "$tmp/${path#app/$rel/}"
+  done < <(git -C "$repo" ls-files -s -- "app/$rel" 2>/dev/null || true)
 }
 
 stage_app() {
@@ -216,6 +264,7 @@ stage_app() {
     if [[ -d "$src" ]]; then
       mkdir -p "$tmp"
       cp -RL "$src/." "$tmp/"
+      materialize_links "$rel" "$tmp"
       # herdr-app writes its own gpui-kit.d.ts / jsconfig.json into mod folders;
       # the mods' tests are not part of what gets installed.
       find "$tmp" -type f \( -name gpui-kit.d.ts -o -name jsconfig.json -o -name '*.test.js' \) -delete

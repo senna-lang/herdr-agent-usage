@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"golang.org/x/sys/unix"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
 // TestRunRateLimitCheckWithThresholdsInUsesConfiguredBuckets ensures the
@@ -119,7 +119,7 @@ func TestRunRateLimitCheckWithThresholdsInRecordsBothWindowsBeforeDelivery(t *te
 			t.Fatal(err)
 		}
 		defer func() { _ = lock.Close() }()
-		if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+		if err := fsutil.LockExclusive(lock, false); !errors.Is(err, fsutil.ErrLockBusy) {
 			t.Fatalf("flock during %q delivery = %v, want lock contention", title, err)
 		}
 

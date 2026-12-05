@@ -42,7 +42,7 @@ export function jsonResult(value, code = 0, stderr = "") {
 }
 
 export function parentDir(file) {
-  const i = String(file).lastIndexOf("/");
+  const i = Math.max(String(file).lastIndexOf("/"), String(file).lastIndexOf("\\"));
   return i <= 0 ? String(file) : String(file).slice(0, i);
 }
 
@@ -73,8 +73,9 @@ function chain() {
   return proxy;
 }
 
-// Current panel: exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=...", binary, ...args]).
-// A later host may pass exec(binary, args, { env }). Both are accepted here.
+// POSIX: exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=...", binary, ...args]).
+// Windows: exec("C:/.../usagebar.exe", ["--config-dir", dir, ...args]).
+// A later host may pass exec(binary, args, { env }). All are accepted here.
 export function parseExec(command, args, options = {}) {
   const argv = [command, ...(Array.isArray(args) ? args : args == null ? [] : [args])];
   const env = { ...(options?.env ?? {}) };
@@ -93,6 +94,10 @@ export function parseExec(command, args, options = {}) {
   if (words[0] !== "collect" && words[0] !== "notify" && words.length) {
     binary = words[0];
     cmdArgs = words.slice(1);
+  }
+  if (cmdArgs[0] === "--config-dir") {
+    env.HERDR_PLUGIN_CONFIG_DIR = cmdArgs[1];
+    cmdArgs = cmdArgs.slice(2);
   }
   const sub = cmdArgs.find((w) => w === "collect" || w === "notify") ?? "";
   return { binary, args: cmdArgs, env, sub, raw: { command, args, options } };

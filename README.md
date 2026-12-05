@@ -736,12 +736,16 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   `[[codex.profiles]]` and friends work unchanged. The panel runs
   `usagebar collect --format v1`; the always-visible tab bar polls
   `usagebar notify --json` even before the Usage panel has been opened
-  ([contract](docs/collect-json-v1.md)). Both set `HERDR_PLUGIN_CONFIG_DIR` to
-  that folder; install seeds it with `[notify] delivery = "external"`.
+  ([contract](docs/collect-json-v1.md)). Both point usagebar at that folder
+  (`HERDR_PLUGIN_CONFIG_DIR` through `/usr/bin/env`, or `--config-dir` on
+  Windows); install seeds it with `[notify] delivery = "external"`.
 - **Claude statusLine (optional, recommended):** it keeps the 5h window fresh.
   Use one command for every Claude config dir; it routes by
   `CLAUDE_CONFIG_DIR` and must see the same config:
   `HERDR_PLUGIN_CONFIG_DIR=$HOME/.config/agent-usage $HOME/.local/bin/usagebar statusline`.
+  On Windows, call `usagebar.exe --config-dir ~/.config/agent-usage statusline`
+  from the statusLine command (a bash script: pipe its stdin to that command and
+  drop the output).
   Without it, Claude limits come from each dir's `.claude.json`.
   **Using both herdr TUI and herdr-app:** a statusLine command pointing at this
   external-delivery config also suppresses Claude's statusLine toasts in the
@@ -749,6 +753,13 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   or point statusLine at the TUI plugin config with `delivery = "herdr"`.
   Different config directories do not provide independent Claude delivery:
   the profile's cache and notification state are shared.
+- **Windows:** run the install script from Git Bash (Git for Windows), with Go
+  and herdr-app on `PATH`. It builds `~/.local/bin/usagebar.exe` and writes
+  `C:/...` paths into `local.json`; the mods run the `.exe` directly with
+  `--config-dir`, since Windows has no `/usr/bin/env` and herdr-app's `exec()`
+  takes no environment. A checkout without symlink support is fine: install
+  copies the target of `agent-usage-tabs/model.js`. The herdr TUI plugin
+  itself remains macOS and Linux only.
 - Config dirs share windows only when the observation proves the same account.
   For Claude, the statusLine bridge records email and organization UUID with
   the windows; both must match the current login. Legacy untagged caches and

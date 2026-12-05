@@ -3,7 +3,9 @@
  * files that hold usage snapshots, caches, heartbeats, and lock files.
  *
  * Every plugin-owned state write goes through this file so the permission
- * policy lives in exactly one place.
+ * policy lives in exactly one place. Platform constructors (mkdir and the
+ * same-directory temp file) are the only split; write, close, rename, and
+ * cleanup stay here.
  */
 package fsutil
 
@@ -23,15 +25,15 @@ const (
 // Directories that already exist are left untouched: their mode is never
 // changed, so a user-managed directory keeps its permissions.
 func MkdirPrivate(dir string) error {
-	return os.MkdirAll(dir, PrivateDirMode)
+	return mkdirAllPrivate(dir)
 }
 
 // WritePrivateFile atomically replaces path with data as an owner-only file.
 //
 // The parent directory is created with MkdirPrivate if missing. Data goes to
-// a uniquely named temp file in the same directory (created 0600 regardless
-// of umask), which is then renamed onto path. Two consequences follow from
-// the rename, and callers rely on both:
+// a uniquely named temp file in the same directory (created owner-only
+// regardless of umask), which is then renamed onto path. Two consequences
+// follow from the rename, and callers rely on both:
 //   - An existing permissive regular file at path becomes owner-only on the
 //     next write, without any chmod of the old file.
 //   - A symlink at path is replaced by a regular file rather than followed,
@@ -45,7 +47,7 @@ func WritePrivateFile(path string, data []byte) error {
 		return err
 	}
 	// Same directory as the destination so the rename cannot cross filesystems.
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	tmp, err := createPrivateTemp(dir, "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
@@ -63,11 +65,4 @@ func WritePrivateFile(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
-}
-
-// OpenPrivateExclusive creates path with PrivateFileMode, failing with an
-// error wrapping os.ErrExist when it already exists. It is the primitive
-// behind O_EXCL lock files, so every lock shares the same mode.
-func OpenPrivateExclusive(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, PrivateFileMode)
 }

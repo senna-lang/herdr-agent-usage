@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand, exec, home, appHome, readTextFile, notify, agents } from "herdr";
 // model.js is a link to ../agent-usage/model.js: herdr-app only loads modules inside the mod's own folder, and the installer copies the link as a real file.
-import { openPanes, toastNotifications } from "./model.js";
+import { openPanes, toastNotifications, usagebarCommand } from "./model.js";
 
 // Agent Usage: this clone of the shipped `tabs` mod adds a Usage button for
 // the `usage` child of the panel-body stack (mods/agent-usage), the
@@ -47,7 +47,8 @@ export default class Tabs extends View {
   }
 
   usagebar(args) {
-    return exec("/usr/bin/env", [`HERDR_PLUGIN_CONFIG_DIR=${this.paths.configDir}`, this.paths.binary, ...args]);
+    const { command, args: argv } = usagebarCommand(this.paths, args);
+    return exec(command, argv);
   }
 
   // Single-flight: a tick during an in-flight notify waits for the next one.

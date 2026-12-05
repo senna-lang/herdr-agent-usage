@@ -54,7 +54,9 @@ go build ./...
 ```
 
 CI runs these checks on both Linux and macOS and also runs golangci-lint and
-govulncheck.
+govulncheck. A Windows job builds and vets the tree and tests the
+platform-specific code (file locks, the `--config-dir` flag) that the
+herdr-app panel's `usagebar.exe` depends on.
 
 Pull requests also run [gokaiju](https://github.com/senna-lang/gokaiju) on
 changed Go source lines. Check the `mutation` job log for the summary and
