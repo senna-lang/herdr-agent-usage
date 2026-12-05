@@ -62,6 +62,8 @@ func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions)
 		Label:       label,
 		Source:      "antigravity statusLine",
 		FetchedAtMs: nowMs,
+		// The Google login agy reported in its statusLine payload.
+		Identity: snap.Email,
 	}
 	if snap.PlanTier != "" {
 		plan := snap.PlanTier
