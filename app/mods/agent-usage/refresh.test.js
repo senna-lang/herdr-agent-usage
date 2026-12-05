@@ -45,6 +45,19 @@ function report(filter, extra = {}) {
   };
 }
 
+test("the panel runs a Windows usagebar.exe with --config-dir instead of /usr/bin/env", async () => {
+  const binary = "C:/Users/user-1/.local/bin/usagebar.exe", configDir = "C:/Users/user-1/.config/agent-usage";
+  host.files.set(LOCAL_JSON, JSON.stringify({ binary, configDir }));
+  const view = new Usage();
+  view.init({}, host.cx);
+  await flush();
+  const [collect] = host.pending("collect");
+  assert.ok(collect, `init collect missing: ${host.debug()}`);
+  assert.equal(collect.raw.command, binary);
+  assert.deepEqual(collect.raw.args.slice(0, 3), ["--config-dir", configDir, "collect"]);
+  assert.equal(collect.env.HERDR_PLUGIN_CONFIG_DIR, configDir);
+});
+
 async function startOpenCollect() {
   const view = new Usage();
   view.init({}, host.cx);

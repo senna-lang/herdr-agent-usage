@@ -41,6 +41,43 @@ func TestRunSetup_SeedsAndSnippets(t *testing.T) {
 	}
 }
 
+func TestRunSetup_ProviderPolicy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const secret = "DEADBEEF"
+	cases := []struct {
+		name, config string
+		want         []string
+	}{
+		{"default", "[ui]\n", []string{"[ui] providers: all quota families (default)"}},
+		{"configured", "[ui]\nproviders = [\"codex\", \"claude\"]\n", []string{"[ui] providers: claude, codex"}},
+		{"disabled", "[ui]\nproviders = []\n", []string{"[ui] providers: subscription quotas disabled (empty list)"}},
+		{"invalid", "[ui]\nproviders = [\"claude\", \"" + secret + "\"]\n", []string{"subscription quotas disabled", "[ui] providers has invalid entries at positions 2;"}},
+		{"wrong type", "[ui]\nproviders = \"" + secret + "\"\n", []string{"subscription quotas disabled", "[ui] providers must be an array"}},
+		{"malformed Unicode escape", "[ui]\nproviders = [\"\\U" + secret + "\"]\n", []string{"subscription quotas disabled", "cannot evaluate [ui] providers: invalid TOML at line 2"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pluginDir := t.TempDir()
+			if err := os.WriteFile(PluginConfigPath(pluginDir), []byte(tc.config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			report := RunSetup(SetupOptions{Env: map[string]string{
+				"HERDR_PLUGIN_CONFIG_DIR": pluginDir,
+				"HERDR_CONFIG":            filepath.Join(t.TempDir(), "config.toml"),
+			}})
+			text := strings.Join(report.Lines, "\n")
+			if strings.Contains(text, secret) {
+				t.Error("setup report exposed the config secret")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("missing %q in:\n%s", want, text)
+				}
+			}
+		})
+	}
+}
+
 func TestRunSetup_WriteToast(t *testing.T) {
 	pluginDir := t.TempDir()
 	herdrDir := t.TempDir()

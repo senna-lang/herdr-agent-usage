@@ -7,6 +7,16 @@
 // is another clone (e.g. one combined with other mods).
 export const OPEN_COMMAND = "agent-usage-tabs.open-usage";
 
+// The program and arguments that run usagebar with the panel's config dir.
+// herdr-app's exec() takes no environment, so a POSIX host sets
+// HERDR_PLUGIN_CONFIG_DIR through /usr/bin/env. Windows has no /usr/bin/env:
+// a .exe binary gets usagebar's leading --config-dir flag instead.
+export function usagebarCommand(paths, args) {
+  const { binary, configDir } = paths;
+  if (/\.exe$/i.test(binary)) return { command: binary, args: ["--config-dir", configDir, ...args] };
+  return { command: "/usr/bin/env", args: [`HERDR_PLUGIN_CONFIG_DIR=${configDir}`, binary, ...args] };
+}
+
 // Provider families as usagebar names them; icons from herdr-app's program table.
 export const FAMILIES = {
   claude: { name: "Claude", icon: "icons/claude.svg", tint: false },

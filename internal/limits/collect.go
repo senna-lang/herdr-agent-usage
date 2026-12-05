@@ -70,11 +70,24 @@ type CollectOptions struct {
 	// sharing. Families remains a hard exclusion; unrelated families are not
 	// collected.
 	Only map[string]bool
+
+	// quotaProviders limits both rows and sibling probes to billing-eligible
+	// family/profile pairs (nil = no scoped billing or active-pane filter).
+	quotaProviders map[quotaProvider]bool
 }
 
 // DefaultCollectOptions wires production local collectors (no network), one
 // collector per configured Claude, Codex, Grok, or OpenCode profile.
 func DefaultCollectOptions() CollectOptions {
+	return DefaultCollectOptionsWithFamilies(ResolvedProviderFamilies())
+}
+
+// DefaultCollectOptionsWithFamilies uses an already-resolved quota policy.
+func DefaultCollectOptionsWithFamilies(families map[string]bool) CollectOptions {
+	if families != nil && len(families) == 0 {
+		return CollectOptions{Families: families}
+	}
+
 	profiles := ResolvedClaudeProfiles()
 	multiProfile := len(profiles) > 1
 	claudeCollectors := make([]ClaudeProfileCollector, len(profiles))
@@ -153,7 +166,7 @@ func DefaultCollectOptions() CollectOptions {
 	}
 
 	return CollectOptions{
-		Families: ResolvedProviderFamilies(),
+		Families: families,
 		Claude:   claudeCollectors,
 		Codex:    codexCollectors,
 		Grok:     grokCollectors,
@@ -180,11 +193,10 @@ func DefaultCollectOptions() CollectOptions {
 }
 
 // singleCollectorQuotaSpecs pairs each still-single quota-owning provider
-// id/label with the CollectOptions field carrying its collector. Claude and
-// Codex are omitted because they expand to one collector per configured
-// profile. This list's id set is checked against
-// providers.IDsWithCapability(CapOwnsSubscriptionQuota) minus those profile
-// families by TestSingleCollectorQuotaSpecs_MatchCapabilityRegistrations, so a
+// id/label with the CollectOptions field carrying its collector. Profile
+// families expand to one collector per configured profile instead. The spec
+// IDs are checked against registered single quota owners by
+// TestSingleCollectorQuotaSpecs_MatchCapabilityRegistrations, so a
 // newly registered quota-owning provider that isn't wired here fails that
 // test instead of silently never appearing in the panel.
 var singleCollectorQuotaSpecs = []struct {
@@ -217,11 +229,41 @@ var (
 	grokFamily     = grok.Provider.AgentID()
 )
 
+type quotaProfileSpec struct {
+	family, label string
+	collectors    func(CollectOptions) []ClaudeProfileCollector
+	billingIDs    func(BillingDeps) []string
+}
+
+// One ordered set of profile families drives billing and collection.
+var quotaProfileSpecs = [...]quotaProfileSpec{
+	{claudeFamily, "Claude", func(o CollectOptions) []ClaudeProfileCollector { return o.Claude }, func(d BillingDeps) []string { return d.ClaudeProfileIDs }},
+	{codexFamily, "Codex", func(o CollectOptions) []ClaudeProfileCollector { return o.Codex }, func(d BillingDeps) []string { return d.CodexProfileIDs }},
+	{openCodeFamily, "OpenCode", func(o CollectOptions) []ClaudeProfileCollector { return o.OpenCode }, func(d BillingDeps) []string { return d.OpenCodeProfileIDs }},
+	{grokFamily, "Grok", func(o CollectOptions) []ClaudeProfileCollector { return o.Grok }, func(d BillingDeps) []string { return d.GrokProfileIDs }},
+}
+
+func quotaProfileSpecFor(family string) *quotaProfileSpec {
+	for i := range quotaProfileSpecs {
+		if quotaProfileSpecs[i].family == family {
+			return &quotaProfileSpecs[i]
+		}
+	}
+	return nil
+}
+
 // CollectAllProviderLimits runs collectors by family, preserving configuration
 // order in the report and during sharing, then attaches pane activity.
 // Families skips excluded collectors entirely. Pass DefaultCollectOptions()
 // for production local collectors.
 func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []ProviderLimits {
+	if (opts.Families != nil && len(opts.Families) == 0) || (opts.quotaProviders != nil && len(opts.quotaProviders) == 0) {
+		if opts.Attach != nil {
+			return opts.Attach(nil, nowMs)
+		}
+		return nil
+	}
+
 	collect := func(collector LimitsCollector, id, label string) ProviderLimits {
 		if collector != nil {
 			return collector(cwd, nowMs)
@@ -239,36 +281,26 @@ func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []P
 		pl.Family = family
 		return pl
 	}
+	familyAllowed := func(family string) bool {
+		return opts.Families == nil || opts.Families[family]
+	}
+	quotaAllowed := func(family, id string) bool {
+		return opts.quotaProviders == nil || opts.quotaProviders[quotaProvider{family, id}]
+	}
 	idSelected := func(family, id string) bool {
-		if opts.Families != nil && !opts.Families[family] {
-			return false
+		return (opts.Only == nil || opts.Only[id]) && quotaAllowed(family, id)
+	}
+
+	capacity := len(singleCollectorQuotaSpecs)
+	for _, spec := range quotaProfileSpecs {
+		if familyAllowed(spec.family) {
+			capacity += max(1, len(spec.collectors(opts)))
 		}
-		return opts.Only == nil || opts.Only[id]
 	}
 
-	claudeSpecs := opts.Claude
-	if len(claudeSpecs) == 0 {
-		claudeSpecs = []ClaudeProfileCollector{{ID: claudeFamily, Label: "Claude"}}
-	}
-	codexSpecs := opts.Codex
-	if len(codexSpecs) == 0 {
-		codexSpecs = []CodexProfileCollector{{ID: codexFamily, Label: "Codex"}}
-	}
-	openCodeSpecs := opts.OpenCode
-	if len(openCodeSpecs) == 0 {
-		openCodeSpecs = []OpenCodeProfileCollector{{ID: openCodeFamily, Label: "OpenCode"}}
-	}
-	grokSpecs := opts.Grok
-	if len(grokSpecs) == 0 {
-		grokSpecs = []GrokProfileCollector{{ID: grokFamily, Label: "Grok"}}
-	}
-
-	base := make([]ProviderLimits, 0, len(claudeSpecs)+len(codexSpecs)+len(openCodeSpecs)+len(grokSpecs)+len(singleCollectorQuotaSpecs))
+	base := make([]ProviderLimits, 0, capacity)
 	collectFamily := func(family string, specs []ClaudeProfileCollector) {
-		if opts.Families != nil && !opts.Families[family] {
-			return
-		}
-		if opts.Only == nil {
+		if opts.Only == nil && opts.quotaProviders == nil {
 			for _, spec := range specs {
 				base = append(base, inFamily(family, collect(spec.Collector, spec.ID, spec.Label)))
 			}
@@ -279,34 +311,36 @@ func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []P
 		base = base[:start+len(specs)]
 		hasAccount := false
 		for i, spec := range specs {
-			if opts.Only[spec.ID] {
+			if idSelected(family, spec.ID) {
 				base[start+i] = inFamily(family, collect(spec.Collector, spec.ID, spec.Label))
 				hasAccount = hasAccount || base[start+i].Account != ""
 			}
 		}
-		if hasAccount {
-			for i, spec := range specs {
-				if !opts.Only[spec.ID] {
-					base[start+i] = inFamily(family, collect(spec.Collector, spec.ID, spec.Label))
-				}
-			}
-			return
-		}
 		end := start
 		for i, spec := range specs {
-			if opts.Only[spec.ID] {
+			if idSelected(family, spec.ID) {
 				base[end] = base[start+i]
-				end++
+			} else if hasAccount && quotaAllowed(family, spec.ID) {
+				base[end] = inFamily(family, collect(spec.Collector, spec.ID, spec.Label))
+			} else {
+				continue
 			}
+			end++
 		}
 		base = base[:end]
 	}
-	collectFamily(claudeFamily, claudeSpecs)
-	collectFamily(codexFamily, codexSpecs)
-	collectFamily(openCodeFamily, openCodeSpecs)
-	collectFamily(grokFamily, grokSpecs)
+	for _, spec := range quotaProfileSpecs {
+		if !familyAllowed(spec.family) {
+			continue
+		}
+		collectors := spec.collectors(opts)
+		if len(collectors) == 0 {
+			collectors = []ClaudeProfileCollector{{ID: spec.family, Label: spec.label}}
+		}
+		collectFamily(spec.family, collectors)
+	}
 	for _, spec := range singleCollectorQuotaSpecs {
-		if idSelected(spec.id, spec.id) {
+		if familyAllowed(spec.id) && idSelected(spec.id, spec.id) {
 			base = append(base, inFamily(spec.id, collect(spec.field(opts), spec.id, spec.label)))
 		}
 	}
@@ -315,10 +349,10 @@ func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []P
 		base[i] = expireElapsedWindows(base[i], nowMs)
 	}
 	base = ShareAccountWindows(base)
-	if opts.Only != nil {
-		filtered := make([]ProviderLimits, 0, len(base))
+	if opts.Only != nil || opts.quotaProviders != nil {
+		filtered := base[:0]
 		for _, p := range base {
-			if opts.Only[p.ProviderID] {
+			if idSelected(p.Family, p.ProviderID) {
 				filtered = append(filtered, p)
 			}
 		}

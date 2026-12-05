@@ -14,8 +14,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
@@ -85,21 +83,20 @@ func acquireLock(dir string) (release func(), ok bool) {
 	if err := fsutil.MkdirPrivate(filepath.Dir(path)); err != nil {
 		return nil, false
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, fsutil.PrivateFileMode)
+	f, err := fsutil.OpenPrivateLock(path)
 	if err != nil {
 		return nil, false
 	}
-	fd := int(f.Fd())
 	deadline := time.Now().Add(lockTimeout)
 	for {
-		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		err := fsutil.LockExclusive(f, false)
 		if err == nil {
 			return func() {
-				_ = unix.Flock(fd, unix.LOCK_UN)
+				_ = fsutil.Unlock(f)
 				_ = f.Close()
 			}, true
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+		if !errors.Is(err, fsutil.ErrLockBusy) {
 			_ = f.Close()
 			return nil, false
 		}

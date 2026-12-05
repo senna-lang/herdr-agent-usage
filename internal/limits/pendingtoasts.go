@@ -89,6 +89,9 @@ func CollectPendingToasts(providers []ProviderLimits, nowMs int64, thresholds []
 func collectClaudeToasts(providers []ProviderLimits, profiles []claude.ClaudeProfile, nowMs int64, thresholds []int, percent core.LimitPercent) []PendingToast {
 	var toasts []PendingToast
 	for _, p := range providers {
+		if p.Family != "" && p.Family != claudeFamily {
+			continue
+		}
 		profile, ok := profileByIDIn(profiles, p.ProviderID)
 		if !ok || p.SameAccountAs != "" {
 			continue

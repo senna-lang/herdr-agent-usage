@@ -216,7 +216,7 @@ func captureCollectJSON(t *testing.T, args []string) []byte {
 	defer writer.Close()
 	defer func() { os.Stdout = original }()
 	os.Stdout = writer
-	runCollectJSON(args)
+	runCollectJSON(args, testPluginConfig())
 	writer.Close()
 	raw, err := io.ReadAll(reader)
 	if err != nil {

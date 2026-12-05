@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers"
 )
 
 func TestParsePluginConfigTOML_Defaults(t *testing.T) {
@@ -237,39 +239,95 @@ func TestParsePluginConfigTOML_NotifyDelivery(t *testing.T) {
 	}
 }
 
-// [ui] providers keeps only ids of registered quota providers; typos are
-// reported rather than kept as filters that match nothing.
-func TestParsePluginConfig_ProvidersDropsUnknownIDs(t *testing.T) {
-	cfg := ParsePluginConfigTOML("[ui]\nproviders = [\" Claude \", \"codx\", \"\", \"devin\", \"cursor\"]\n")
-
-	if got := strings.Join(cfg.Providers, ","); got != "claude,devin" {
-		t.Fatalf("Providers = %q, want claude,devin", got)
+func TestParsePluginConfig_ProviderPolicy(t *testing.T) {
+	familyIDs := "quota family IDs (" + strings.Join(providers.IDsWithCapability(providers.CapOwnsSubscriptionQuota), ", ") + ")"
+	cases := []struct {
+		name, raw string
+		disabled  bool
+		wantError string
+	}{
+		{name: "absent UI"},
+		{name: "absent providers", raw: "[ui]\nlimit_percent = \"used\"\n"},
+		{name: "empty", raw: "[ui]\nproviders = []\n", disabled: true},
+		{name: "unknown", raw: "[ui]\nproviders = [\"codx\"]\n", disabled: true, wantError: "invalid entries at positions 1;"},
+		{name: "mixed", raw: "[ui]\nproviders = [\"claude\", \"codx\", \"cursor\"]\n", disabled: true, wantError: "invalid entries at positions 2, 3; use " + familyIDs},
+		{name: "blank", raw: "[ui]\nproviders = [\"\", \"  \"]\n", disabled: true, wantError: "invalid entries at positions 1, 2;"},
+		{name: "profile ID", raw: "[ui]\nproviders = [\"claude-work\"]\n[[claude.profiles]]\nid = \"claude-work\"\nconfig_dir = \"~/.claude-work\"\n", disabled: true, wantError: "not profile IDs"},
+		{name: "not an array", raw: "[ui]\nproviders = \"claude\"\n", disabled: true, wantError: "must be an array of " + familyIDs},
+		{name: "non-string entry", raw: "[ui]\nproviders = [\"claude\", 42]\n", disabled: true, wantError: "invalid entries at positions 2;"},
+		{name: "malformed TOML", raw: "[ui]\nproviders = [\n", disabled: true, wantError: "invalid TOML at line"},
+		{name: "wrong config field type", raw: "[notify]\nenabled = \"yes\"\n", disabled: true, wantError: "invalid config; check TOML syntax and field types"},
 	}
-	// cursor is registered but owns no quota, so it cannot be collected.
-	if got := strings.Join(cfg.UnknownProviders, ","); got != "codx,cursor" {
-		t.Fatalf("UnknownProviders = %q, want codx,cursor", got)
-	}
-
-	if cfg := ParsePluginConfigTOML("[ui]\nlimit_percent = \"used\"\n"); len(cfg.Providers) != 0 || len(cfg.UnknownProviders) != 0 {
-		t.Fatalf("unset providers = %v / %v", cfg.Providers, cfg.UnknownProviders)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := ParsePluginConfigTOML(tc.raw).QuotaPolicy
+			if policy.Disabled() != tc.disabled || policy.Allows("claude") == tc.disabled ||
+				(policy.Families == nil) == tc.disabled || len(policy.Families) != 0 {
+				t.Fatalf("policy = %+v, want disabled = %t", policy, tc.disabled)
+			}
+			if tc.wantError == "" {
+				if policy.Err != nil {
+					t.Fatalf("unexpected error: %v", policy.Err)
+				}
+				return
+			}
+			if policy.Err == nil || !strings.Contains(policy.Err.Error(), "[ui] providers") {
+				t.Fatalf("missing [ui] providers diagnostic: %v", policy.Err)
+			}
+			if !strings.Contains(policy.Err.Error(), tc.wantError) {
+				t.Errorf("diagnostic missing %q: %v", tc.wantError, policy.Err)
+			}
+		})
 	}
 }
 
-func TestProviderListReport(t *testing.T) {
-	if got := providerListReportLines(nil, nil); got != nil {
-		t.Fatalf("unset list must print nothing: %q", got)
+func TestParsePluginConfig_ProviderPolicyUsesFamiliesNotProfiles(t *testing.T) {
+	const raw = `
+[ui]
+limit_percent = "used"
+providers = [" CLAUDE ", "claude"]
+
+[[claude.profiles]]
+id = "personal"
+config_dir = "~/.claude"
+
+[[claude.profiles]]
+id = "work"
+config_dir = "~/.claude-work"
+`
+	cfg := ParsePluginConfigTOML(raw)
+	policy := cfg.QuotaPolicy
+	if policy.Err != nil || policy.Disabled() || len(policy.Families) != 1 ||
+		!policy.Allows("claude") || policy.Allows("work") || policy.Allows("codex") {
+		t.Fatalf("policy = %+v, want only the Claude family", policy)
 	}
-	ok := strings.Join(providerListReportLines([]string{"claude"}, nil), "\n")
-	if !strings.Contains(ok, "ui providers: claude") || strings.Contains(ok, "!") {
-		t.Fatalf("valid list = %q", ok)
+	bad := ParsePluginConfigTOML(strings.Replace(raw, `[" CLAUDE ", "claude"]`, `["claude", 42]`, 1))
+	if !bad.QuotaPolicy.Disabled() || bad.QuotaPolicy.Err == nil {
+		t.Fatalf("bad policy = %+v, want an error and no quota families", bad.QuotaPolicy)
 	}
-	partial := strings.Join(providerListReportLines([]string{"claude"}, []string{"codx"}), "\n")
-	if !strings.Contains(partial, "ignored unknown [ui] providers: codx") || strings.Contains(partial, "every provider") {
-		t.Fatalf("partial = %q", partial)
+	badType := ParsePluginConfigTOML(strings.Replace(raw, `[" CLAUDE ", "claude"]`, `"claude"`, 1))
+	for _, got := range []PluginConfig{cfg, bad, badType} {
+		if got.LimitPercent != core.LimitPercentUsed || len(got.ClaudeProfiles) != 2 ||
+			got.ClaudeProfiles[0].ID != "personal" || got.ClaudeProfiles[1].ID != "work" {
+			t.Fatalf("settings and both configured profiles must be preserved: %+v", got)
+		}
 	}
-	none := strings.Join(providerListReportLines(nil, []string{"codx"}), "\n")
-	if !strings.Contains(none, "every provider is collected") || strings.Contains(none, "ui providers:") {
-		t.Fatalf("all-unknown = %q", none)
+}
+
+func TestParsePluginConfig_ProviderPolicyAcceptsRegistryQuotaFamilies(t *testing.T) {
+	ids := providers.IDsWithCapability(providers.CapOwnsSubscriptionQuota)
+	quoted := make([]string, len(ids))
+	for i, id := range ids {
+		quoted[i] = strconv.Quote(id)
+	}
+	policy := ParsePluginConfigTOML("[ui]\nproviders = [" + strings.Join(quoted, ", ") + "]\n").QuotaPolicy
+	if policy.Err != nil || policy.Disabled() || len(policy.Families) != len(ids) {
+		t.Fatalf("policy = %+v, want all registry quota families %v", policy, ids)
+	}
+	for _, id := range ids {
+		if !policy.Allows(id) {
+			t.Errorf("policy did not allow registered quota family %q", id)
+		}
 	}
 }
 
@@ -313,7 +371,28 @@ func TestLoadPluginConfig_ReadsConfigFile(t *testing.T) {
 	if got := LoadPluginConfig(dir).RemainingThresholds; !reflect.DeepEqual(got, []int{30, 10}) {
 		t.Fatalf("file thresholds = %v, want [30 10]", got)
 	}
-	if got := LoadPluginConfig(t.TempDir()).RemainingThresholds; !reflect.DeepEqual(got, DefaultRemainingThresholds) {
-		t.Fatalf("missing file thresholds = %v, want defaults", got)
+	missing := LoadPluginConfig(t.TempDir())
+	if !reflect.DeepEqual(missing.RemainingThresholds, DefaultRemainingThresholds) {
+		t.Fatalf("missing file thresholds = %v, want defaults", missing.RemainingThresholds)
+	}
+	if policy := missing.QuotaPolicy; policy.Families != nil || policy.Err != nil || !policy.Allows("claude") {
+		t.Fatalf("missing file policy = %+v, want unrestricted quotas", policy)
+	}
+}
+
+func TestLoadPluginConfig_ProviderPolicyRejectsConfigDirectory(t *testing.T) {
+	dir := t.TempDir()
+	path := PluginConfigPath(dir)
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	policy := LoadPluginConfig(dir).QuotaPolicy
+	if !policy.Disabled() || policy.Allows("claude") || policy.Err == nil {
+		t.Fatalf("unreadable file policy = %+v, want an error and no quota families", policy)
+	}
+	for _, want := range []string{"[ui] providers", path} {
+		if !strings.Contains(policy.Err.Error(), want) {
+			t.Errorf("diagnostic missing %q: %v", want, policy.Err)
+		}
 	}
 }

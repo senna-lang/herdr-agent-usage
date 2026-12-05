@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -489,5 +490,93 @@ func review141CopyDir(t *testing.T, src, dst string) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestReview141CygwinUnsupported rejects Cygwin before install, status, or
+// uninstall. Bash overwrites an inherited OSTYPE, so a scratch BASH_ENV file
+// sets OSTYPE=cygwin after bash starts and before the script runs.
+func TestReview141CygwinUnsupported(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is required: %v", err)
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "herdr-app-install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"install", "status", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			review141CygwinRejects(t, bash, script, command)
+		})
+	}
+}
+
+func review141CygwinRejects(t *testing.T, bash, script, command string) {
+	t.Helper()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	appHome := filepath.Join(root, "app")
+	configDir := filepath.Join(root, "config")
+	binDir := filepath.Join(root, "bin")
+	work := filepath.Join(root, "work")
+	tmp := filepath.Join(root, "tmp")
+	pathDir := filepath.Join(root, "path")
+	binPath := filepath.Join(binDir, "usagebar")
+	for _, dir := range []string{home, appHome, configDir, binDir, work, tmp, pathDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The recorded binary is the path uninstall would remove and install would replace.
+	bashEnv := filepath.Join(root, "bash-env.sh")
+	manifest := filepath.Join(configDir, "herdr-app-install.manifest")
+	if err := os.WriteFile(bashEnv, []byte("OSTYPE=cygwin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, []byte(binPath+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("review141-cygwin-sentinel\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := p2UpgradeSnapshot(t, root)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bash, "--noprofile", "--norc", script, command)
+	cmd.Dir = work
+	cmd.Env = []string{
+		"BASH_ENV=" + bashEnv,
+		"HOME=" + home,
+		"TMPDIR=" + tmp,
+		"PATH=" + pathDir,
+		"HERDR_APP_HOME=" + appHome,
+		"AGENT_USAGE_CONFIG_DIR=" + configDir,
+		"AGENT_USAGE_BIN=" + binPath,
+	}
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("installer %s timed out\n%s", command, out)
+	}
+	code := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("run installer: %v\n%s", err, out)
+		}
+		code = exitErr.ExitCode()
+	}
+	if code == 0 {
+		t.Fatalf("cygwin %s exited 0\n%s", command, out)
+	}
+	if !strings.Contains(string(out), "Git Bash (Git for Windows)") {
+		t.Fatalf("cygwin %s output missing Git Bash diagnostic\n%s", command, out)
+	}
+	if strings.Contains(string(out), "no herdr-app home") {
+		t.Fatalf("cygwin %s reached generic preflight\n%s", command, out)
+	}
+	if !reflect.DeepEqual(before, p2UpgradeSnapshot(t, root)) {
+		t.Fatal("scratch tree changed")
 	}
 }

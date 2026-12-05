@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
 func isolateWatch(t *testing.T) {
@@ -195,7 +195,7 @@ func TestReleaseWatchLock_SerializesReclaimAfterOwnershipCheck(t *testing.T) {
 		defer guard.Close()
 		// Nonblocking flock makes this interleaving observable without
 		// depending on goroutine scheduling or a timer.
-		if err := unix.Flock(int(guard.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+		if err := fsutil.LockExclusive(guard, false); !errors.Is(err, fsutil.ErrLockBusy) {
 			t.Fatalf("contender entered between ownership check and unlink: %v", err)
 		}
 	})
@@ -363,6 +363,7 @@ func TestReleaseWatchLock_RemovesOwnedLock(t *testing.T) {
 func TestWatchLockPath_DefaultsAndOverrides(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	t.Setenv("USAGEBAR_STATE_DIR", "")
 	t.Setenv("USAGEBAR_WATCH_LOCK_PATH", "")
 	want := filepath.Join(home, ".claude", "herdr-usagebar", watchLockName)

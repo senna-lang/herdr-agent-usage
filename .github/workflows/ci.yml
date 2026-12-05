@@ -47,6 +47,34 @@ jobs:
             exit 1
           fi
 
+  # Windows runs the herdr-app panel's usagebar.exe. The full suite still
+  # assumes a POSIX home and shell (HOME, /bin/sh fakes, file modes), so this
+  # job builds and vets everything and tests the platform-specific code.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test platform code
+        run: |
+          go test ./internal/fsutil/ -run 'Lock|Touch|Private'
+          go test ./internal/update/ -run 'Watch|Lock'
+          go test ./internal/ratelimit/ ./internal/updatecheck/
+          go test ./cmd/usagebar/ -run 'ConfigDir'
+
   quint:
     runs-on: ubuntu-latest
     timeout-minutes: 5

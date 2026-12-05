@@ -9,9 +9,10 @@
 package setup
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -48,14 +49,8 @@ type PluginConfig struct {
 	SidebarWindows string
 	// SidebarBars adds eight-column bars to the per-window sidebar tokens.
 	SidebarBars bool
-	// Providers is the [ui] providers list: the provider families (agent ids
-	// such as "claude", "codex") to collect and show. Empty means every
-	// provider; hosts may still hide ones not in use.
-	Providers []string
-	// UnknownProviders are the [ui] providers entries that name no
-	// registered provider; they are dropped from Providers and reported by
-	// `usagebar setup`.
-	UnknownProviders []string
+	// QuotaPolicy controls subscription quota collection by provider family.
+	QuotaPolicy QuotaPolicy
 	// ClaudeProfiles are the configured [[claude.profiles]] entries (unresolved).
 	// Empty means the single implicit "claude" profile is synthesized downstream.
 	ClaudeProfiles []claude.ProfileSpec
@@ -64,6 +59,24 @@ type PluginConfig struct {
 	CodexProfiles    []codex.ProfileSpec
 	GrokProfiles     []grok.ProfileSpec
 	OpenCodeProfiles []opencode.ProfileSpec
+}
+
+// QuotaPolicy is the [ui] providers allowlist for subscription quotas.
+type QuotaPolicy struct {
+	// Families is nil for no restriction and nonnil empty to allow nothing.
+	Families map[string]bool
+	// Err explains an invalid or unreadable config. Families is empty on error.
+	Err error
+}
+
+// Allows reports whether the canonical quota family is allowed.
+func (p QuotaPolicy) Allows(family string) bool {
+	return p.Families == nil || p.Families[family]
+}
+
+// Disabled reports whether no subscription quota families are allowed.
+func (p QuotaPolicy) Disabled() bool {
+	return p.Families != nil && len(p.Families) == 0
 }
 
 // DefaultPluginConfig is the seed default.
@@ -124,11 +137,12 @@ type pluginConfigWire struct {
 		Delivery            *string `toml:"delivery"`
 	} `toml:"notify"`
 	UI struct {
-		LimitPercent   *string   `toml:"limit_percent"`
-		CacheDisplay   *bool     `toml:"cache_display"`
-		SidebarWindows *string   `toml:"sidebar_windows"`
-		SidebarBars    *bool     `toml:"sidebar_bars"`
-		Providers      *[]string `toml:"providers"`
+		LimitPercent   *string `toml:"limit_percent"`
+		CacheDisplay   *bool   `toml:"cache_display"`
+		SidebarWindows *string `toml:"sidebar_windows"`
+		SidebarBars    *bool   `toml:"sidebar_bars"`
+		// Validate this field separately so a wrong type does not discard other settings.
+		Providers any `toml:"providers"`
 	} `toml:"ui"`
 	Claude struct {
 		Profiles []profileWire `toml:"profiles"`
@@ -221,6 +235,10 @@ func DefaultPluginConfigTOML(config PluginConfig) string {
 		"# compact shows bare percentages (72%/90%/41%) when space is tight.",
 		`sidebar_windows = "` + NormalizeSidebarWindows(config.SidebarWindows) + `"`,
 		`sidebar_bars = ` + strconv.FormatBool(config.SidebarBars),
+		"# Subscription quotas only: omit providers for all families, or set [] to disable quotas.",
+		"# Use family IDs, not profile IDs; all configured profiles in each family are eligible.",
+		"# Invalid entries disable all quotas. --all skips the open-pane filter, not this list.",
+		`# providers = ["claude", "codex"]`,
 		"",
 		"# Multi-account Claude: uncomment and add one block per account.",
 
@@ -289,8 +307,7 @@ func validThresholds(in []int) ([]int, bool) {
 	return out, true
 }
 
-// ParsePluginConfigTOML decodes the plugin config, falling back to defaults for
-// missing/invalid fields (malformed TOML yields all defaults).
+// ParsePluginConfigTOML decodes config and fails closed for quotas on errors.
 func ParsePluginConfigTOML(raw string) PluginConfig {
 	cfg := PluginConfig{
 		NotifyEnabled:       DefaultPluginConfig.NotifyEnabled,
@@ -302,6 +319,12 @@ func ParsePluginConfigTOML(raw string) PluginConfig {
 
 	var wire pluginConfigWire
 	if _, err := toml.Decode(raw, &wire); err != nil {
+		// TOML errors can contain source text. Report only the structured line number.
+		if parseErr, ok := err.(toml.ParseError); ok && parseErr.Position.Line > 0 {
+			cfg.QuotaPolicy = deniedQuotaPolicy(fmt.Errorf("cannot evaluate [ui] providers: invalid TOML at line %d", parseErr.Position.Line))
+		} else {
+			cfg.QuotaPolicy = deniedQuotaPolicy(errors.New("cannot evaluate [ui] providers: invalid config; check TOML syntax and field types"))
+		}
 		return cfg
 	}
 	if wire.Notify.Enabled != nil {
@@ -325,9 +348,7 @@ func ParsePluginConfigTOML(raw string) PluginConfig {
 	if wire.UI.SidebarWindows != nil {
 		cfg.SidebarWindows = NormalizeSidebarWindows(*wire.UI.SidebarWindows)
 	}
-	if wire.UI.Providers != nil {
-		cfg.Providers, cfg.UnknownProviders = splitProviderIDs(*wire.UI.Providers)
-	}
+	cfg.QuotaPolicy = parseQuotaPolicy(wire.UI.Providers)
 
 	for _, p := range wire.Claude.Profiles {
 		cfg.ClaudeProfiles = append(cfg.ClaudeProfiles, claude.ProfileSpec{
@@ -353,23 +374,39 @@ func ParsePluginConfigTOML(raw string) PluginConfig {
 	return cfg
 }
 
-// splitProviderIDs normalizes a [ui] providers list and separates the ids that
-// name a provider with its own quota from the ones that name nothing. A typo
-// must not silently hide a provider, so unknown ids are returned for the setup
-// report instead of being kept as filters that match nothing.
-func splitProviderIDs(ids []string) (known, unknown []string) {
-	valid := providers.IDsWithCapability(providers.CapOwnsSubscriptionQuota)
-	for _, id := range ids {
-		id = strings.ToLower(strings.TrimSpace(id))
-		switch {
-		case id == "":
-		case slices.Contains(valid, id):
-			known = append(known, id)
-		default:
-			unknown = append(unknown, id)
-		}
+func deniedQuotaPolicy(err error) QuotaPolicy {
+	return QuotaPolicy{Families: map[string]bool{}, Err: err}
+}
+
+func parseQuotaPolicy(raw any) QuotaPolicy {
+	if raw == nil {
+		return QuotaPolicy{}
 	}
-	return known, unknown
+	ids, ok := raw.([]any)
+	if !ok {
+		return deniedQuotaPolicy(fmt.Errorf("[ui] providers must be an array of quota family IDs (%s)", quotaFamilyIDList()))
+	}
+	families := make(map[string]bool, len(ids))
+	var invalid []string
+	for i, value := range ids {
+		if id, ok := value.(string); ok {
+			id = strings.ToLower(strings.TrimSpace(id))
+			if providers.ProviderHasCapability(id, providers.CapOwnsSubscriptionQuota) {
+				families[id] = true
+				continue
+			}
+		}
+		invalid = append(invalid, strconv.Itoa(i+1))
+	}
+	if len(invalid) != 0 {
+		return deniedQuotaPolicy(fmt.Errorf("[ui] providers has invalid entries at positions %s; use quota family IDs (%s), not profile IDs",
+			strings.Join(invalid, ", "), quotaFamilyIDList()))
+	}
+	return QuotaPolicy{Families: families}
+}
+
+func quotaFamilyIDList() string {
+	return strings.Join(providers.IDsWithCapability(providers.CapOwnsSubscriptionQuota), ", ")
 }
 
 // SeedPluginConfigIfMissing writes default config.toml when missing; returns true if created.
@@ -434,11 +471,17 @@ func ResolveOpenCodeProfiles(env map[string]string) []opencode.OpenCodeProfile {
 	return opencode.ResolveProfiles(cfg.OpenCodeProfiles, env, home)
 }
 
-// LoadPluginConfig loads config.toml or returns defaults.
+// LoadPluginConfig loads config.toml. Missing files use defaults; other read
+// errors keep the defaults for other settings but disable subscription quotas.
 func LoadPluginConfig(configDir string) PluginConfig {
 	path := PluginConfigPath(configDir)
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if !os.IsNotExist(err) {
+			cfg := DefaultPluginConfig
+			cfg.QuotaPolicy = deniedQuotaPolicy(fmt.Errorf("cannot read config for [ui] providers: %w", err))
+			return cfg
+		}
 		return DefaultPluginConfig
 	}
 	return ParsePluginConfigTOML(string(raw))

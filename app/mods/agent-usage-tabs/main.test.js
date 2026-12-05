@@ -1,4 +1,5 @@
-// Tabs owns toast polling (review blocker 1). Runs the real tabs mod.
+// Tabs owns toast polling (review blocker 1) and the open-usage command that
+// shows the Usage panel. Runs the real tabs mod.
 // node --experimental-vm-modules --test 'app/**/*.test.js'
 import { test, before, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -49,6 +50,48 @@ async function boot() {
   return view;
 }
 
+function sidePanel(layout) {
+  const panel = layout.children.find((node) => node.id === "panel");
+  const body = layout.children.find((node) => node.id === "panel-body");
+  return { hidden: panel?.hidden, active: body?.active };
+}
+
+// The keymap names agent-usage-tabs.open-usage; this mod's nextCommand loop
+// receives the unprefixed command.
+async function showUsage(start) {
+  host.layout = layoutWith(start);
+  await boot();
+  host.deliverCommand("open-usage");
+  await flush();
+  return sidePanel(host.layout);
+}
+
+test("open-usage shows Usage when the panel starts hidden", async () => {
+  const panel = await showUsage({ panelHidden: true, active: "files" });
+  assert.deepEqual(panel, { hidden: false, active: "usage" });
+});
+
+test("open-usage selects Usage when Files is showing", async () => {
+  const panel = await showUsage({ panelHidden: false, active: "files" });
+  assert.deepEqual(panel, { hidden: false, active: "usage" });
+});
+
+test("open-usage selects Usage when Changes is showing", async () => {
+  const panel = await showUsage({ panelHidden: false, active: "changes" });
+  assert.deepEqual(panel, { hidden: false, active: "usage" });
+});
+
+test("open-usage leaves Usage visible when it is already selected", async () => {
+  host.layout = layoutWith({ panelHidden: false, active: "usage" });
+  await boot();
+  host.deliverCommand("open-usage");
+  await flush();
+  assert.deepEqual(sidePanel(host.layout), { hidden: false, active: "usage" });
+  host.deliverCommand("open-usage");
+  await flush();
+  assert.deepEqual(sidePanel(host.layout), { hidden: false, active: "usage" });
+});
+
 test("tabs posts a due notify --json toast at init without opening Usage", async () => {
   await boot();
   const [call] = host.pending("notify");
@@ -96,6 +139,17 @@ test("tabs loads usagebar paths from the panel local.json", async () => {
   assert.ok(call, `init poll missing: ${host.debug()}`);
   assert.equal(call.binary, "/opt/usagebar");
   assert.equal(call.env.HERDR_PLUGIN_CONFIG_DIR, "/opt/agent-usage");
+});
+
+test("tabs runs a Windows usagebar.exe with --config-dir instead of /usr/bin/env", async () => {
+  const binary = "C:/Users/user-1/.local/bin/usagebar.exe", configDir = "C:/Users/user-1/.config/agent-usage";
+  host.files.set(LOCAL_JSON, JSON.stringify({ binary, configDir }));
+  await boot();
+  const [call] = host.pending("notify");
+  assert.ok(call, `init poll missing: ${host.debug()}`);
+  assert.equal(call.raw.command, binary);
+  assert.deepEqual(call.raw.args.slice(0, 3), ["--config-dir", configDir, "notify"]);
+  assert.equal(call.env.HERDR_PLUGIN_CONFIG_DIR, configDir);
 });
 
 test("tabs falls back to the panel default paths when local.json is missing", async () => {

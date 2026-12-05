@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
+	"github.com/senna-lang/herdr-agent-usage/internal/setup"
 )
 
 // isolateHostEnv points every config, state and history path at temp dirs,
@@ -68,6 +69,10 @@ func isolateHostEnv(t *testing.T, configTOML string, usedPercent int) (herdrCall
 	return herdrCalled
 }
 
+func testPluginConfig() setup.PluginConfig {
+	return setup.LoadPluginConfig(setup.ResolvePluginConfigDir(environment()))
+}
+
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
@@ -106,9 +111,9 @@ func TestChildEntry(t *testing.T) {
 	}
 	switch name {
 	case "notify-json":
-		runNotifyJSON(args)
+		runNotifyJSON(args, testPluginConfig())
 	case "collect-json":
-		runCollectJSON(args)
+		runCollectJSON(args, testPluginConfig())
 	}
 	os.Exit(0)
 }
@@ -162,7 +167,7 @@ func TestRunNotifyHonoursDeliveryMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			herdrCalled := isolateHostEnv(t, tc.config, 85)
-			runNotify()
+			runNotify(testPluginConfig())
 			if got := fileExists(herdrCalled); got != tc.wantHerdr {
 				t.Fatalf("herdr queried=%v, want %v", got, tc.wantHerdr)
 			}
@@ -173,7 +178,7 @@ func TestRunNotifyHonoursDeliveryMode(t *testing.T) {
 func TestRunNotifyJSONDisabledPrintsAnEmptyList(t *testing.T) {
 	herdrCalled := isolateHostEnv(t, "[notify]\nenabled = false\n", 85)
 
-	raw := captureStdout(t, func() { runNotifyJSON([]string{"--panes", claudePaneJSON}) })
+	raw := captureStdout(t, func() { runNotifyJSON([]string{"--panes", claudePaneJSON}, testPluginConfig()) })
 
 	report := decodePendingToasts(t, raw)
 	if report.Version != limits.CollectReportVersion || report.Toasts == nil || len(report.Toasts) != 0 {
@@ -190,7 +195,7 @@ func TestRunNotifyJSONDisabledPrintsAnEmptyList(t *testing.T) {
 func TestRunNotifyJSONReturnsDueToastsFromSuppliedPanes(t *testing.T) {
 	isolateHostEnv(t, "[notify]\nenabled = true\ndelivery = \"external\"\n", 85)
 
-	raw := captureStdout(t, func() { runNotifyJSON([]string{"--panes", claudePaneJSON}) })
+	raw := captureStdout(t, func() { runNotifyJSON([]string{"--panes", claudePaneJSON}, testPluginConfig()) })
 
 	report := decodePendingToasts(t, raw)
 	if len(report.Toasts) != 1 || report.Toasts[0].ProviderID != "claude" || report.Toasts[0].Bucket != 20 {
@@ -203,7 +208,7 @@ func TestRunNotifyJSONBillingGate(t *testing.T) {
 	isolateHostEnv(t, "[notify]\nenabled = true\ndelivery = \"external\"\n", 85)
 	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1")
 
-	raw := captureStdout(t, func() { runNotifyJSON([]string{"--panes", claudePaneJSON}) })
+	raw := captureStdout(t, func() { runNotifyJSON([]string{"--panes", claudePaneJSON}, testPluginConfig()) })
 
 	if report := decodePendingToasts(t, raw); len(report.Toasts) != 0 {
 		t.Fatalf("pay-as-you-go setup got toasts: %s", raw)
@@ -234,7 +239,7 @@ func TestRunCollectJSONRejectsUnknownFormat(t *testing.T) {
 func TestRunCollectJSONV1EndToEnd(t *testing.T) {
 	isolateHostEnv(t, "", 32)
 
-	raw := captureStdout(t, func() { runCollectJSON([]string{"--all", "--quotas-only", "--format", "v1"}) })
+	raw := captureStdout(t, func() { runCollectJSON([]string{"--all", "--quotas-only", "--format", "v1"}, testPluginConfig()) })
 
 	var report limits.CollectReport
 	if err := json.Unmarshal(raw, &report); err != nil {

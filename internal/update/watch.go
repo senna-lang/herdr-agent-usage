@@ -12,13 +12,13 @@
 package update
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -45,12 +45,12 @@ func WatchAlreadyRunning(now time.Time) bool {
 // The guard file is never removed: all watchers must lock the same inode
 // while checking or replacing the lock path.
 func withWatchLockGuard(path string, action func()) bool {
-	guard, err := os.OpenFile(path+".guard", os.O_CREATE|os.O_RDWR, fsutil.PrivateFileMode)
+	guard, err := fsutil.OpenPrivateLock(path + ".guard")
 	if err != nil {
 		return false
 	}
 	defer guard.Close()
-	if err := unix.Flock(int(guard.Fd()), unix.LOCK_EX); err != nil {
+	if err := fsutil.LockExclusive(guard, true); err != nil {
 		return false
 	}
 	action()
@@ -91,8 +91,7 @@ func touchWatchLock(f *os.File, now time.Time) {
 	if f == nil {
 		return
 	}
-	tv := unix.NsecToTimeval(now.UnixNano())
-	_ = unix.Futimes(int(f.Fd()), []unix.Timeval{tv, tv})
+	_ = fsutil.TouchFile(f, now)
 }
 
 // ownsWatchLock is true while the lock path still names the file this
@@ -155,10 +154,10 @@ func beatWatchLock(f *os.File) func() {
 	}
 }
 
-func collectWatchProviders(cwd *string, nowMs int64) []limits.ProviderLimits {
-	opts := limits.DefaultCollectOptions()
+func collectWatchProviders(cwd *string, nowMs int64, families map[string]bool) []limits.ProviderLimits {
+	opts := limits.DefaultCollectOptionsWithFamilies(families)
 	snaps, panesOK := ListOpenPaneSnapshots()
-	opts.Only = limits.BillingProviderFilter(snaps, panesOK, limits.DefaultBillingDeps())
+	opts.FilterQuotaProviders(snaps, panesOK, false)
 	return limits.CollectAllProviderLimits(cwd, nowMs, opts)
 }
 
@@ -172,6 +171,7 @@ type watchLoop struct {
 	now     func() time.Time
 	sleep   func(time.Duration)
 	stop    <-chan struct{}
+	refresh func()
 	skip    func(time.Time) bool
 	tick    func()
 	acquire func(time.Time) (*os.File, bool)
@@ -200,6 +200,9 @@ func (w watchLoop) run() {
 		now := w.now()
 		if w.touch != nil {
 			w.touch(lock, now)
+		}
+		if w.refresh != nil {
+			w.refresh()
 		}
 		if w.skip != nil && w.skip(now) {
 			return true
@@ -248,6 +251,8 @@ func RunWatch(cwd *string, now func() time.Time, sleep func(time.Duration), stop
 	if sleep == nil {
 		sleep = time.Sleep
 	}
+	var families map[string]bool
+	var lastPolicyError string
 	watchLoop{
 		now:     now,
 		sleep:   sleep,
@@ -258,10 +263,20 @@ func RunWatch(cwd *string, now func() time.Time, sleep func(time.Duration), stop
 		touch:   touchWatchLock,
 		owns:    ownsWatchLock,
 		beat:    beatWatchLock,
+		refresh: func() {
+			policy := limits.ResolvedQuotaPolicy()
+			families = policy.Families
+			if policy.Err == nil {
+				lastPolicyError = ""
+			} else if message := policy.Err.Error(); message != lastPolicyError {
+				fmt.Fprintf(os.Stderr, "usagebar watch: %s\n", message)
+				lastPolicyError = message
+			}
+		},
 		tick: func() {
 			tickNow := now()
 			nowMs := tickNow.UnixMilli()
-			PublishCollectedLimits(collectWatchProviders(cwd, nowMs), nowMs)
+			PublishCollectedLimits(collectWatchProviders(cwd, nowMs, families), nowMs)
 			PublishOpenPaneCaches(tickNow)
 		},
 	}.run()

@@ -61,6 +61,10 @@ type PaneActivityDeps struct {
 	// ResolvePaneProvider attributes a pane to a provider id. nil defaults to
 	// defaultPaneProviderResolver (today's single-Claude-profile behavior).
 	ResolvePaneProvider PaneProviderResolver
+
+	quotaResolve func(OpenPaneSnapshot) (quotaProvider, bool)
+	quotaTokens  func(quotaProvider, OpenPaneSnapshot, int64, int64) float64
+	quotaTotal   func(quotaProvider, int64, int64) float64
 }
 
 // AttachPaneActivity attaches paneActivity by combining open panes with each provider's limits.
@@ -70,26 +74,37 @@ func AttachPaneActivity(
 	nowMs int64,
 	deps PaneActivityDeps,
 ) []ProviderLimits {
+	if len(providers) == 0 {
+		return providers
+	}
 	resolve := deps.ResolvePaneProvider
 	if resolve == nil {
 		resolve = defaultPaneProviderResolver
 	}
 	// Resolve each pane once (not once per provider): a claude-family resolver
 	// may scan disk, so this keeps cost O(panes) instead of O(providers*panes).
-	paneProviderID := make(map[string]string, len(openPanes))
+	paneProvider := make(map[string]quotaProvider, len(openPanes))
 	for _, pane := range openPanes {
-		if id, ok := resolve(pane); ok {
-			paneProviderID[pane.PaneID] = id
+		if deps.quotaResolve != nil {
+			if provider, ok := deps.quotaResolve(pane); ok {
+				paneProvider[pane.PaneID] = provider
+			}
+		} else if id, ok := resolve(pane); ok {
+			paneProvider[pane.PaneID] = quotaProvider{id: id}
 		}
 	}
 
 	out := make([]ProviderLimits, len(providers))
 	for i, p := range providers {
 		out[i] = p
+		provider := quotaProvider{id: p.ProviderID}
+		if deps.quotaResolve != nil {
+			provider.family = p.Family
+		}
 
 		var panesForProvider []OpenPaneSnapshot
 		for _, pane := range openPanes {
-			if paneProviderID[pane.PaneID] == p.ProviderID {
+			if attributed, ok := paneProvider[pane.PaneID]; ok && attributed == provider {
 				panesForProvider = append(panesForProvider, pane)
 			}
 		}
@@ -108,7 +123,9 @@ func AttachPaneActivity(
 		rawRows := make([]PaneTokenRow, len(panesForProvider))
 		for j, pane := range panesForProvider {
 			tokens := 0.0
-			if deps.TokensForPane != nil {
+			if deps.quotaTokens != nil {
+				tokens = deps.quotaTokens(provider, pane, startMs, endMs)
+			} else if deps.TokensForPane != nil {
 				tokens = deps.TokensForPane(p.ProviderID, pane, startMs, endMs)
 			}
 			rawRows[j] = PaneTokenRow{PaneID: pane.PaneID, Label: pane.Label, Tokens: tokens}
@@ -116,7 +133,9 @@ func AttachPaneActivity(
 		rows := DisambiguateLabels(rawRows)
 
 		providerTotal := 0.0
-		if deps.TotalTokensForProvider != nil {
+		if deps.quotaTotal != nil {
+			providerTotal = deps.quotaTotal(provider, startMs, endMs)
+		} else if deps.TotalTokensForProvider != nil {
 			providerTotal = deps.TotalTokensForProvider(p.ProviderID, startMs, endMs)
 		}
 		totalTokens, panes := ComputeSharesWithOther(rows, providerTotal)
