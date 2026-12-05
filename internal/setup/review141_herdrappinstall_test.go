@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -510,6 +511,62 @@ func TestReview141CygwinUnsupported(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			review141CygwinRejects(t, bash, script, command)
 		})
+	}
+}
+
+// TestReview141GitBashReportingCygwinIsWindows covers Git for Windows builds
+// whose bash reports OSTYPE=cygwin (2.56: x86_64-pc-cygwin). The MSYS2 runtime
+// always sets MSYSTEM there, so the installer treats it as Git Bash, not
+// Cygwin: status runs and names the Windows binary.
+func TestReview141GitBashReportingCygwinIsWindows(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is required: %v", err)
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "herdr-app-install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	work := filepath.Join(root, "work")
+	pathDir := filepath.Join(root, "path")
+	for _, dir := range []string{home, work, pathDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bashEnv := filepath.Join(root, "bash-env.sh")
+	if err := os.WriteFile(bashEnv, []byte("OSTYPE=cygwin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bash, "--noprofile", "--norc", script, "status")
+	cmd.Dir = work
+	cmd.Env = []string{
+		"BASH_ENV=" + bashEnv,
+		"MSYSTEM=UCRT64",
+		"HOME=" + home,
+		"PATH=" + pathDir,
+		"HERDR_APP_HOME=" + filepath.Join(root, "app"),
+		"AGENT_USAGE_CONFIG_DIR=" + filepath.Join(root, "config"),
+	}
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("installer status timed out\n%s", out)
+	}
+	if err != nil {
+		t.Fatalf("Git Bash status failed: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "Cygwin is unsupported") {
+		t.Fatalf("Git Bash was rejected as Cygwin\n%s", out)
+	}
+	// Git Bash may print HOME in its own /tmp/... or /c/... form, so match the
+	// default binary's suffix rather than the native path.
+	if !regexp.MustCompile(`(?m)^binary:\s+\S*/\.local/bin/usagebar\.exe\s*$`).Match(out) {
+		t.Fatalf("status output missing the Windows binary usagebar.exe\n%s", out)
 	}
 }
 
