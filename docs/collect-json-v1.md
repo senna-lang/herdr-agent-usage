@@ -90,6 +90,10 @@ Adding fields is compatible. Renaming or removing one bumps `version`.
 ```
 
 `account` is an opaque, provider-scoped identity, not an email to display.
+For Antigravity, `identity` includes the login email from the selected
+statusLine snapshot when present. It is included without extra configuration
+and is never used as the account join key.
+
 Claude sharing requires email and organization UUID recorded alongside the
 statusLine observation and matching the current login. Untagged caches,
 native utilization and borrowed readings without organization provenance stay

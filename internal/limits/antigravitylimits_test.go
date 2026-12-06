@@ -29,6 +29,7 @@ func TestCollectAntigravityLimits_ReadsFreshestSnapshot(t *testing.T) {
 	if err := antigravity.WriteSnapshot(dir, antigravity.Snapshot{
 		SessionID: "a",
 		PlanTier:  "Antigravity Starter Quota",
+		Email:     "dev@example.com",
 		Quota: map[string]antigravity.QuotaWindow{
 			"gemini-weekly": {RemainingFraction: 0.75, ResetTime: "2026-09-22T10:06:55Z"},
 			"3p-weekly":     {RemainingFraction: 1, ResetTime: "2026-09-22T10:11:18Z"},
@@ -44,6 +45,9 @@ func TestCollectAntigravityLimits_ReadsFreshestSnapshot(t *testing.T) {
 	}
 	if got.PlanType == nil || *got.PlanType != "Antigravity Starter Quota" {
 		t.Fatalf("PlanType = %v", got.PlanType)
+	}
+	if got.Identity != "dev@example.com" {
+		t.Fatalf("Identity = %q, want the snapshot's email", got.Identity)
 	}
 	if got.Primary == nil || got.Primary.UsedPercentage != 25 {
 		t.Fatalf("Primary (gemini-weekly) = %+v", got.Primary)

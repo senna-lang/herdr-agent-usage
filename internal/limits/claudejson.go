@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/planlabels"
@@ -59,6 +58,18 @@ func WindowFromUtilization(utilization *float64, resetsAtISO *string, windowMinu
 
 // ProviderLimitsFromClaudeJSON builds ProviderLimits from a ~/.claude.json body.
 func ProviderLimitsFromClaudeJSON(rawJSON string, nowMs int64) *ProviderLimits {
+	limits, _ := limitsAndPlanFromClaudeJSON([]byte(rawJSON), nowMs)
+	return limits
+}
+
+func limitsAndPlanFromClaudeJSON(rawJSON []byte, nowMs int64) (*ProviderLimits, *string) {
+	// Account metadata is valid independently of whether native windows
+	// exist or decode. A malformed plan still invalidates the native
+	// candidate, as in the original combined decode.
+	plan, ok := claudePlanFromJSON(rawJSON)
+	if !ok {
+		return nil, nil
+	}
 	var parsed struct {
 		CachedUsageUtilization *struct {
 			FetchedAtMs *float64 `json:"fetchedAtMs"`
@@ -67,21 +78,13 @@ func ProviderLimitsFromClaudeJSON(rawJSON string, nowMs int64) *ProviderLimits {
 				SevenDay *utilizationWindow `json:"seven_day"`
 			} `json:"utilization"`
 		} `json:"cachedUsageUtilization"`
-		OAuthAccount *struct {
-			OrganizationType *string `json:"organizationType"`
-			// The real key is singular; the plural stays as a legacy fallback.
-			OrganizationRateLimitTier  *string `json:"organizationRateLimitTier"`
-			OrganizationRateLimitTiers *string `json:"organizationRateLimitTiers"`
-			UserRateLimitTier          *string `json:"userRateLimitTier"`
-			SeatTier                   *string `json:"seatTier"`
-		} `json:"oauthAccount"`
 	}
-	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
-		return nil
+	if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+		return nil, plan
 	}
 	cache := parsed.CachedUsageUtilization
 	if cache == nil || cache.Utilization == nil {
-		return nil
+		return nil, plan
 	}
 	var primary, secondary *LimitWindow
 	if cache.Utilization.FiveHour != nil {
@@ -91,28 +94,8 @@ func ProviderLimitsFromClaudeJSON(rawJSON string, nowMs int64) *ProviderLimits {
 		secondary = WindowFromUtilization(cache.Utilization.SevenDay.Utilization, cache.Utilization.SevenDay.ResetsAt, 10080)
 	}
 	if primary == nil && secondary == nil {
-		return nil
+		return nil, plan
 	}
-
-	var org, tier *string
-	if parsed.OAuthAccount != nil {
-		if parsed.OAuthAccount.OrganizationType != nil {
-			org = parsed.OAuthAccount.OrganizationType
-		} else {
-			org = parsed.OAuthAccount.SeatTier
-		}
-		// Most specific first: per-user tier, then org tier (singular is the
-		// real key), then the legacy plural spelling.
-		switch {
-		case parsed.OAuthAccount.UserRateLimitTier != nil:
-			tier = parsed.OAuthAccount.UserRateLimitTier
-		case parsed.OAuthAccount.OrganizationRateLimitTier != nil:
-			tier = parsed.OAuthAccount.OrganizationRateLimitTier
-		default:
-			tier = parsed.OAuthAccount.OrganizationRateLimitTiers
-		}
-	}
-	plan := planlabels.ClaudePlanLabel(org, tier)
 
 	fetchedAtMs := nowMs
 	if cache.FetchedAtMs != nil && !math.IsNaN(*cache.FetchedAtMs) {
@@ -131,7 +114,44 @@ func ProviderLimitsFromClaudeJSON(rawJSON string, nowMs int64) *ProviderLimits {
 	if ageMin > 120 {
 		markStale(&out, ageMin)
 	}
-	return &out
+	return &out, plan
+}
+
+func claudePlanFromJSON(rawJSON []byte) (plan *string, ok bool) {
+	var parsed struct {
+		OAuthAccount *struct {
+			OrganizationType *string `json:"organizationType"`
+			// The real key is singular; the plural stays as a legacy fallback.
+			OrganizationRateLimitTier  *string `json:"organizationRateLimitTier"`
+			OrganizationRateLimitTiers *string `json:"organizationRateLimitTiers"`
+			UserRateLimitTier          *string `json:"userRateLimitTier"`
+			SeatTier                   *string `json:"seatTier"`
+		} `json:"oauthAccount"`
+	}
+	if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+		return nil, false
+	}
+	account := parsed.OAuthAccount
+	if account == nil {
+		return nil, true
+	}
+
+	org := account.OrganizationType
+	if org == nil {
+		org = account.SeatTier
+	}
+	// Most specific first: per-user tier, then org tier (singular is the
+	// real key), then the legacy plural spelling.
+	var tier *string
+	switch {
+	case account.UserRateLimitTier != nil:
+		tier = account.UserRateLimitTier
+	case account.OrganizationRateLimitTier != nil:
+		tier = account.OrganizationRateLimitTier
+	default:
+		tier = account.OrganizationRateLimitTiers
+	}
+	return planlabels.ClaudePlanLabel(org, tier), true
 }
 
 // CollectClaudeLimitsFromJSON reads path and parses limits.
@@ -140,7 +160,8 @@ func CollectClaudeLimitsFromJSON(nowMs int64, path string) *ProviderLimits {
 	if err != nil {
 		return nil
 	}
-	return ProviderLimitsFromClaudeJSON(string(raw), nowMs)
+	limits, _ := limitsAndPlanFromClaudeJSON(raw, nowMs)
+	return limits
 }
 
 // AccountEmailFromJSON extracts oauthAccount.emailAddress from a
@@ -148,12 +169,16 @@ func CollectClaudeLimitsFromJSON(nowMs int64, path string) *ProviderLimits {
 // Claude profiles that share no explicit label, by the account actually
 // logged into each one.
 func AccountEmailFromJSON(rawJSON string) (string, bool) {
+	return accountEmailFromJSON([]byte(rawJSON))
+}
+
+func accountEmailFromJSON(rawJSON []byte) (string, bool) {
 	var parsed struct {
 		OAuthAccount *struct {
 			EmailAddress *string `json:"emailAddress"`
 		} `json:"oauthAccount"`
 	}
-	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+	if err := json.Unmarshal(rawJSON, &parsed); err != nil {
 		return "", false
 	}
 	if parsed.OAuthAccount == nil || parsed.OAuthAccount.EmailAddress == nil || *parsed.OAuthAccount.EmailAddress == "" {
@@ -168,35 +193,32 @@ func AccountEmailFromJSONPath(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return AccountEmailFromJSON(string(raw))
+	return accountEmailFromJSON(raw)
 }
 
-// claudeLoginIdentity is a complete Claude login: email and organizationUuid
-// both present. Either alone is not an account. The email is returned as
-// written; the join key lowercases it.
-func claudeLoginIdentity(path string) (email, org string, ok bool) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return "", "", false
-	}
+// claudeLoginFromJSON returns the login fields as written, without depending
+// on optional plan fields. A complete identity requires both nonblank values.
+func claudeLoginFromJSON(rawJSON []byte) (email, org string) {
 	var parsed struct {
 		OAuthAccount *struct {
 			EmailAddress     *string `json:"emailAddress"`
 			OrganizationUUID *string `json:"organizationUuid"`
 		} `json:"oauthAccount"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.OAuthAccount == nil {
-		return "", "", false
+	if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+		// Borrowing only uses email, even if the organization is malformed.
+		email, _ = accountEmailFromJSON(rawJSON)
+		return email, ""
 	}
-	if parsed.OAuthAccount.EmailAddress == nil || parsed.OAuthAccount.OrganizationUUID == nil {
-		return "", "", false
+	if account := parsed.OAuthAccount; account != nil {
+		if account.EmailAddress != nil {
+			email = *account.EmailAddress
+		}
+		if account.OrganizationUUID != nil {
+			org = *account.OrganizationUUID
+		}
 	}
-	email = strings.TrimSpace(*parsed.OAuthAccount.EmailAddress)
-	org = strings.TrimSpace(*parsed.OAuthAccount.OrganizationUUID)
-	if email == "" || org == "" {
-		return "", "", false
-	}
-	return email, org, true
+	return email, org
 }
 
 // markStale records that out's windows were observed ageMin minutes ago,
