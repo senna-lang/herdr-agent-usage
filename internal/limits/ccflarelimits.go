@@ -45,7 +45,6 @@ const (
 	// valid JSON and surfaces as "invalid response".
 	ccflareMaxBodyBytes = 4 << 20
 
-	ccflareFamily     = "claude"
 	ccflareSource     = "ccflare"
 	ccflareGroupLabel = "Claude (ccflare)"
 	// ccflareFallbackProviderID names the single row shown when no account
@@ -235,7 +234,7 @@ func ccflareUnknownAccountRow(fetchedAtMs int64, note string) ProviderLimits {
 	return ProviderLimits{
 		ProviderID:  ccflareFallbackProviderID,
 		Label:       ccflareFallbackLabel,
-		Family:      ccflareFamily,
+		Family:      claudeFamily,
 		Source:      ccflareSource,
 		Configured:  true,
 		FetchedAtMs: fetchedAtMs,
@@ -373,7 +372,7 @@ func ccflareAccountRow(account ccflareAccountWire, fetchedAtMs int64) (ProviderL
 	row := ProviderLimits{
 		ProviderID:   providerID,
 		Label:        "ccflare " + name,
-		Family:       ccflareFamily,
+		Family:       claudeFamily,
 		GroupLabel:   ccflareGroupLabel,
 		AccountLabel: name,
 		ProfileID:    providerID,
