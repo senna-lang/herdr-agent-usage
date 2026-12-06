@@ -752,6 +752,20 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   ([contract](docs/collect-json-v1.md)). Both point usagebar at that folder
   (`HERDR_PLUGIN_CONFIG_DIR` through `/usr/bin/env`, or `--config-dir` on
   Windows); install seeds it with `[notify] delivery = "external"`.
+- **Codex login email (optional):** To show the current login in the Desktop
+  Usage panel, add this to the Desktop config above:
+
+  ```toml
+  [codex]
+  show_email = true
+  ```
+
+  The default is off. When enabled, `usagebar collect --format v1` includes
+  `currentLoginEmail` if the local `auth.json` ID token has an email claim.
+  The panel labels it **Current login** and keeps `CODEX_HOME` as the quota
+  row's identity: a saved rollout may predate an account switch. The email
+  does not identify the quota's owner or affect account matching. TUI panels
+  and notifications do not show the email.
 - **Claude statusLine (optional, recommended):** it keeps the 5h window fresh.
   Use one command for every Claude config dir; it routes by
   `CLAUDE_CONFIG_DIR` and must see the same config:

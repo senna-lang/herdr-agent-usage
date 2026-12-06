@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -84,6 +85,114 @@ func TestCollectQuotaPolicyAllAndFailedPaneQuery(t *testing.T) {
 			}
 			if queried := fileExists(filepath.Join(root, "herdr-called")); queried == tc.all {
 				t.Fatalf("Herdr queried=%v with --all=%v", queried, tc.all)
+			}
+		})
+	}
+}
+
+func TestCollectCodexCurrentLoginV1(t *testing.T) {
+	root := review141Sandbox(t, false)
+	firstHome := filepath.Join(root, "home", ".codex-first")
+	secondHome := filepath.Join(root, "home", ".codex-second")
+	const (
+		oldEmail      = "old-login@example.test"
+		firstEmail    = "new-login@example.test"
+		secondEmail   = "second-login@example.test"
+		firstAccount  = "new-account"
+		secondAccount = "second-account"
+		accessToken   = "synthetic-access-token"
+		refreshToken  = "synthetic-refresh-token"
+	)
+	claimsWithEmail := func(email string) string {
+		return fmt.Sprintf(`{"sub":"x","email":%q}`, email)
+	}
+	writeAuth := func(home, account, claims string) string {
+		token := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".sig"
+		auth := fmt.Sprintf(`{"tokens":{"account_id":%q,"id_token":%q,"access_token":%q,"refresh_token":%q}}`, account, token, accessToken, refreshToken)
+		writeQuotaFixture(t, filepath.Join(home, "auth.json"), auth)
+		return token
+	}
+	observed := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
+	firstObserved, secondObserved := observed, observed.Add(time.Minute)
+	writeRollout := func(home string, at time.Time, used int) {
+		rollout := fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":%d,"window_minutes":300,"resets_at":%d}}}}`+"\n", at.Format(time.RFC3339), used, at.Add(time.Hour).Unix())
+		writeQuotaFixture(t, filepath.Join(home, "sessions", at.Format("2006/01/02"), "rollout-quota.jsonl"), rollout)
+	}
+	// The first native rollout predates the change of login in that home.
+	oldToken := writeAuth(firstHome, "old-account", claimsWithEmail(oldEmail))
+	writeRollout(firstHome, firstObserved, 73)
+	secondToken := writeAuth(secondHome, secondAccount, claimsWithEmail(secondEmail))
+	writeRollout(secondHome, secondObserved, 26)
+	profiles := fmt.Sprintf("[[codex.profiles]]\nid = \"first\"\nlabel = \"First\"\ncodex_home = %q\n[[codex.profiles]]\nid = \"second\"\nlabel = \"Second\"\ncodex_home = %q\n", firstHome, secondHome)
+
+	for _, tc := range []struct {
+		name, setting, firstClaims, wantFirstEmail, wantSecondEmail string
+	}{
+		{name: "omitted", firstClaims: claimsWithEmail(firstEmail)},
+		{name: "false", setting: "show_email = false\n", firstClaims: claimsWithEmail(firstEmail)},
+		{name: "true", setting: "show_email = true\n", firstClaims: claimsWithEmail(firstEmail), wantFirstEmail: firstEmail, wantSecondEmail: secondEmail},
+		{name: "missing claim", setting: "show_email = true\n", firstClaims: `{"sub":"x"}`, wantSecondEmail: secondEmail},
+		{name: "invalid claim", setting: "show_email = true\n", firstClaims: claimsWithEmail("not-an-email"), wantSecondEmail: secondEmail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			firstToken := writeAuth(firstHome, firstAccount, tc.firstClaims)
+			writeQuotaFixture(t, filepath.Join(root, "plugin", "config.toml"), "[ui]\nproviders = [\"codex\"]\n[codex]\n"+tc.setting+profiles)
+			got := review141Run(t, root, nil, "collect", "--all", "--quotas-only", "--format", "v1")
+			for _, private := range []string{oldToken, firstToken, secondToken, accessToken, refreshToken, oldEmail} {
+				if strings.Contains(got.stdout, private) || strings.Contains(got.stderr, private) {
+					t.Fatal("collect exposed synthetic auth data other than the current login email")
+				}
+			}
+			if got.code != 0 {
+				t.Fatalf("exit %d, stderr %q", got.code, got.stderr)
+			}
+			// RawMessage distinguishes an omitted login field from an empty or null one.
+			var report struct {
+				Version   int `json:"version"`
+				Providers []struct {
+					limits.ProviderReport
+					Login json.RawMessage `json:"currentLoginEmail"`
+				} `json:"providers"`
+			}
+			if err := json.Unmarshal([]byte(got.stdout), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, got.stdout)
+			}
+			if report.Version != limits.CollectReportVersion || len(report.Providers) != 2 {
+				t.Fatalf("want a v1 report with two distinct Codex rows: %s", got.stdout)
+			}
+			for _, want := range []struct {
+				id, label, home, account, email string
+				used                            float64
+				at                              time.Time
+			}{
+				{"first", "First", firstHome, firstAccount, tc.wantFirstEmail, 73, firstObserved},
+				{"second", "Second", secondHome, secondAccount, tc.wantSecondEmail, 26, secondObserved},
+			} {
+				found := false
+				for _, row := range report.Providers {
+					if row.ProviderID != want.id {
+						continue
+					}
+					found = true
+					if row.Family != "codex" || row.Home != want.home || row.Identity != want.home || row.AccountLabel != want.label ||
+						row.Account != want.account || row.SameAccountAs != "" {
+						t.Errorf("%s: changed home identity, label or account grouping: %+v", want.id, row.ProviderReport)
+					}
+					if row.FetchedAtMs != want.at.UnixMilli() || len(row.Windows) != 1 || row.Windows[0].Slot != "primary" ||
+						row.Windows[0].UsedPercent != want.used || row.Windows[0].ResetsAt == nil || *row.Windows[0].ResetsAt != want.at.Add(time.Hour).Unix() {
+						t.Errorf("%s: changed native quota observation: %+v", want.id, row.ProviderReport)
+					}
+					wantLoginJSON := ""
+					if want.email != "" {
+						wantLoginJSON = fmt.Sprintf("%q", want.email)
+					}
+					if string(row.Login) != wantLoginJSON {
+						t.Errorf("%s: currentLoginEmail = %s, want %s (blank means omitted)", want.id, row.Login, wantLoginJSON)
+					}
+				}
+				if !found {
+					t.Errorf("missing Codex row %q", want.id)
+				}
 			}
 		})
 	}

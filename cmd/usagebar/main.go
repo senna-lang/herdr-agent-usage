@@ -352,7 +352,7 @@ type paneSource func() ([]limits.OpenPaneSnapshot, bool)
 
 // Quota-only dashboards need Herdr only when filtering by open panes.
 // The family policy applies whether or not we have panes.
-func collectSnapshot(nowMs int64, activeOnly, includeActivity bool, listPanes paneSource, cfg setup.PluginConfig) panelSnapshot {
+func collectSnapshot(nowMs int64, activeOnly, includeActivity bool, listPanes paneSource, cfg setup.PluginConfig, opts limits.CollectOptions) panelSnapshot {
 	var snaps []limits.OpenPaneSnapshot
 	var panesOK bool
 	if includeActivity || (activeOnly && !cfg.QuotaPolicy.Disabled()) {
@@ -360,14 +360,11 @@ func collectSnapshot(nowMs int64, activeOnly, includeActivity bool, listPanes pa
 	}
 	snap := panelSnapshot{providers: []limits.ProviderLimits{}}
 	if !cfg.QuotaPolicy.Disabled() {
-		opts := limits.DefaultCollectOptionsWithFamilies(cfg.QuotaPolicy.Families)
 		if activeOnly {
 			opts.FilterQuotaProviders(snaps, panesOK, true)
 		}
 		if includeActivity {
-			opts.Attach = func(providers []limits.ProviderLimits, now int64) []limits.ProviderLimits {
-				return limits.CollectAndAttachPaneActivity(providers, snaps, now)
-			}
+			opts.BindPaneActivity(snaps)
 		}
 		base := limits.CollectAllProviderLimits(resolveCwd(), nowMs, opts)
 		hist := limits.LoadUsageHistory()
@@ -429,7 +426,8 @@ func runLimitsPane(args []string, cfg setup.PluginConfig, configDir string) erro
 	// --all bypasses the open-pane filter, not the quota policy.
 	activeOnly := !hasFlag(args, "--all")
 	collectPanel := func(nowMs int64) panelSnapshot {
-		return collectSnapshot(nowMs, activeOnly, true, openPaneSnapshots, cfg)
+		opts := limits.DefaultCollectOptionsWithFamilies(cfg.QuotaPolicy.Families)
+		return collectSnapshot(nowMs, activeOnly, true, openPaneSnapshots, cfg, opts)
 	}
 	formatPanel := func(snap panelSnapshot, nowMs int64) string {
 		layout := currentLayout(cfg.LimitPercent)
@@ -858,7 +856,8 @@ func runCollectJSON(args []string, cfg setup.PluginConfig) {
 	reportQuotaPolicyError("collect", cfg.QuotaPolicy)
 	nowMs := time.Now().UnixMilli()
 	activeOnly := !hasFlag(args, "--all")
-	snap := collectSnapshot(nowMs, activeOnly, !hasFlag(args, "--quotas-only"), listPanes, cfg)
+	opts := limits.DefaultCollectOptionsForReport(cfg)
+	snap := collectSnapshot(nowMs, activeOnly, !hasFlag(args, "--quotas-only"), listPanes, cfg, opts)
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if format == "" {
@@ -877,7 +876,7 @@ func runCollectJSON(args []string, cfg setup.PluginConfig) {
 		Providers:     snap.providers,
 		APIUsage:      snap.apiUsage,
 		LowCachePanes: snap.lowCachePanes,
-		WatchDirs:     limits.WatchDirs(),
+		WatchDirs:     opts.WatchDirs(),
 		WatchFiles:    limits.WatchFiles(),
 		Filter:        filter,
 		LimitPercent:  cfg.LimitPercent,
