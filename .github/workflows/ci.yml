@@ -75,6 +75,31 @@ jobs:
           go test ./internal/ratelimit/ ./internal/updatecheck/
           go test ./cmd/usagebar/ -run 'ConfigDir'
 
+      - name: Test Desktop installer in Git Bash
+        run: |
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          export HOME="$scratch/home with spaces"
+          export HERDR_APP_HOME="$scratch/app"
+          export AGENT_USAGE_CONFIG_DIR="$scratch/config"
+          unset AGENT_USAGE_BIN BASH_ENV
+
+          check_status() {
+            local output
+            if ! output="$(bash scripts/herdr-app-install.sh status 2>"$scratch/stderr")" ||
+               [[ -s "$scratch/stderr" ]]; then
+              cat "$scratch/stderr" >&2
+              return 1
+            fi
+            printf '%s\n' "$output"
+            grep -Eq '^binary:[[:blank:]]+.+/\.local/bin/usagebar\.exe$' <<< "$output"
+          }
+
+          check_status
+          # Cover the ambiguous OSTYPE even if the runner ships older Git Bash.
+          printf '%s\n' 'OSTYPE=cygwin' > "$scratch/bash-env"
+          BASH_ENV="$scratch/bash-env" check_status
+
   quint:
     runs-on: ubuntu-latest
     timeout-minutes: 5

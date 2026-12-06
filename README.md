@@ -766,16 +766,21 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   or point statusLine at the TUI plugin config with `delivery = "herdr"`.
   Different config directories do not provide independent Claude delivery:
   the profile's cache and notification state are shared.
-- **Antigravity statusLine (optional):** Antigravity's context and weekly
-  quotas reach the panel only through its statusLine. Set it once inside `agy`
-  (there is no config file to edit), with the binary's absolute path:
-  `/statusline /home/<you>/.local/bin/usagebar antigravity-statusline`
-  (`/Users/<you>/...` on macOS), or on Windows
-  `/statusline C:/Users/<you>/.local/bin/usagebar.exe antigravity-statusline`
-  (plain `usagebar.exe antigravity-statusline` when `~/.local/bin` is on
-  `PATH`). It needs no config dir: it only writes the session snapshot the
-  panel reads and prints agy's status line. `/statusline delete` reverts it.
-  Readings refresh while an agy session runs on the same machine.
+- **Antigravity statusLine (optional):** The Desktop Usage panel reads weekly
+  quotas from the snapshot written by Antigravity's statusLine. Context usage
+  appears in `agy` itself, not in the Desktop panel. Run one of these inside
+  `agy`, using the installed binary's path:
+  - Linux: `/statusline "/home/<you>/.local/bin/usagebar" antigravity-statusline`
+  - macOS: `/statusline "/Users/<you>/.local/bin/usagebar" antigravity-statusline`
+  - Windows: `/statusline "C:\Users\<you>\.local\bin\usagebar.exe" antigravity-statusline`
+
+  If the binary is on `PATH`, use `usagebar` (or `usagebar.exe` on Windows)
+  instead of its full path. If the default plugin config and the Desktop
+  config use different quota allowlists, insert `--config-dir "<Desktop config dir>"`
+  before `antigravity-statusline` so the writer uses the Desktop policy.
+  Both the writer and the panel must allow `agy`. Select **All** in the panel
+  if `agy` runs outside a recognized Desktop pane. `/statusline delete`
+  restores the built-in Antigravity status line.
 - **Windows:** run the install script from Git Bash (Git for Windows), with Go
   and herdr-app on `PATH`. It builds `~/.local/bin/usagebar.exe` and writes
   `C:/...` paths into `local.json`; the mods run the `.exe` directly with
