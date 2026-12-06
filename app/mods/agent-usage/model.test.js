@@ -5,7 +5,7 @@ import {
   FAMILIES, OPEN_COMMAND, bandColors, fillWidth, emptyTitle, clock, tilde, sourceText, ago, openPanes,
   groupAccounts, groupName, accountTitle, hint, percentWord, shareLine, noDataText, metaText, calloutParts,
   compactName, compactPlaceholder, lowCacheText, emptyStateTitle, footerText, errorText, toastNotifications,
-  usagebarCommand,
+  usagebarCommand, windowTag, tagColumnWidth, LABEL_MAX_PX,
 } from "./model.js";
 
 const HOME = "/home/user-1";
@@ -206,4 +206,18 @@ test("toastNotifications maps toasts to notify arguments with the family icon", 
   assert.equal(out[1].icon, undefined);
   assert.equal(toastNotifications(toasts, report, "custom.open")[0].action.name, "custom.open");
   assert.deepEqual(toastNotifications(undefined, report), []);
+});
+
+test("windowTag prefers an extra window's label over the report's tag", () => {
+  assert.equal(windowTag({ tag: "7d", label: "Fable 7d" }), "Fable 7d");
+  assert.equal(windowTag({ tag: "5h" }), "5h");
+  assert.equal(windowTag({ tag: "", label: "Credits" }), "Credits");
+  assert.equal(windowTag({ tag: "5h", label: "" }), "5h");
+});
+
+test("tagColumnWidth keeps the tag width without labels and grows to fit one, up to a cap", () => {
+  assert.equal(tagColumnWidth([{ tag: "5h" }, { tag: "720m" }]), 24);
+  assert.equal(tagColumnWidth([]), 24);
+  assert.equal(tagColumnWidth([{ tag: "5h" }, { tag: "7d", label: "Fable 7d" }]), 56);
+  assert.equal(tagColumnWidth([{ tag: "7d", label: "A very long scoped weekly label" }]), LABEL_MAX_PX);
 });

@@ -170,6 +170,20 @@ func windowLine(w *LimitWindow, tag string, layout PanelLayout, nowMs int64) str
 	return line
 }
 
+// clipTag shortens a window label so its line still fits the pane: the tag
+// column is the only part of a window line that grows with its text, and a
+// wrapped line would break the panel's one-row-per-window layout.
+func clipTag(label string, layout PanelLayout) string {
+	// The rest of the line besides tag and bar: 2 indent, gaps of 2 and 3,
+	// 9 for "100% left", 1 margin.
+	budget := max(layout.Columns-barWidth(layout.Columns)-17, 3)
+	if utf8.RuneCountInString(label) <= budget {
+		return label
+	}
+	runes := []rune(label)
+	return string(runes[:budget-1]) + "…"
+}
+
 func runOutLine(w *LimitWindow, layout PanelLayout) string {
 	if w == nil || w.RunOut == nil || !w.RunOut.EmptyBeforeReset {
 		return ""
@@ -390,8 +404,7 @@ func richBlock(p ProviderLimits, layout PanelLayout, withExtras bool, nowMs int6
 		}
 	}
 
-	hasAny := p.Primary != nil || p.Secondary != nil || p.Tertiary != nil
-	if !hasAny {
+	if !p.HasWindows() {
 		pushWindow(nil, primaryTag)
 		pushWindow(nil, secondaryTag)
 	} else {
@@ -403,6 +416,10 @@ func richBlock(p ProviderLimits, layout PanelLayout, withExtras bool, nowMs int6
 		}
 		if p.Tertiary != nil {
 			pushWindow(p.Tertiary, tertiaryTag)
+		}
+		// Extra windows have no fixed length tag; their label stands in for it.
+		for i := range p.Extra {
+			pushWindow(&p.Extra[i].Window, clipTag(p.Extra[i].Label, layout))
 		}
 	}
 	if withExtras && p.PaneActivity != nil {
@@ -429,6 +446,9 @@ func compactLine(p ProviderLimits, layout PanelLayout) string {
 	}
 	if p.Tertiary != nil {
 		windows = append(windows, inlineWindow(p.Tertiary, windowTag(p.Tertiary, "30d"), layout))
+	}
+	for i := range p.Extra {
+		windows = append(windows, inlineWindow(&p.Extra[i].Window, p.Extra[i].Label, layout))
 	}
 
 	line := name

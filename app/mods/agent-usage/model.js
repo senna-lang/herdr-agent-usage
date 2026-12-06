@@ -100,6 +100,23 @@ export function hint(p, homeDir) {
   return [identity, ...p.alsoIn.map((label) => `also ${label}`)].filter(Boolean).join(" · ");
 }
 
+// What names a window in the tag column: an extra window carries a label
+// ("Fable 7d"), the fixed slots only the report's tag ("5h").
+export const windowTag = (w) => w.label || w.tag;
+
+// The tag column's widest label in the Full view, in px; longer ones truncate.
+export const LABEL_MAX_PX = 96;
+const TAG_PX = 24; // fits the report's tags ("5h", "30d")
+const LABEL_CHAR_PX = 7; // one monospace character at the 11.5 px tag size
+
+// Width of the tag column for one account's windows. The same width goes to
+// every row so the bars stay aligned; without a label it is the fixed tag
+// width, so a report with no extra windows lays out as before.
+export function tagColumnWidth(windows) {
+  const longest = Math.max(0, ...windows.map((w) => (w.label ?? "").length));
+  return Math.min(LABEL_MAX_PX, Math.max(TAG_PX, longest * LABEL_CHAR_PX));
+}
+
 export const percentWord = (report) => (report?.limitPercent === "used" ? "used" : "left");
 
 // The per-pane token split line, or null when there is nothing to show.

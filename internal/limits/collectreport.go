@@ -76,16 +76,22 @@ type ProviderReport struct {
 	Status       Status  `json:"status"`
 	StaleMinutes *int    `json:"staleMinutes"`
 	Action       string  `json:"action"`
-	// Windows are in display order (primary, secondary, tertiary) and hold
-	// only the windows the provider reported.
+	// Windows are in display order (primary, secondary, tertiary, then the
+	// extra windows in provider order) and hold only the windows the
+	// provider reported.
 	Windows      []WindowReport      `json:"windows"`
 	PaneActivity *PaneActivityReport `json:"paneActivity"`
 }
 
 // WindowReport is one limit window with its display values precomputed.
 type WindowReport struct {
-	// Slot is "primary", "secondary" or "tertiary".
-	Slot          string  `json:"slot"`
+	// Slot is "primary", "secondary", "tertiary" or "extra".
+	Slot string `json:"slot"`
+	// ID and Label name an extra window (see NamedWindow); empty, and so
+	// omitted, for the three fixed slots.
+	ID    string `json:"id,omitempty"`
+	Label string `json:"label,omitempty"`
+	// Tag is the window length; empty for an extra window of unknown length.
 	Tag           string  `json:"tag"`
 	WindowMinutes *int    `json:"windowMinutes"`
 	UsedPercent   float64 `json:"usedPercentage"`
@@ -230,7 +236,7 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 		Status:            p.Status(),
 		StaleMinutes:      p.StaleMinutes,
 		Action:            p.Action,
-		Windows:           make([]WindowReport, 0, 3),
+		Windows:           make([]WindowReport, 0, 3+len(p.Extra)),
 	}
 	// Same slots and fallback tags as the text panel's richBlock.
 	slots := []struct {
@@ -245,6 +251,17 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 		if slot.window != nil {
 			out.Windows = append(out.Windows, windowReport(slot.name, windowTag(slot.window, slot.fallback), *slot.window, percent, nowMs))
 		}
+	}
+	// Extra windows follow the slots so a host that reads the first three
+	// entries as the slots keeps working.
+	for _, named := range p.Extra {
+		tag := ""
+		if named.Window.WindowMinutes != nil {
+			tag = minutesTag(*named.Window.WindowMinutes)
+		}
+		entry := windowReport("extra", tag, named.Window, percent, nowMs)
+		entry.ID, entry.Label = named.ID, named.Label
+		out.Windows = append(out.Windows, entry)
 	}
 	if p.PaneActivity != nil {
 		out.PaneActivity = paneActivityReport(*p.PaneActivity)
