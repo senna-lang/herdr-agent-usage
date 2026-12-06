@@ -88,7 +88,7 @@ var Registrations = []Registration{
 	{grok.Provider, []Capability{CapOwnsSubscriptionQuota}},
 	{hermes.Provider, []Capability{CapContextOnly}},
 	{kilo.Provider, []Capability{CapOwnsSubscriptionQuota}},
-	{kimi.Provider, []Capability{CapContextOnly}},
+	{kimi.Provider, []Capability{CapOwnsSubscriptionQuota}},
 	{omp.Provider, []Capability{CapRoutesToCollector}},
 	{omp.PiProvider, []Capability{CapRoutesToCollector}},
 	{opencode.Provider, []Capability{CapOwnsSubscriptionQuota}},
