@@ -301,6 +301,15 @@ func writeWindowBandTokensWith(writer metadataTokenWriter, current map[string]st
 	}
 }
 
+func clearPaneAttributionTokens(writer metadataTokenWriter, paneID string, tokens map[string]string, force bool) {
+	writeMetadataTokenWith(writer, tokens, paneID, "limit", "", force)
+	writeLimitBandTokensWith(writer, tokens, paneID, "", -1, force, false)
+	writeWindowBandTokensWith(writer, tokens, paneID, nil, false)
+	writeMetadataTokenWith(writer, tokens, paneID, "context", "", force)
+	writeMetadataTokenWith(writer, tokens, paneID, "context_meter", "", force)
+	writeCacheHitTokensWith(writer, tokens, paneID, "", 0, force, false)
+}
+
 // A routed collector is keyed by its canonical family. A direct collector is
 // keyed by the pane's family, not by its potentially custom profile id.
 func sidebarQuotaFamily(agent, providerID, limitsProviderID string) string {
@@ -462,18 +471,22 @@ func RunUpdateForPane(paneID string, force bool) {
 	codexProfiles := limits.ResolvedCodexProfiles()
 	grokProfiles := limits.ResolvedGrokProfiles()
 	openCodeProfiles := limits.ResolvedOpenCodeProfiles()
-	providerID, resolved := limits.BuildHarnessPaneProviderResolver(
+	providerID, match := limits.BuildHarnessPaneProviderResolver(
 		claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles,
 	)(snapshot)
-	if !resolved {
+	if match == limits.PaneProviderAmbiguous {
+		clearPaneAttributionTokens(herdrMetadataTokenWriter, paneID, pane.Tokens, force)
+		writeMetadataToken(pane.Tokens, paneID, "provider", *pane.Agent, force, false)
+		return
+	}
+	if match != limits.PaneProviderResolved {
 		if unresolvedQuotaDenied(families, snapshot.Agent) {
 			multi := sidebarHasMultipleProfiles(snapshot.Agent, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
 			clearDisabledQuotaTokens(herdrMetadataTokenWriter, paneID, pane.Tokens, multi, force)
 			writeMetadataToken(pane.Tokens, paneID, "provider", formatSidebarProvider(*pane.Agent, p.AgentID(), snapshot), force, retainExistingOnEmpty)
 			return
 		}
-		// Cannot tell which account this pane belongs to: clear rather than
-		// guess into the wrong account's limits/tokens.
+		// A missing match can be transient. Keep a working pane's tokens.
 		writeMetadataToken(pane.Tokens, paneID, "limit", "", force, retainExistingOnEmpty)
 		writeLimitBandTokens(pane.Tokens, paneID, "", -1, force, retainExistingOnEmpty)
 		writeWindowBandTokens(pane.Tokens, paneID, nil, retainExistingOnEmpty)

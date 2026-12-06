@@ -1,5 +1,5 @@
 /**
- * Tests for BuildClaudePaneProviderResolver and the claude-profile dispatch in
+ * Tests for pane profile attribution and profile-specific token reads in
  * TokensForPaneDefault / TotalTokensForProviderDefault.
  */
 package limits
@@ -55,33 +55,35 @@ func TestBuildClaudePaneProviderResolver_SingleCustomIDProfile(t *testing.T) {
 	}
 }
 
-func TestBuildClaudePaneProviderResolver_MultiProfileMatchesBySession(t *testing.T) {
+func TestBuildHarnessPaneProviderResolver_ClaudeProfileAttribution(t *testing.T) {
 	rootA := t.TempDir()
 	rootB := t.TempDir()
+	writeTranscript(t, rootA, "-home-a", "", "line\n")
+	writeTranscript(t, rootA, "-home-a", "shared", "line\n")
+	writeTranscript(t, rootB, "-home-b", "shared", "line\n")
 	writeTranscript(t, rootB, "-home-b", "sess-b", "line\n")
 
-	profiles := []claude.ClaudeProfile{
+	resolve := BuildHarnessPaneProviderResolver([]claude.ClaudeProfile{
 		{ID: "claude", ProjectsRoot: rootA},
 		{ID: "claude-secondary", ProjectsRoot: rootB},
-	}
-	resolve := BuildClaudePaneProviderResolver(profiles)
-	sid := "sess-b"
-	id, ok := resolve(OpenPaneSnapshot{Agent: "claude", SessionID: &sid})
-	if !ok || id != "claude-secondary" {
-		t.Fatalf("ok=%v id=%q", ok, id)
-	}
-}
-
-func TestBuildClaudePaneProviderResolver_MultiProfileUnknownSessionRefuses(t *testing.T) {
-	profiles := []claude.ClaudeProfile{
-		{ID: "claude", ProjectsRoot: t.TempDir()},
-		{ID: "claude-secondary", ProjectsRoot: t.TempDir()},
-	}
-	resolve := BuildClaudePaneProviderResolver(profiles)
-	sid := "unknown-session"
-	_, ok := resolve(OpenPaneSnapshot{Agent: "claude", SessionID: &sid})
-	if ok {
-		t.Fatal("unresolved claude session must not attribute to any profile")
+	}, nil, nil, nil)
+	for _, tc := range []struct {
+		name      string
+		sessionID string
+		provider  string
+		match     PaneProviderMatch
+	}{
+		{name: "unique", sessionID: "sess-b", provider: "claude-secondary", match: PaneProviderResolved},
+		{name: "missing", sessionID: "unknown-session", match: PaneProviderMissing},
+		{name: "empty session ID", match: PaneProviderMissing},
+		{name: "ambiguous", sessionID: "shared", match: PaneProviderAmbiguous},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, match := resolve(OpenPaneSnapshot{Agent: "claude", SessionID: &tc.sessionID})
+			if got != tc.provider || match != tc.match {
+				t.Fatalf("got (%q, %v), want (%q, %v)", got, match, tc.provider, tc.match)
+			}
+		})
 	}
 }
 
@@ -221,25 +223,54 @@ func TestBuildGrokPaneProviderResolver_MultiProfileUsesOwnSessionStore(t *testin
 	}
 }
 
-func TestBuildGrokPaneProviderResolver_MultiProfileRejectsAmbiguousAndUnknown(t *testing.T) {
+func TestBuildHarnessPaneProviderResolver_GrokProfileAttribution(t *testing.T) {
 	homeA := t.TempDir()
 	homeB := t.TempDir()
 	cwd := "/work/project"
 	writeGrokSignals(t, homeA, cwd, "shared")
 	writeGrokSignals(t, homeB, cwd, "shared")
+	writeGrokSignals(t, homeB, cwd, "session-b")
+	fallbackCwd := "/work/fallback-only"
+	writeGrokSignals(t, homeB, fallbackCwd, "historical")
 
-	resolve := BuildGrokPaneProviderResolver([]grok.GrokProfile{
+	resolve := BuildHarnessPaneProviderResolver(nil, nil, []grok.GrokProfile{
 		{ID: "grok-personal", Home: homeA},
 		{ID: "grok-work", Home: homeB},
-	})
+	}, nil)
+	sessionID := "session-b"
+	if got, match := resolve(OpenPaneSnapshot{Agent: "grok", SessionID: &sessionID}); got != "grok-work" || match != PaneProviderResolved {
+		t.Fatalf("unique session: got (%q, %v), want (%q, %v)", got, match, "grok-work", PaneProviderResolved)
+	}
 	shared := "shared"
-	if _, ok := resolve(OpenPaneSnapshot{Agent: "grok", SessionID: &shared}); ok {
-		t.Fatal("a session in multiple profile homes must be rejected")
+	if got, match := resolve(OpenPaneSnapshot{Agent: "grok", SessionID: &shared}); got != "" || match != PaneProviderAmbiguous {
+		t.Fatalf("shared session: got (%q, %v), want empty ID and %v", got, match, PaneProviderAmbiguous)
 	}
 	unknown := "unknown"
-	if _, ok := resolve(OpenPaneSnapshot{Agent: "grok", SessionID: &unknown}); ok {
-		t.Fatal("an unknown session must be rejected")
+	if got, match := resolve(OpenPaneSnapshot{Agent: "grok", SessionID: &unknown}); got != "" || match != PaneProviderMissing {
+		t.Fatalf("unknown session: got (%q, %v), want empty ID and %v", got, match, PaneProviderMissing)
 	}
+	t.Run("single cwd fallback resolves", func(t *testing.T) {
+		if got, match := resolve(OpenPaneSnapshot{Agent: "grok", Cwd: &fallbackCwd}); got != "grok-work" || match != PaneProviderResolved {
+			t.Fatalf("got (%q, %v), want (%q, %v)", got, match, "grok-work", PaneProviderResolved)
+		}
+	})
+	t.Run("cwd fallback is not a duplicate of the bound session", func(t *testing.T) {
+		if got, match := resolve(OpenPaneSnapshot{Agent: "grok", SessionID: &sessionID, Cwd: &cwd}); got != "" || match != PaneProviderMissing {
+			t.Fatalf("got (%q, %v), want empty ID and %v", got, match, PaneProviderMissing)
+		}
+	})
+	t.Run("live replacement does not hide duplicate bound session", func(t *testing.T) {
+		active := fmt.Sprintf(`[{"session_id":%q,"cwd":%q,"opened_at":"2026-07-15T00:00:00Z"}]`, sessionID, cwd)
+		if err := os.WriteFile(filepath.Join(homeB, "active_sessions.json"), []byte(active), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if selected := grok.ResolveSignalsPathIn(homeB, &shared, &cwd); filepath.Base(filepath.Dir(selected)) != sessionID {
+			t.Fatalf("usage selector chose %q, want session %q", selected, sessionID)
+		}
+		if got, match := resolve(OpenPaneSnapshot{Agent: "grok", SessionID: &shared, Cwd: &cwd}); got != "" || match != PaneProviderAmbiguous {
+			t.Fatalf("got (%q, %v), want empty ID and %v", got, match, PaneProviderAmbiguous)
+		}
+	})
 }
 
 func writeOpenCodeSession(t *testing.T, dataDir, sessionID, cwd string) {
@@ -278,39 +309,59 @@ func writeOpenCodeUsage(t *testing.T, dataDir, sessionID string, tokens int) {
 	}
 }
 
-func TestBuildOpenCodePaneProviderResolver_MultiProfileUsesOwnSessionStore(t *testing.T) {
+func TestBuildHarnessPaneProviderResolver_OpenCodeUsesOwnSessionStore(t *testing.T) {
 	dataDirA := t.TempDir()
 	dataDirB := t.TempDir()
-	writeOpenCodeSession(t, dataDirB, "session-b", "/work/project")
+	cwd := "/work/project"
+	writeOpenCodeSession(t, dataDirB, "session-b", cwd)
 
-	resolve := BuildOpenCodePaneProviderResolver([]opencode.OpenCodeProfile{
+	resolve := BuildHarnessPaneProviderResolver(nil, nil, nil, []opencode.OpenCodeProfile{
 		{ID: "opencode-personal", DataDir: dataDirA},
 		{ID: "opencode-work", DataDir: dataDirB},
 	})
 	sessionID := "session-b"
-	got, ok := resolve(OpenPaneSnapshot{Agent: "opencode", SessionID: &sessionID})
-	if !ok || got != "opencode-work" {
-		t.Fatalf("ok=%v provider=%q", ok, got)
+	got, match := resolve(OpenPaneSnapshot{Agent: "opencode", SessionID: &sessionID})
+	if got != "opencode-work" || match != PaneProviderResolved {
+		t.Fatalf("got (%q, %v), want (%q, %v)", got, match, "opencode-work", PaneProviderResolved)
+	}
+	if got, match := resolve(OpenPaneSnapshot{Agent: "opencode", Cwd: &cwd}); got != "opencode-work" || match != PaneProviderResolved {
+		t.Fatalf("single cwd fallback: got (%q, %v), want (%q, %v)", got, match, "opencode-work", PaneProviderResolved)
 	}
 }
 
-func TestBuildOpenCodePaneProviderResolver_MultiProfileRejectsAmbiguousAndUnknown(t *testing.T) {
+func TestBuildHarnessPaneProviderResolver_OpenCodeDistinguishesAmbiguousAndMissing(t *testing.T) {
 	dataDirA := t.TempDir()
 	dataDirB := t.TempDir()
 	writeOpenCodeSession(t, dataDirA, "shared", "/work/project")
 	writeOpenCodeSession(t, dataDirB, "shared", "/work/project")
 
-	resolve := BuildOpenCodePaneProviderResolver([]opencode.OpenCodeProfile{
+	resolve := BuildHarnessPaneProviderResolver(nil, nil, nil, []opencode.OpenCodeProfile{
 		{ID: "opencode-personal", DataDir: dataDirA},
 		{ID: "opencode-work", DataDir: dataDirB},
 	})
 	shared := "shared"
-	if _, ok := resolve(OpenPaneSnapshot{Agent: "opencode", SessionID: &shared}); ok {
-		t.Fatal("a session in multiple profile databases must be rejected")
+	if got, match := resolve(OpenPaneSnapshot{Agent: "opencode", SessionID: &shared}); got != "" || match != PaneProviderAmbiguous {
+		t.Fatalf("shared session: got (%q, %v), want empty ID and %v", got, match, PaneProviderAmbiguous)
 	}
 	unknown := "unknown"
-	if _, ok := resolve(OpenPaneSnapshot{Agent: "opencode", SessionID: &unknown}); ok {
-		t.Fatal("an unknown session must be rejected")
+	if got, match := resolve(OpenPaneSnapshot{Agent: "opencode", SessionID: &unknown}); got != "" || match != PaneProviderMissing {
+		t.Fatalf("unknown session: got (%q, %v), want empty ID and %v", got, match, PaneProviderMissing)
+	}
+}
+
+func TestBuildHarnessPaneProviderResolver_OpenCodeConflictingCwdFallbacks(t *testing.T) {
+	dataDirA := t.TempDir()
+	dataDirB := t.TempDir()
+	cwd := "/work/project"
+	writeOpenCodeSession(t, dataDirA, "session-a", cwd)
+	writeOpenCodeSession(t, dataDirB, "session-b", cwd)
+
+	resolve := BuildHarnessPaneProviderResolver(nil, nil, nil, []opencode.OpenCodeProfile{
+		{ID: "opencode-personal", DataDir: dataDirA},
+		{ID: "opencode-work", DataDir: dataDirB},
+	})
+	if got, match := resolve(OpenPaneSnapshot{Agent: "opencode", Cwd: &cwd}); got != "" || match != PaneProviderMissing {
+		t.Fatalf("different sessions in the same cwd: got (%q, %v), want empty ID and %v", got, match, PaneProviderMissing)
 	}
 }
 

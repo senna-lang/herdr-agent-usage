@@ -59,7 +59,7 @@ func BuildPaneActivityProviderResolver(profiles []claude.ClaudeProfile, codexPro
 				return route.CollectorProviderID, true
 			}
 		}
-		return base(pane)
+		return base.ProviderID(pane)
 	}
 }
 
@@ -72,53 +72,110 @@ func BuildPaneActivityProviderResolver(profiles []claude.ClaudeProfile, codexPro
 // profile's id directly rather than session matching — same cost as today,
 // but correct even when the lone profile has a custom id.
 func BuildClaudePaneProviderResolver(profiles []claude.ClaudeProfile) PaneProviderResolver {
-	return BuildHarnessPaneProviderResolver(profiles, nil, nil, nil)
+	return BuildHarnessPaneProviderResolver(profiles, nil, nil, nil).ProviderID
+}
+
+// PaneProviderMatch reports whether a pane resolved, remained unresolved, or
+// had its bound session matched by multiple profiles.
+type PaneProviderMatch uint8
+
+const (
+	PaneProviderMissing PaneProviderMatch = iota
+	PaneProviderResolved
+	PaneProviderAmbiguous
+)
+
+// HarnessPaneProviderResolver attributes a pane before billing-route resolution.
+type HarnessPaneProviderResolver func(OpenPaneSnapshot) (string, PaneProviderMatch)
+
+// ProviderID projects the resolver's result to its ID and whether it resolved.
+func (resolve HarnessPaneProviderResolver) ProviderID(pane OpenPaneSnapshot) (string, bool) {
+	id, match := resolve(pane)
+	return id, match == PaneProviderResolved
+}
+
+func paneProviderMatchFromOK(ok bool) PaneProviderMatch {
+	if ok {
+		return PaneProviderResolved
+	}
+	return PaneProviderMissing
 }
 
 // BuildHarnessPaneProviderResolver attributes profile-capable harness panes
 // from their own session stores and keeps static routing for other agents.
-func BuildHarnessPaneProviderResolver(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile) PaneProviderResolver {
+func BuildHarnessPaneProviderResolver(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile) HarnessPaneProviderResolver {
 	claudeResolve := buildClaudeOnlyResolver(profiles)
 	codexResolve := BuildCodexPaneProviderResolver(codexProfiles)
-	grokResolve := BuildGrokPaneProviderResolver(grokProfiles)
-	openCodeResolve := BuildOpenCodePaneProviderResolver(openCodeProfiles)
-	return func(pane OpenPaneSnapshot) (string, bool) {
+	grokResolve := buildGrokPaneProviderResolver(grokProfiles)
+	openCodeResolve := buildOpenCodePaneProviderResolver(openCodeProfiles)
+	return func(pane OpenPaneSnapshot) (string, PaneProviderMatch) {
 		switch pane.Agent {
 		case "claude":
 			return claudeResolve(pane)
 		case "codex":
-			return codexResolve(pane)
+			// Preserve Codex's legacy first-match behavior.
+			id, ok := codexResolve(pane)
+			return id, paneProviderMatchFromOK(ok)
 		case "grok":
 			return grokResolve(pane)
 		case "opencode":
 			return openCodeResolve(pane)
 		default:
 			id, ok := agentToProvider[pane.Agent]
-			return id, ok
+			return id, paneProviderMatchFromOK(ok)
 		}
 	}
 }
 
-func buildClaudeOnlyResolver(profiles []claude.ClaudeProfile) PaneProviderResolver {
+func buildClaudeOnlyResolver(profiles []claude.ClaudeProfile) HarnessPaneProviderResolver {
 	if len(profiles) == 1 {
 		soleID := profiles[0].ID
-		return func(pane OpenPaneSnapshot) (string, bool) {
-			if pane.Agent == "claude" {
-				return soleID, true
+		return func(OpenPaneSnapshot) (string, PaneProviderMatch) {
+			return soleID, PaneProviderResolved
+		}
+	}
+	return func(pane OpenPaneSnapshot) (string, PaneProviderMatch) {
+		sessionID := sessionIDStr(pane)
+		if sessionID == "" {
+			return "", PaneProviderMissing
+		}
+		return matchPaneProfile(profiles, true, func(profile claude.ClaudeProfile) (string, bool) {
+			if claude.ResolveTranscriptPathForSessionIn(profile.ProjectsRoot, sessionID) != "" {
+				return profile.ID, true
 			}
 			return "", false
+		})
+	}
+}
+
+func matchPaneProfile[P any](profiles []P, hasBoundSession bool, matchCandidate func(P) (string, bool)) (string, PaneProviderMatch) {
+	var match string
+	var multiple, exactSeen bool
+	for _, profile := range profiles {
+		id, exact := matchCandidate(profile)
+		if id == "" {
+			continue
+		}
+		if exact {
+			if exactSeen {
+				return "", PaneProviderAmbiguous
+			}
+			exactSeen = true
+		}
+		if match == "" {
+			match = id
+		} else {
+			if !hasBoundSession {
+				return "", PaneProviderMissing
+			}
+			// A later candidate can still prove that the bound ID is duplicated.
+			multiple = true
 		}
 	}
-	roots := make(map[string]string, len(profiles))
-	for _, p := range profiles {
-		roots[p.ID] = p.ProjectsRoot
+	if multiple {
+		return "", PaneProviderMissing
 	}
-	return func(pane OpenPaneSnapshot) (string, bool) {
-		if pane.Agent != "claude" {
-			return "", false
-		}
-		return claude.ResolveProfileForSession(sessionIDStr(pane), roots)
-	}
+	return match, paneProviderMatchFromOK(match != "")
 }
 
 // BuildCodexPaneProviderResolver attributes Codex panes to the configured
@@ -154,54 +211,57 @@ func BuildCodexPaneProviderResolver(profiles []codex.CodexProfile) PaneProviderR
 }
 
 func BuildGrokPaneProviderResolver(profiles []grok.GrokProfile) PaneProviderResolver {
+	return buildGrokPaneProviderResolver(profiles).ProviderID
+}
+
+func buildGrokPaneProviderResolver(profiles []grok.GrokProfile) HarnessPaneProviderResolver {
 	if len(profiles) <= 1 {
 		id := "grok"
 		if len(profiles) == 1 {
 			id = profiles[0].ID
 		}
-		return func(pane OpenPaneSnapshot) (string, bool) { return id, pane.Agent == "grok" }
+		return func(pane OpenPaneSnapshot) (string, PaneProviderMatch) {
+			return id, paneProviderMatchFromOK(pane.Agent == "grok")
+		}
 	}
-	return func(pane OpenPaneSnapshot) (string, bool) {
+	return func(pane OpenPaneSnapshot) (string, PaneProviderMatch) {
 		if pane.Agent != "grok" {
+			return "", PaneProviderMissing
+		}
+		return matchPaneProfile(profiles, sessionIDStr(pane) != "", func(profile grok.GrokProfile) (string, bool) {
+			if path, exact := grok.ResolveSignalsPathWithMatchIn(profile.Home, pane.SessionID, pane.Cwd); path != "" {
+				return profile.ID, exact
+			}
 			return "", false
-		}
-		match := ""
-		for _, profile := range profiles {
-			if grok.ResolveSignalsPathIn(profile.Home, pane.SessionID, pane.Cwd) == "" {
-				continue
-			}
-			if match != "" {
-				return "", false
-			}
-			match = profile.ID
-		}
-		return match, match != ""
+		})
 	}
 }
 
 func BuildOpenCodePaneProviderResolver(profiles []opencode.OpenCodeProfile) PaneProviderResolver {
+	return buildOpenCodePaneProviderResolver(profiles).ProviderID
+}
+
+func buildOpenCodePaneProviderResolver(profiles []opencode.OpenCodeProfile) HarnessPaneProviderResolver {
 	if len(profiles) <= 1 {
 		id := "opencode"
 		if len(profiles) == 1 {
 			id = profiles[0].ID
 		}
-		return func(pane OpenPaneSnapshot) (string, bool) { return id, pane.Agent == "opencode" }
+		return func(pane OpenPaneSnapshot) (string, PaneProviderMatch) {
+			return id, paneProviderMatchFromOK(pane.Agent == "opencode")
+		}
 	}
-	return func(pane OpenPaneSnapshot) (string, bool) {
+	return func(pane OpenPaneSnapshot) (string, PaneProviderMatch) {
 		if pane.Agent != "opencode" {
+			return "", PaneProviderMissing
+		}
+		hasBoundSession := sessionIDStr(pane) != ""
+		return matchPaneProfile(profiles, hasBoundSession, func(profile opencode.OpenCodeProfile) (string, bool) {
+			if openCodeProfileHasPane(profile, pane) {
+				return profile.ID, hasBoundSession
+			}
 			return "", false
-		}
-		match := ""
-		for _, profile := range profiles {
-			if !openCodeProfileHasPane(profile, pane) {
-				continue
-			}
-			if match != "" {
-				return "", false
-			}
-			match = profile.ID
-		}
-		return match, match != ""
+		})
 	}
 }
 
@@ -948,7 +1008,7 @@ func collectAndAttachPaneActivityWith(rows []ProviderLimits, openPanes []OpenPan
 		quotaResolve: func(pane OpenPaneSnapshot) (quotaProvider, bool) {
 			family := agentToProvider[pane.Agent]
 			if available[family] {
-				id, ok := resolve(pane)
+				id, ok := resolve.ProviderID(pane)
 				return quotaProvider{family, id}, ok
 			}
 			if canRoute && providers.ProviderHasCapability(family, providers.CapRoutesToCollector) {

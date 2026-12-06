@@ -5,9 +5,9 @@
  *
  * $limit is account state, so one collect updates every pane that bills the
  * same account. $context stays event-driven except the multi-profile limit
- * prefix that already lives on that row. Empty snapshots never blank a
- * last-known-good token unless quota is disabled. Pay-as-you-go burn is
- * pane-session state and is left to the event path.
+ * prefix that already lives on that row. Empty snapshots do not blank
+ * last-known-good tokens except for quota opt-out or confirmed attribution
+ * ambiguity. Ambiguity also clears the session context, cache and burn.
  */
 package update
 
@@ -100,6 +100,53 @@ func contextWithLimitPrefix(tokens map[string]string, limitText string) string {
 	return combineLimitAndContext(limitText, tokenValue(tokens, "context_meter"))
 }
 
+func hasSidebarWindowTokens(tokens map[string]string) bool {
+	for _, tag := range limits.SidebarWindowTags {
+		for _, suffix := range []string{"high", "mid", "low", "warning"} {
+			if tokens["limit_"+tag+"_"+suffix] != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasStalePaneProviderToken(tokens map[string]string, agent string) bool {
+	provider := tokens["provider"]
+	return provider != "" && provider != agent
+}
+
+func hasPaneAttributionTokens(tokens map[string]string, agent string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	if hasStalePaneProviderToken(tokens, agent) {
+		return true
+	}
+	if tokens["limit"] != "" || tokens["context"] != "" || tokens["context_meter"] != "" || tokens["cache"] != "" {
+		return true
+	}
+	for _, name := range core.LimitTokenNames {
+		if tokens[name] != "" {
+			return true
+		}
+	}
+	for _, name := range core.CacheHitTokenNames {
+		if tokens[name] != "" {
+			return true
+		}
+	}
+	return hasSidebarWindowTokens(tokens)
+}
+
+func clearAmbiguousPaneAttribution(writer metadataTokenWriter, snap limits.OpenPaneSnapshot, tokens map[string]string) {
+	clearPaneAttributionTokens(writer, snap.PaneID, tokens, false)
+	// Replace a stale label without populating a provider on a cold pane.
+	if hasStalePaneProviderToken(tokens, snap.Agent) {
+		writeMetadataTokenWith(writer, tokens, snap.PaneID, "provider", snap.Agent, false)
+	}
+}
+
 // Window bands are subscription-only. In the absence of billing probes,
 // their presence identifies a single-profile limit row as subscription too,
 // except for burn. A corroborated summary is stale even after the pane's
@@ -110,19 +157,7 @@ func clearDisabledQuotaTokens(writer metadataTokenWriter, paneID string, tokens 
 		writeMetadataTokenWith(writer, tokens, paneID, "context", meter, force)
 	}
 
-	hasWindows := false
-	for _, tag := range limits.SidebarWindowTags {
-		for _, suffix := range []string{"high", "mid", "low", "warning"} {
-			if tokens["limit_"+tag+"_"+suffix] != "" {
-				hasWindows = true
-				break
-			}
-		}
-		if hasWindows {
-			break
-		}
-	}
-	if !hasWindows {
+	if !hasSidebarWindowTokens(tokens) {
 		return
 	}
 
@@ -237,23 +272,45 @@ func PublishCollectedLimitsWith(
 	codexProfiles := limits.ResolvedCodexProfiles()
 	grokProfiles := limits.ResolvedGrokProfiles()
 	openCodeProfiles := limits.ResolvedOpenCodeProfiles()
-	clearQuota := func(snap limits.OpenPaneSnapshot) {
-		multi := sidebarHasMultipleProfiles(snap.Agent, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
-		clearDisabledQuotaTokens(writer, snap.PaneID, getPane(snap.PaneID).Tokens, multi, false)
+	hasMultipleProfiles := func(snap limits.OpenPaneSnapshot) bool {
+		return sidebarHasMultipleProfiles(snap.Agent, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
+	}
+	buildResolver := func() limits.HarnessPaneProviderResolver {
+		return limits.BuildHarnessPaneProviderResolver(claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
 	}
 	if families != nil && len(families) == 0 {
-		// No quota owner can be eligible, so clean up without resolving sessions.
+		// With no eligible quota owner, resolve only bound sessions whose
+		// attribution may invalidate existing sidebar tokens.
+		var resolve limits.HarnessPaneProviderResolver
 		for _, snap := range snaps {
-			clearQuota(snap)
+			tokens := getPane(snap.PaneID).Tokens
+			multi := hasMultipleProfiles(snap)
+			if multi && snap.SessionID != nil && *snap.SessionID != "" && hasPaneAttributionTokens(tokens, snap.Agent) {
+				if resolve == nil {
+					resolve = buildResolver()
+				}
+				if _, match := resolve(snap); match == limits.PaneProviderAmbiguous {
+					clearAmbiguousPaneAttribution(writer, snap, tokens)
+					continue
+				}
+			}
+			clearDisabledQuotaTokens(writer, snap.PaneID, tokens, multi, false)
 		}
 		return
 	}
-	resolve := limits.BuildHarnessPaneProviderResolver(claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
+	clearQuota := func(snap limits.OpenPaneSnapshot) {
+		clearDisabledQuotaTokens(writer, snap.PaneID, getPane(snap.PaneID).Tokens, hasMultipleProfiles(snap), false)
+	}
+	resolve := buildResolver()
 	billing := limits.DefaultBillingDeps()
 	panes := make([]LimitPublishPane, 0, len(snaps))
 	for _, snap := range snaps {
-		providerID, resolved := resolve(snap)
-		if !resolved {
+		providerID, match := resolve(snap)
+		if match == limits.PaneProviderAmbiguous {
+			clearAmbiguousPaneAttribution(writer, snap, getPane(snap.PaneID).Tokens)
+			continue
+		}
+		if match != limits.PaneProviderResolved {
 			if unresolvedQuotaDenied(families, snap.Agent) {
 				clearQuota(snap)
 			}

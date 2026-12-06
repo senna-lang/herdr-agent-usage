@@ -40,7 +40,7 @@ func PublishOpenPaneCaches(now time.Time) {
 		herdrMetadataTokenWriter,
 		ListOpenPaneSnapshots,
 		herdrcli.GetPaneInfo,
-		resolveProvider,
+		resolveProvider.ProviderID,
 		func(paneID string, pane herdrcli.PaneInfo, providerID string) *core.ContextUsage {
 			if pane.Agent == nil {
 				return nil

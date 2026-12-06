@@ -665,15 +665,13 @@ func runStatusLine(env map[string]string, config setup.PluginConfig) {
 		fmt.Fprintf(os.Stderr, "[usagebar-rate] read stdin: %v\n", err)
 		os.Exit(1)
 	}
+	observation, observed := claude.ParseContextWindowObservation(data)
 	stdinJSON := string(data)
 	allowQuota := config.QuotaPolicy.Allows(claude.Provider.AgentID())
 	promptCache := ratelimit.ParsePromptCache(stdinJSON)
-	if !allowQuota && promptCache == nil {
+	needsQuotaFlow := allowQuota || promptCache != nil
+	if !needsQuotaFlow && !observed {
 		return
-	}
-	var rateLimits *ratelimit.RateLimitsInput
-	if allowQuota {
-		rateLimits = ratelimit.ParseRateLimits(stdinJSON)
 	}
 	nowMs := time.Now().UnixMilli()
 
@@ -682,6 +680,19 @@ func runStatusLine(env map[string]string, config setup.PluginConfig) {
 	// env var identifies the account; when it is unset Claude is running the
 	// default account and the profile for ~/.claude is the match.
 	profile, profiles, known := setup.ResolveActiveClaudeProfile(env)
+	if known && observed {
+		if err := profile.WriteContextWindowObservation(env["CLAUDE_CONFIG_DIR"], observation, nowMs); err != nil {
+			fmt.Fprintf(os.Stderr, "[usagebar-context] Claude context window cache write failed: %v\n", err)
+		}
+	}
+	if !needsQuotaFlow {
+		return
+	}
+
+	var rateLimits *ratelimit.RateLimitsInput
+	if allowQuota {
+		rateLimits = ratelimit.ParseRateLimits(stdinJSON)
+	}
 	if !known {
 		// Profiles are configured but none match this CLAUDE_CONFIG_DIR: skip all
 		// writes and notifications rather than misattribute the account. Name the
