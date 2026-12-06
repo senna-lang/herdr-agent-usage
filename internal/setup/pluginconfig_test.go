@@ -413,3 +413,96 @@ func TestParsePluginConfigTOML_CodexShowEmail(t *testing.T) {
 		t.Fatalf("show_email with profiles: %+v", cfg)
 	}
 }
+
+func TestParsePluginConfigTOML_Ccflare(t *testing.T) {
+	cases := []struct {
+		name, raw, want string
+	}{
+		{name: "absent table", raw: "[ui]\nsidebar_bars = true\n", want: ""},
+		{name: "empty document", raw: "", want: ""},
+		{name: "table without url", raw: "[ccflare]\n", want: ""},
+		{name: "empty url", raw: "[ccflare]\nurl = \"\"\n", want: ""},
+		{name: "blank url", raw: "[ccflare]\nurl = \"  \\t \"\n", want: ""},
+		{name: "plain url", raw: "[ccflare]\nurl = \"http://ccflare.example.lan:8080\"\n", want: "http://ccflare.example.lan:8080"},
+		{name: "url is trimmed", raw: "[ccflare]\nurl = \"  http://ccflare.example.lan:8080/ \"\n", want: "http://ccflare.example.lan:8080/"},
+		// The parser stays side-effect free: the collector reports invalid URLs.
+		{name: "invalid url is kept as written", raw: "[ccflare]\nurl = \"not a url\"\n", want: "not a url"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ParsePluginConfigTOML(tc.raw)
+			if cfg.Ccflare.URL != tc.want {
+				t.Fatalf("Ccflare.URL = %q, want %q", cfg.Ccflare.URL, tc.want)
+			}
+			if cfg.QuotaPolicy.Err != nil {
+				t.Fatalf("unexpected quota policy error: %v", cfg.QuotaPolicy.Err)
+			}
+		})
+	}
+}
+
+func TestParsePluginConfigTOML_CcflareSitsBesideOtherSettings(t *testing.T) {
+	cfg := ParsePluginConfigTOML("[notify]\nremaining_thresholds = [30, 10]\n\n[ccflare]\nurl = \"http://ccflare.example.lan:8080\"\n\n[[claude.profiles]]\nid = \"claude\"\nconfig_dir = \"~/.claude\"\n")
+	if cfg.Ccflare.URL != "http://ccflare.example.lan:8080" ||
+		!reflect.DeepEqual(cfg.RemainingThresholds, []int{30, 10}) || len(cfg.ClaudeProfiles) != 1 {
+		t.Fatalf("ccflare beside other settings: %+v", cfg)
+	}
+}
+
+// A wrong type for url follows the package's rule for every other typed field
+// (see "wrong config field type" in TestParsePluginConfig_ProviderPolicy): the
+// decode fails as a whole, the other settings fall back to defaults, and
+// subscription quotas fail closed. The error never echoes the offending value.
+func TestParsePluginConfigTOML_CcflareWrongTypeFailsClosed(t *testing.T) {
+	cfg := ParsePluginConfigTOML("[notify]\nremaining_thresholds = [30, 10]\n\n[ccflare]\nurl = 424242\n")
+	if cfg.Ccflare.URL != "" {
+		t.Fatalf("wrong-typed url must leave ccflare disabled, got %q", cfg.Ccflare.URL)
+	}
+	if !reflect.DeepEqual(cfg.RemainingThresholds, DefaultRemainingThresholds) {
+		t.Fatalf("thresholds = %v, want defaults after a failed decode", cfg.RemainingThresholds)
+	}
+	if !cfg.QuotaPolicy.Disabled() || cfg.QuotaPolicy.Err == nil {
+		t.Fatalf("quota policy = %+v, want fail-closed with a diagnostic", cfg.QuotaPolicy)
+	}
+	if strings.Contains(cfg.QuotaPolicy.Err.Error(), "424242") {
+		t.Fatalf("diagnostic echoes source text: %v", cfg.QuotaPolicy.Err)
+	}
+}
+
+func TestDefaultPluginConfigTOML_CcflareBlockIsCommented(t *testing.T) {
+	raw := DefaultPluginConfigTOML(DefaultPluginConfig)
+	for _, want := range []string{
+		"# [ccflare]\n",
+		"# url = \"http://ccflare.example.lan:8080\"",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("seed missing %q:\n%s", want, raw)
+		}
+	}
+	// Every line that mentions the table or key must be a comment.
+	for _, line := range strings.Split(raw, "\n") {
+		if (strings.Contains(line, "[ccflare]") || strings.HasPrefix(strings.TrimSpace(line), "url")) &&
+			!strings.HasPrefix(line, "#") {
+			t.Errorf("uncommented ccflare line in seed: %q", line)
+		}
+	}
+	cfg := ParsePluginConfigTOML(raw)
+	if cfg.Ccflare.URL != "" || cfg.QuotaPolicy.Err != nil {
+		t.Fatalf("seed must parse with ccflare disabled, got %+v", cfg)
+	}
+}
+
+func TestResolveCcflareConfig_ReadsConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	env := map[string]string{"HERDR_PLUGIN_CONFIG_DIR": dir}
+
+	if got := ResolveCcflareConfig(env); got != (CcflareConfig{}) {
+		t.Fatalf("missing file: got %+v, want disabled", got)
+	}
+	if err := os.WriteFile(PluginConfigPath(dir), []byte("[ccflare]\nurl = \" http://ccflare.example.lan:8080 \"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolveCcflareConfig(env); got.URL != "http://ccflare.example.lan:8080" {
+		t.Fatalf("configured: got %+v", got)
+	}
+}

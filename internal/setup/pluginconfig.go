@@ -63,6 +63,17 @@ type PluginConfig struct {
 	CodexShowEmail   bool
 	GrokProfiles     []grok.ProfileSpec
 	OpenCodeProfiles []opencode.ProfileSpec
+	// Ccflare is the optional [ccflare] proxy source (empty URL = disabled).
+	Ccflare CcflareConfig
+}
+
+// CcflareConfig is the [ccflare] table: a better-ccflare dashboard whose
+// accounts appear as extra Claude rows. It carries no credentials.
+type CcflareConfig struct {
+	// URL is the trimmed dashboard base URL; "" disables the source. It is kept
+	// as written even when malformed so the collector can report it, which keeps
+	// config parsing free of side effects.
+	URL string
 }
 
 // QuotaPolicy is the [ui] providers allowlist for subscription quotas.
@@ -162,6 +173,9 @@ type pluginConfigWire struct {
 	OpenCode struct {
 		Profiles []openCodeProfileWire `toml:"profiles"`
 	} `toml:"opencode"`
+	Ccflare struct {
+		URL *string `toml:"url"`
+	} `toml:"ccflare"`
 }
 
 type profileWire struct {
@@ -299,6 +313,10 @@ func DefaultPluginConfigTOML(config PluginConfig) string {
 		"# label = \"personal\"",
 		"# data_dir = \"~/.local/share/opencode\"",
 		"",
+		"# Claude accounts behind a better-ccflare proxy: one Claude row per proxy account.",
+		"# [ccflare]",
+		"# url = \"http://ccflare.example.lan:8080\"",
+		"",
 	}, "\n")
 }
 
@@ -361,6 +379,9 @@ func ParsePluginConfigTOML(raw string) PluginConfig {
 	}
 	if wire.UI.SidebarWindows != nil {
 		cfg.SidebarWindows = NormalizeSidebarWindows(*wire.UI.SidebarWindows)
+	}
+	if wire.Ccflare.URL != nil {
+		cfg.Ccflare.URL = strings.TrimSpace(*wire.Ccflare.URL)
 	}
 	cfg.QuotaPolicy = parseQuotaPolicy(wire.UI.Providers)
 
@@ -442,6 +463,11 @@ func ResolveClaudeProfiles(env map[string]string) []claude.ClaudeProfile {
 	cfg := LoadPluginConfig(ResolvePluginConfigDir(env))
 	home, _ := os.UserHomeDir()
 	return claude.ResolveProfiles(cfg.ClaudeProfiles, env, home)
+}
+
+// ResolveCcflareConfig loads the plugin config and returns its [ccflare] table.
+func ResolveCcflareConfig(env map[string]string) CcflareConfig {
+	return LoadPluginConfig(ResolvePluginConfigDir(env)).Ccflare
 }
 
 // ResolveActiveClaudeProfile resolves the configured profiles and picks the one
