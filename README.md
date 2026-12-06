@@ -4,9 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)
 ![herdr 0.7.5+](https://img.shields.io/badge/herdr-0.7.5%2B-6E56CF)
-![platforms: linux | macOS](https://img.shields.io/badge/platforms-linux%20%7C%20macOS-lightgrey)
+![platforms: linux | macOS | windows (herdr-app)](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows%20%28herdr--app%29-lightgrey)
 
-Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app)) and a plugin for [Herdr TUI](https://herdr.dev/tui/).
+Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app); macOS, Linux and Windows) and a plugin for [Herdr TUI](https://herdr.dev/tui/) (macOS and Linux).
 
 ![Herdr app with the Agent Usage panel showing Claude, Codex, and OpenCode quota windows](app/preview.png)
 
@@ -35,8 +35,18 @@ herdr plugin action invoke usagebar.open-limits
 
 ## Requirements
 
+These are for the Herdr TUI plugin. The herdr-app panel has its own
+requirements in [herdr-app](#herdr-app).
+
+| | Herdr TUI plugin | herdr-app panel |
+| --- | --- | --- |
+| macOS | Yes | Yes |
+| Linux | Yes | Yes |
+| Windows | No | Yes: install from Git Bash with Go ([details](#herdr-app)) |
+
 - **Herdr ≥ 0.7.5**
-- **macOS or Linux**
+- **macOS or Linux**: the plugin's build hook, release download and hooks are
+  POSIX shell scripts. On Windows, use the herdr-app panel.
 - Agent integrations for reliable session matching (recommended):
 
 ```bash
