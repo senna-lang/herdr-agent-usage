@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Provision the usagebar binary. Three modes, because the callers ask three
 # different questions:
 #

@@ -1,0 +1,17 @@
+{
+  "code": 0,
+  "data": {
+    "usage": { "used": "40", "limit": "100", "resetTime": "2026-09-24T02:09:07.465054Z" },
+    "limits": [
+      {
+        "window": { "duration": 300, "timeUnit": "TIME_UNIT_MINUTE" },
+        "detail": { "used": "25", "limit": "100", "resetTime": "2026-09-21T01:09:07.465054Z" }
+      }
+    ],
+    "usages": {
+      "limit_5h": { "used_ratio": 0.25, "reset_time": "2026-09-21T01:09:06Z" },
+      "limit_7d": { "used_ratio": 0.4, "reset_time": "2026-09-24T02:09:06Z" },
+      "limit_month_code": { "used_ratio": 0.5, "reset_time": "2026-10-01T00:00:00Z" }
+    }
+  }
+}
