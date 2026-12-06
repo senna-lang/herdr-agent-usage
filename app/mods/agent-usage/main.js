@@ -289,6 +289,10 @@ export default class AgentUsage extends View {
         .child(div().flex_none().text_color(t.dim).child(share.tag))
         .child(div().flex_1().min_w(0).text_color(t.muted).child(share.text)));
     }
+    if (p.currentLoginEmail) {
+      const caveat = p.windows.length ? " · not used to match quota" : "";
+      rows.push(div().py(2).text_size(11).text_color(t.dim).child(`Current login: ${p.currentLoginEmail}${caveat}`));
+    }
     if (p.status === "no-data") {
       rows.push(div().py(3).text_size(12).text_color(t.dim).child(noDataText(p, home())));
       return v_flex().pl(25).when(grouped, (el) => el.pt(4)).children(rows);

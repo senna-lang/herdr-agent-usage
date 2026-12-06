@@ -57,9 +57,9 @@ type PluginConfig struct {
 	// CodexProfiles are the configured [[codex.profiles]] entries (unresolved).
 	// Empty means the single implicit "codex" profile is synthesized downstream.
 	CodexProfiles []codex.ProfileSpec
-	// CodexShowEmail shows each Codex account's login email (the id_token's
-	// email claim in auth.json) instead of its CODEX_HOME. Off by default:
-	// auth.json holds credentials, so reading the token is opt-in.
+	// CodexShowEmail opts into showing the current local login email as
+	// separate metadata in Herdr Desktop and JSON reports. It is read from
+	// auth.json's id_token and does not identify the owner of a quota reading.
 	CodexShowEmail   bool
 	GrokProfiles     []grok.ProfileSpec
 	OpenCodeProfiles []opencode.ProfileSpec
@@ -281,8 +281,9 @@ func DefaultPluginConfigTOML(config PluginConfig) string {
 		"# label = \"product\"",
 		"# codex_home = \"~/.codex-dev\"",
 		"",
-		"# Show each Codex account's login email instead of its CODEX_HOME. Off by",
-		"# default: the email is read from the id_token in auth.json (display only).",
+		"# Show the current Codex login email separately in Herdr Desktop and JSON reports.",
+		"# Off by default. The email comes from auth.json and does not identify",
+		"# the owner of a quota reading.",
 		"# [codex]",
 		"# show_email = true",
 		"",
@@ -459,8 +460,13 @@ func ResolveActiveClaudeProfile(env map[string]string) (claude.ClaudeProfile, []
 // default when none are configured).
 func ResolveCodexProfiles(env map[string]string) []codex.CodexProfile {
 	cfg := LoadPluginConfig(ResolvePluginConfigDir(env))
+	return cfg.ResolveCodexProfiles(env)
+}
+
+// ResolveCodexProfiles resolves profiles from this config without loading it again.
+func (c PluginConfig) ResolveCodexProfiles(env map[string]string) []codex.CodexProfile {
 	home, _ := os.UserHomeDir()
-	return codex.ResolveProfiles(cfg.CodexProfiles, env, home)
+	return codex.ResolveProfiles(c.CodexProfiles, env, home)
 }
 
 // ResolveActiveCodexProfile picks the profile matching this process's

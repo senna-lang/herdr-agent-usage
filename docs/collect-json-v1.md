@@ -100,6 +100,11 @@ configuration order before filtering the output. Without a proven account,
 unselected siblings are not fetched. `sameAccountAs` always refers to a row
 retained in the same report.
 
+For Codex, `[codex] show_email = true` adds the optional `currentLoginEmail`
+field when the local login has an email. This is the current profile login,
+not the owner of its saved quota reading. The `identity` remains the profile's
+`CODEX_HOME`, and `account` and `sameAccountAs` are not derived from the email.
+
 `watchFiles` excludes usage-history and notification-state files. A folder event
 alone is not evidence that an input file changed: compare that exact file's
 contents before collecting. `watchDirs` contains input-only rollout trees, not

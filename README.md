@@ -323,9 +323,6 @@ remaining_thresholds = [50, 20, 10, 5]
 limit_percent = "remaining"  # or "used"
 cache_display = true         # false hides sidebar and pane cache displays
 # providers = ["claude", "codex"]  # optional subscription quota allowlist
-
-[codex]
-show_email = false           # true shows the Codex login email instead of ~/.codex
 ```
 
 `enabled = false` suppresses all Agent Usage toasts, including remaining-limit
@@ -336,10 +333,6 @@ window, from least to most severe. `limit_percent = "used"` inverts the displaye
 number (and bar fill) on the pane, sidebar `$limit`, statusLine, and toast body;
 notify firing stays on remaining thresholds. `cache_display = false` clears cache
 metadata from every sidebar pane and suppresses the Agent Usage low-cache warning.
-`[codex] show_email = true` shows each Codex account's login email, read from the
-`email` claim of the id_token in its `auth.json`, instead of its `CODEX_HOME`.
-It is off by default because `auth.json` holds credentials; the email is a
-display label only and never decides which account a reading belongs to.
 `providers = ["claude", "codex"]` (optional, under `[ui]`) limits subscription quota
 collection to those families. Use family IDs (`claude`, `codex`, `opencode`,
 `grok`, `agy`, `kilo`, `devin`), not profile IDs: all configured profiles in an
@@ -759,6 +752,20 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   ([contract](docs/collect-json-v1.md)). Both point usagebar at that folder
   (`HERDR_PLUGIN_CONFIG_DIR` through `/usr/bin/env`, or `--config-dir` on
   Windows); install seeds it with `[notify] delivery = "external"`.
+- **Codex login email (optional):** To show the current login in the Desktop
+  Usage panel, add this to the Desktop config above:
+
+  ```toml
+  [codex]
+  show_email = true
+  ```
+
+  The default is off. When enabled, `usagebar collect --format v1` includes
+  `currentLoginEmail` if the local `auth.json` ID token has an email claim.
+  The panel labels it **Current login** and keeps `CODEX_HOME` as the quota
+  row's identity: a saved rollout may predate an account switch. The email
+  does not identify the quota's owner or affect account matching. TUI panels
+  and notifications do not show the email.
 - **Claude statusLine (optional, recommended):** it keeps the 5h window fresh.
   Use one command for every Claude config dir; it routes by
   `CLAUDE_CONFIG_DIR` and must see the same config:

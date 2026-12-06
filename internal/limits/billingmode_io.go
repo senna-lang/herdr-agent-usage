@@ -39,7 +39,10 @@ func DefaultBillingDeps() BillingDeps {
 	codexProfiles := ResolvedCodexProfiles()
 	grokProfiles := ResolvedGrokProfiles()
 	openCodeProfiles := ResolvedOpenCodeProfiles()
+	return billingDepsForProfiles(profiles, codexProfiles, grokProfiles, openCodeProfiles)
+}
 
+func billingDepsForProfiles(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile) BillingDeps {
 	ids := make([]string, len(profiles))
 	for i, profile := range profiles {
 		ids[i] = profile.ID

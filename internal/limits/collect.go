@@ -15,6 +15,7 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/grok"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/kilo"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/opencode"
+	"github.com/senna-lang/herdr-agent-usage/internal/setup"
 )
 
 // LimitsCollector fetches one provider's rate-limit snapshot.
@@ -74,6 +75,12 @@ type CollectOptions struct {
 	// quotaProviders limits both rows and sibling probes to billing-eligible
 	// family/profile pairs (nil = no scoped billing or active-pane filter).
 	quotaProviders map[quotaProvider]bool
+
+	// Default collectors, filters, and activity share the resolved profiles.
+	billingDeps        func() BillingDeps
+	activeProviderSet  func([]OpenPaneSnapshot) map[string]bool
+	attachPaneActivity func([]ProviderLimits, []OpenPaneSnapshot, int64) []ProviderLimits
+	codexProfiles      []codex.CodexProfile
 }
 
 // DefaultCollectOptions wires production local collectors (no network), one
@@ -84,8 +91,23 @@ func DefaultCollectOptions() CollectOptions {
 
 // DefaultCollectOptionsWithFamilies uses an already-resolved quota policy.
 func DefaultCollectOptionsWithFamilies(families map[string]bool) CollectOptions {
+	return defaultCollectOptions(families, nil)
+}
+
+// DefaultCollectOptionsForReport uses the report's quota policy and Codex
+// settings, including the opt-in current login email.
+func DefaultCollectOptionsForReport(cfg setup.PluginConfig) CollectOptions {
+	return defaultCollectOptions(cfg.QuotaPolicy.Families, &cfg)
+}
+
+func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginConfig) CollectOptions {
+	var codexProfiles []codex.CodexProfile
+	if reportConfig != nil {
+		// Reports still advertise Codex watch roots when quotas are disabled.
+		codexProfiles = reportConfig.ResolveCodexProfiles(processEnvMap())
+	}
 	if families != nil && len(families) == 0 {
-		return CollectOptions{Families: families}
+		return CollectOptions{Families: families, codexProfiles: codexProfiles}
 	}
 
 	profiles := ResolvedClaudeProfiles()
@@ -111,17 +133,24 @@ func DefaultCollectOptionsWithFamilies(families map[string]bool) CollectOptions 
 		}
 	}
 
-	codexProfiles := ResolvedCodexProfiles()
+	var codexShowEmail bool
+	if reportConfig == nil {
+		codexProfiles = ResolvedCodexProfiles()
+	} else {
+		codexShowEmail = reportConfig.CodexShowEmail
+	}
 	multiCodex := len(codexProfiles) > 1
-	codexShowEmail := ResolvedCodexShowEmail()
 	codexCollectors := make([]CodexProfileCollector, len(codexProfiles))
 	for i, profile := range codexProfiles {
 		codexCollectors[i] = CodexProfileCollector{
 			ID:    profile.ID,
 			Label: profile.Label,
 			Collector: func(_ *string, nowMs int64) ProviderLimits {
-				pl := CollectCodexLimitsIn(profile.Home, profile.ID, profile.Label, nowMs)
-				return applyCodexProfileGrouping(pl, profile, multiCodex, codexShowEmail)
+				accountID, email := codex.LoginIn(profile.Home, codexShowEmail)
+				pl := collectCodexLimitsIn(profile.Home, profile.ID, profile.Label, accountID, nowMs)
+				pl.Account = accountID
+				pl.CurrentLoginEmail = email
+				return applyCodexProfileGrouping(pl, profile, multiCodex)
 			},
 		}
 	}
@@ -190,6 +219,30 @@ func DefaultCollectOptionsWithFamilies(families map[string]bool) CollectOptions 
 			pl.Installed = dirExists(pl.Home)
 			return pl
 		},
+		billingDeps: func() BillingDeps {
+			return billingDepsForProfiles(profiles, codexProfiles, grokProfiles, openCodeProfiles)
+		},
+		activeProviderSet: func(panes []OpenPaneSnapshot) map[string]bool {
+			return activeProviderSetForProfiles(profiles, codexProfiles, grokProfiles, openCodeProfiles, panes)
+		},
+		attachPaneActivity: func(rows []ProviderLimits, panes []OpenPaneSnapshot, nowMs int64) []ProviderLimits {
+			return collectAndAttachPaneActivityWith(rows, panes, nowMs, func(map[string]bool) paneActivityProfiles {
+				return paneActivityProfiles{claude: profiles, codex: codexProfiles, grok: grokProfiles, openCode: openCodeProfiles}
+			})
+		},
+		codexProfiles: codexProfiles,
+	}
+}
+
+// BindPaneActivity attaches the given panes' quota activity after collection.
+// Default options use the same profile snapshot for activity and quota rows.
+func (opts *CollectOptions) BindPaneActivity(panes []OpenPaneSnapshot) {
+	attach := opts.attachPaneActivity
+	if attach == nil {
+		attach = CollectAndAttachPaneActivity
+	}
+	opts.Attach = func(rows []ProviderLimits, nowMs int64) []ProviderLimits {
+		return attach(rows, panes, nowMs)
 	}
 }
 
