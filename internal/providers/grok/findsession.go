@@ -297,6 +297,13 @@ func ResolveSignalsPathIn(home string, sessionID, cwd *string) string {
 	return resolveSignalsPathFrom(home, sessionID, cwd)
 }
 
+// ResolveSignalsPathWithMatchIn additionally reports whether the selected
+// signals file belongs to the supplied nonempty session ID.
+func ResolveSignalsPathWithMatchIn(home string, sessionID, cwd *string) (path string, exact bool) {
+	path = ResolveSignalsPathIn(home, sessionID, cwd)
+	return path, path != "" && sessionID != nil && *sessionID != "" && filepath.Base(filepath.Dir(path)) == *sessionID
+}
+
 func resolveSignalsPathFrom(home string, sessionID, cwd *string) string {
 	live := liveSessionIDsIn(home, cwd)
 	bound := ""

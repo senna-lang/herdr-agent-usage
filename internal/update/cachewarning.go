@@ -36,7 +36,7 @@ func CollectLowCachePanes(snapshots []limits.OpenPaneSnapshot) []limits.LowCache
 			}
 			return snapshot.Label
 		},
-		resolveProvider,
+		resolveProvider.ProviderID,
 		func(paneID string, pane herdrcli.PaneInfo, providerID string) *core.ContextUsage {
 			if pane.Agent == nil {
 				return nil

@@ -208,23 +208,3 @@ func resolveUsageForPath(path string) *TranscriptUsage {
 	}
 	return usage
 }
-
-// ResolveProfileForSession finds the unique profile containing the session's
-// transcript. A copied transcript can appear in multiple profiles; never guess.
-func ResolveProfileForSession(sessionID string, roots map[string]string) (providerID string, ok bool) {
-	if sessionID == "" {
-		return "", false
-	}
-	for id, root := range roots {
-		if root == "" {
-			continue
-		}
-		if findSessionFileIn(root, sessionID) != "" {
-			if ok {
-				return "", false
-			}
-			providerID, ok = id, true
-		}
-	}
-	return providerID, ok
-}

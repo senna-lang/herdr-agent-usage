@@ -158,6 +158,9 @@ For Claude Code, the context meter uses the window size reported by the
 session's statusLine when available. Token counts still come from the transcript.
 The observed size is scoped to the Claude profile and expires after 24 hours;
 without a recent observation the meter falls back to the model's default.
+When a pane refresh or periodic sidebar update finds the same session in
+multiple profiles, it clears the previous account, context and cache values.
+With quotas disabled, a temporarily missing transcript keeps its last readings.
 
 ### Supported agents
 

@@ -1,7 +1,9 @@
 package update
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -412,6 +414,283 @@ config_dir = "~/claude-work"
 	for _, name := range []string{"context", "context_meter", "limit", "limit_low", "limit_mid", "limit_high"} {
 		if strings.Contains(metadata, "--token "+name+"=") {
 			t.Errorf("ambiguous Claude pane published %s: %q", name, metadata)
+		}
+	}
+}
+
+func TestRunUpdateForPane_ClaudeContextAttributionTransition(t *testing.T) {
+	root := useSidebarQuotaConfig(t, `[ui]
+providers = []
+cache_display = true
+
+[[claude.profiles]]
+id = "home"
+label = "home-account"
+config_dir = "~/.claude"
+
+[[claude.profiles]]
+id = "work"
+label = "work-account"
+config_dir = "~/claude-work"
+`)
+	for _, key := range []string{
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+		"ANTHROPIC_BASE_URL", "ANTHROPIC_AWS_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+		"ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL",
+	} {
+		t.Setenv(key, "")
+	}
+	const sessionID = "11111111-2222-4333-8444-555555555555"
+	now := time.Now()
+	transcript := []byte(fmt.Sprintf(`{"type":"assistant","sessionId":%q,"timestamp":%q,"message":{"model":"claude-opus-5","usage":{"input_tokens":12500,"cache_read_input_tokens":37500,"output_tokens":1000}}}`+"\n",
+		sessionID, now.UTC().Format(time.RFC3339Nano)))
+	profiles := limits.ResolvedClaudeProfiles()
+	if len(profiles) != 2 {
+		t.Fatalf("got %d Claude fixture profiles, want 2", len(profiles))
+	}
+	windows := map[string]int{"home": 200_000, "work": 500_000}
+	paths := make(map[string]string, len(profiles))
+	for _, profile := range profiles {
+		project := filepath.Join(profile.ProjectsRoot, "repo")
+		if err := os.MkdirAll(project, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		paths[profile.ID] = filepath.Join(project, sessionID+".jsonl")
+		input := fmt.Sprintf(`{"session_id":%q,"context_window":{"context_window_size":%d}}`, sessionID, windows[profile.ID])
+		observation, ok := claude.ParseContextWindowObservation([]byte(input))
+		if !ok {
+			t.Fatalf("invalid observation fixture for Claude profile %q", profile.ID)
+		}
+		if err := profile.WriteContextWindowObservation(profile.ConfigDir, observation, now.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home, work := paths["home"], paths["work"]
+	if err := os.WriteFile(home, transcript, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := useQuotaHerdr(t, root, "", "")
+	refresh := func(t *testing.T, status string, force bool, current map[string]string) (map[string]string, string) {
+		t.Helper()
+		tokens, err := json.Marshal(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("QUOTA_PANE", fmt.Sprintf(`{"result":{"pane":{"agent":"claude","agent_status":%q,"cwd":%q,"agent_session":{"kind":"id","value":%q},"tokens":%s}}}`,
+			status, root, sessionID, tokens))
+		if err := os.WriteFile(log, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		RunUpdateForPane("p1", force)
+		metadata := quotaMetadata(t, log)
+		next := maps.Clone(current)
+		for line := range strings.SplitSeq(metadata, "\n") {
+			if _, token, ok := strings.Cut(line, " --token "); ok {
+				name, value, _ := strings.Cut(token, "=")
+				next[name] = value
+			} else if _, name, ok := strings.Cut(line, " --clear-token "); ok {
+				delete(next, name)
+			}
+		}
+		return next, metadata
+	}
+	assertAttributed := func(t *testing.T, tokens map[string]string, account, percentage string) {
+		t.Helper()
+		if tokens["limit"] != account || tokens["limit_high"] != account {
+			t.Fatalf("account tokens = %q / %q, want %q in both", tokens["limit"], tokens["limit_high"], account)
+		}
+		meter := tokens["context_meter"]
+		if !strings.Contains(meter, percentage) || tokens["context"] != meter {
+			t.Fatalf("context tokens = %q / %q, want matching meters showing %s", tokens["context"], meter, percentage)
+		}
+		if tokens["cache_mid"] == "" {
+			t.Fatal("cache hit band was not published")
+		}
+	}
+
+	initial, _ := refresh(t, "working", false, map[string]string{})
+	assertAttributed(t, initial, "home-account", "25%")
+
+	for _, tc := range []struct {
+		name      string
+		duplicate bool
+		account   string
+		percent   string
+	}{
+		{"missing", false, "home-account", "25%"},
+		{"duplicate", true, "work-account", "10%"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backup := home + ".bak"
+			if tc.duplicate {
+				if err := os.WriteFile(work, transcript, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(home, backup); err != nil {
+				t.Fatal(err)
+			}
+
+			after := initial
+			for _, mode := range []struct {
+				name, status string
+				force        bool
+			}{
+				{"working", "working", false},
+				{"idle", "idle", false},
+				{"forced", "working", true},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					// Each mode sees the same tokens previously written on the uniquely attributed pane.
+					next, writes := refresh(t, mode.status, mode.force, initial)
+					after = next
+					for _, name := range []string{"context", "context_meter", "limit", "limit_high", "cache_mid"} {
+						got, present := next[name]
+						if tc.duplicate {
+							if present || strings.Contains(writes, " --token "+name+"=") {
+								t.Errorf("duplicate transcript left %s = %q or republished it; writes: %q", name, got, writes)
+							}
+						} else if got != initial[name] {
+							t.Errorf("missing transcript changed %s to %q, want prior %q; writes: %q", name, got, initial[name], writes)
+						}
+					}
+				})
+			}
+
+			if tc.duplicate {
+				if err := os.Remove(home); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(backup, home); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("recovery", func(t *testing.T) {
+				recovered, writes := refresh(t, "idle", !tc.duplicate, after)
+				assertAttributed(t, recovered, tc.account, tc.percent)
+				for _, name := range []string{"context_meter", "limit"} {
+					if !strings.Contains(writes, " --token "+name+"="+recovered[name]+"\n") {
+						t.Errorf("recovery did not publish %s; writes: %q", name, writes)
+					}
+				}
+			})
+		})
+	}
+}
+
+const duplicateClaudeSession = "11111111-2222-4333-8444-555555555555"
+
+func useDuplicateClaudeSession(t *testing.T, providerAllowlist string) (string, []claude.ClaudeProfile) {
+	t.Helper()
+	root := useSidebarQuotaConfig(t, `[ui]
+providers = `+providerAllowlist+`
+
+[[claude.profiles]]
+id = "home"
+label = "home-account"
+config_dir = "~/.claude"
+
+[[claude.profiles]]
+id = "work"
+label = "work-account"
+config_dir = "~/claude-work"
+`)
+	profiles := limits.ResolvedClaudeProfiles()
+	if len(profiles) != 2 {
+		t.Fatalf("got %d Claude fixture profiles, want 2", len(profiles))
+	}
+	transcript := []byte(`{"type":"assistant","sessionId":"` + duplicateClaudeSession + `","message":{"model":"claude-opus-5","usage":{"input_tokens":12500,"cache_read_input_tokens":37500}}}` + "\n")
+	for _, profile := range profiles {
+		project := filepath.Join(profile.ProjectsRoot, "repo")
+		if err := os.MkdirAll(project, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, duplicateClaudeSession+".jsonl"), transcript, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, profiles
+}
+
+func priorClaudeSidebarTokens() map[string]string {
+	return map[string]string{
+		"limit":         "home-account",
+		"limit_high":    "home-account",
+		"context":       "5h 72% · 7d 15% · ⛁ 25% (50k)",
+		"context_meter": "⛁ 25% (50k)",
+		"cache_mid":     "cache hit 75.0%",
+		"limit_5h_mid":  "72% 2h",
+		"limit_7d_low":  "15% 2d",
+	}
+}
+
+func TestPublishCollectedLimits_ClaudeAttributionTransition(t *testing.T) {
+	const missingSession = "22222222-3333-4444-8555-666666666666"
+	for _, tc := range []struct{ name, allowlist string }{
+		{"all-quota-disabled", `[]`},
+		{"claude-quota-denied", `["codex"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := useDuplicateClaudeSession(t, tc.allowlist)
+			useQuotaHerdr(t, root, fmt.Sprintf(`{"result":{"panes":[
+				{"pane_id":"duplicate","agent":"claude","agent_session":{"kind":"id","value":%q}},
+				{"pane_id":"missing","agent":"claude","agent_session":{"kind":"id","value":%q}}
+			]}}`, duplicateClaudeSession, missingSession), "")
+			panes := map[string]map[string]string{
+				"duplicate": priorClaudeSidebarTokens(),
+				"missing":   priorClaudeSidebarTokens(),
+			}
+			wantMissing := maps.Clone(panes["missing"])
+			delete(wantMissing, "limit_5h_mid")
+			delete(wantMissing, "limit_7d_low")
+			wantMissing["context"] = wantMissing["context_meter"]
+			writer := metadataTokenWriter{
+				set:   func(id, _, name, value string) bool { panes[id][name] = value; return true },
+				clear: func(id, _, name string) bool { delete(panes[id], name); return true },
+			}
+			PublishCollectedLimitsWith(writer, func(id string) herdrcli.PaneInfo {
+				return herdrcli.PaneInfo{Tokens: panes[id]}
+			}, nil, 0)
+
+			t.Run("duplicate", func(t *testing.T) {
+				if got := panes["duplicate"]; len(got) != 0 {
+					t.Errorf("duplicate transcript kept stale sidebar tokens: %v", got)
+				}
+			})
+			t.Run("missing", func(t *testing.T) {
+				if got := panes["missing"]; !maps.Equal(got, wantMissing) {
+					t.Errorf("missing transcript kept %v, want quota-only cleanup to leave %v", got, wantMissing)
+				}
+			})
+		})
+	}
+}
+
+func TestRunUpdateForPane_ClaudeAmbiguousWorkingWithQuotaEnabled(t *testing.T) {
+	root, profiles := useDuplicateClaudeSession(t, `["claude"]`)
+	for _, profile := range profiles {
+		const quota = `{"cachedUsageUtilization":{"utilization":{"five_hour":{"utilization":40}}}}`
+		if err := os.WriteFile(profile.JSONPath, []byte(quota), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prior := priorClaudeSidebarTokens()
+	tokens, err := json.Marshal(prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := useQuotaHerdr(t, root, "", fmt.Sprintf(`{"result":{"pane":{"agent":"claude","agent_status":"working","cwd":%q,
+		"agent_session":{"kind":"id","value":%q},"tokens":%s}}}`, root, duplicateClaudeSession, tokens))
+
+	RunUpdateForPane("p1", false)
+
+	metadata := quotaMetadata(t, log)
+	for name := range prior {
+		if !strings.Contains(metadata, " --clear-token "+name+"\n") {
+			t.Errorf("working pane with duplicate transcripts did not clear %s: %q", name, metadata)
+		}
+	}
+	for _, prefix := range []string{"limit", "context", "cache"} {
+		if strings.Contains(metadata, " --token "+prefix) {
+			t.Errorf("working pane with duplicate transcripts republished %s metadata: %q", prefix, metadata)
 		}
 	}
 }
