@@ -39,7 +39,7 @@ Adding fields is compatible. Renaming or removing one bumps `version`.
     "label": "work",                 // the text pane's heading for a lone entry
     "groupLabel": "Claude",          // set when 2+ accounts of a family share a heading
     "accountLabel": "me@example.com",
-    "profileId": "claude-work",      // the [[claude.profiles]] entry behind it
+    "profileId": "claude-work",      // the [[claude.profiles]] entry behind it (a ccflare row: its own row id)
     "profileLabel": "work",
     "identity": "me@example.com",    // login email, else the account's config/home dir
     "account": "opaque-account-key", // proven account join key, else ""; not display text
@@ -97,6 +97,13 @@ the three fixed slots (for example a second weekly limit scoped to one model);
 `id` and `label` appear only on these entries, so a slot entry is unchanged.
 `id` identifies the window and does not change between reports; `label` is
 meant for display. A host that does not know `extra` can ignore those entries.
+
+Rows from a better-ccflare proxy (see the README) have `source` `"ccflare"`,
+`family` `"claude"` and `groupLabel` `"Claude (ccflare)"`. There is one per
+proxy account: `account` is the proxy's account id, and `profileId` is the
+row's own id (`claude-ccflare-<id>`), not a `[[claude.profiles]]` entry. Model-scoped
+weekly limits are `extra` windows such as `id` `weekly-scoped-fable`, `label`
+`Fable 7d`. A failure row is `inUse` and carries a `note` but no windows.
 
 `account` is an opaque, provider-scoped identity, not an email to display.
 For Antigravity, `identity` includes the login email from the selected
