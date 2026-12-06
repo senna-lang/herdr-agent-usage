@@ -227,3 +227,50 @@ func TestAntigravityStatusLineQuotaPolicyKeepsContext(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectAntigravityIdentityV1(t *testing.T) {
+	root := review141Sandbox(t, false)
+	writeQuotaConfig(t, root, `["agy"]`)
+	sessionsDir := antigravity.SessionsDir(filepath.Join(root, "state"))
+
+	now := time.Now()
+	const newestEmail = "newest@example.com"
+	newestReset := now.Add(48 * time.Hour)
+	// Write the older observation last so write order isn't recency.
+	for _, snap := range []antigravity.Snapshot{
+		{
+			SessionID:   "22222222-2222-4222-8222-222222222222",
+			Email:       newestEmail,
+			UpdatedAtMs: now.Add(-time.Minute).UnixMilli(),
+			Quota: map[string]antigravity.QuotaWindow{
+				"gemini-weekly": {RemainingFraction: 0.25, ResetTime: newestReset.UTC().Format(time.RFC3339)},
+			},
+		},
+		{
+			SessionID:   "11111111-1111-4111-8111-111111111111",
+			Email:       "older@example.com",
+			UpdatedAtMs: now.Add(-2 * time.Minute).UnixMilli(),
+			Quota: map[string]antigravity.QuotaWindow{
+				"gemini-weekly": {RemainingFraction: 0.75, ResetTime: now.Add(24 * time.Hour).UTC().Format(time.RFC3339)},
+			},
+		},
+	} {
+		if err := antigravity.WriteSnapshot(sessionsDir, snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := review141Run(t, root, nil, "collect", "--format", "v1", "--all", "--quotas-only", "--panes", "[]")
+	report := readQuotaCollectReport(t, got)
+	if len(report.Providers) != 1 || report.Providers[0].ProviderID != "agy" {
+		t.Fatalf("want only the Antigravity provider: %s", got.stdout)
+	}
+	p := report.Providers[0]
+	if p.Identity != newestEmail || len(p.Windows) != 1 || p.Windows[0].UsedPercent != 75 ||
+		p.Windows[0].ResetsAt == nil || *p.Windows[0].ResetsAt != newestReset.Unix() {
+		t.Fatalf("want the newest Antigravity identity and weekly usage together: %s", got.stdout)
+	}
+	if p.Account != "" || p.SameAccountAs != "" {
+		t.Fatalf("want a display identity without an account join key: %s", got.stdout)
+	}
+}
