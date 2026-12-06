@@ -631,13 +631,19 @@ func TestPublishCollectedLimits_ClaudeAttributionTransition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root, _ := useDuplicateClaudeSession(t, tc.allowlist)
 			useQuotaHerdr(t, root, fmt.Sprintf(`{"result":{"panes":[
-				{"pane_id":"duplicate","agent":"claude","agent_session":{"kind":"id","value":%q}},
-				{"pane_id":"missing","agent":"claude","agent_session":{"kind":"id","value":%q}}
+				{"pane_id":"duplicate","agent":"claude","agent_session":{"kind":"id","value":%[1]q}},
+				{"pane_id":"duplicate-provider-only","agent":"claude","agent_session":{"kind":"id","value":%[1]q}},
+				{"pane_id":"duplicate-provider-normalized","agent":"claude","agent_session":{"kind":"id","value":%[1]q}},
+				{"pane_id":"missing","agent":"claude","agent_session":{"kind":"id","value":%[2]q}}
 			]}}`, duplicateClaudeSession, missingSession), "")
 			panes := map[string]map[string]string{
-				"duplicate": priorClaudeSidebarTokens(),
-				"missing":   priorClaudeSidebarTokens(),
+				"duplicate":                     priorClaudeSidebarTokens(),
+				"missing":                       priorClaudeSidebarTokens(),
+				"duplicate-provider-only":       {"provider": "home"},
+				"duplicate-provider-normalized": {"provider": "claude"},
 			}
+			panes["duplicate"]["provider"] = "home"
+			panes["missing"]["provider"] = "home"
 			wantMissing := maps.Clone(panes["missing"])
 			delete(wantMissing, "limit_5h_mid")
 			delete(wantMissing, "limit_7d_low")
@@ -650,11 +656,14 @@ func TestPublishCollectedLimits_ClaudeAttributionTransition(t *testing.T) {
 				return herdrcli.PaneInfo{Tokens: panes[id]}
 			}, nil, 0)
 
-			t.Run("duplicate", func(t *testing.T) {
-				if got := panes["duplicate"]; len(got) != 0 {
-					t.Errorf("duplicate transcript kept stale sidebar tokens: %v", got)
-				}
-			})
+			wantDuplicate := map[string]string{"provider": "claude"}
+			for _, pane := range []string{"duplicate", "duplicate-provider-only", "duplicate-provider-normalized"} {
+				t.Run(pane, func(t *testing.T) {
+					if got := panes[pane]; !maps.Equal(got, wantDuplicate) {
+						t.Errorf("duplicate transcript kept %v, want only the generic provider %v", got, wantDuplicate)
+					}
+				})
+			}
 			t.Run("missing", func(t *testing.T) {
 				if got := panes["missing"]; !maps.Equal(got, wantMissing) {
 					t.Errorf("missing transcript kept %v, want quota-only cleanup to leave %v", got, wantMissing)

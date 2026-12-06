@@ -111,9 +111,17 @@ func hasSidebarWindowTokens(tokens map[string]string) bool {
 	return false
 }
 
-func hasPaneAttributionTokens(tokens map[string]string) bool {
+func hasStalePaneProviderToken(tokens map[string]string, agent string) bool {
+	provider := tokens["provider"]
+	return provider != "" && provider != agent
+}
+
+func hasPaneAttributionTokens(tokens map[string]string, agent string) bool {
 	if len(tokens) == 0 {
 		return false
+	}
+	if hasStalePaneProviderToken(tokens, agent) {
+		return true
 	}
 	if tokens["limit"] != "" || tokens["context"] != "" || tokens["context_meter"] != "" || tokens["cache"] != "" {
 		return true
@@ -129,6 +137,14 @@ func hasPaneAttributionTokens(tokens map[string]string) bool {
 		}
 	}
 	return hasSidebarWindowTokens(tokens)
+}
+
+func clearAmbiguousPaneAttribution(writer metadataTokenWriter, snap limits.OpenPaneSnapshot, tokens map[string]string) {
+	clearPaneAttributionTokens(writer, snap.PaneID, tokens, false)
+	// Replace a stale label without populating a provider on a cold pane.
+	if hasStalePaneProviderToken(tokens, snap.Agent) {
+		writeMetadataTokenWith(writer, tokens, snap.PaneID, "provider", snap.Agent, false)
+	}
 }
 
 // Window bands are subscription-only. In the absence of billing probes,
@@ -269,12 +285,12 @@ func PublishCollectedLimitsWith(
 		for _, snap := range snaps {
 			tokens := getPane(snap.PaneID).Tokens
 			multi := hasMultipleProfiles(snap)
-			if multi && snap.SessionID != nil && *snap.SessionID != "" && hasPaneAttributionTokens(tokens) {
+			if multi && snap.SessionID != nil && *snap.SessionID != "" && hasPaneAttributionTokens(tokens, snap.Agent) {
 				if resolve == nil {
 					resolve = buildResolver()
 				}
 				if _, match := resolve(snap); match == limits.PaneProviderAmbiguous {
-					clearPaneAttributionTokens(writer, snap.PaneID, tokens, false)
+					clearAmbiguousPaneAttribution(writer, snap, tokens)
 					continue
 				}
 			}
@@ -291,7 +307,7 @@ func PublishCollectedLimitsWith(
 	for _, snap := range snaps {
 		providerID, match := resolve(snap)
 		if match == limits.PaneProviderAmbiguous {
-			clearPaneAttributionTokens(writer, snap.PaneID, getPane(snap.PaneID).Tokens, false)
+			clearAmbiguousPaneAttribution(writer, snap, getPane(snap.PaneID).Tokens)
 			continue
 		}
 		if match != limits.PaneProviderResolved {

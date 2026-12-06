@@ -259,6 +259,18 @@ func TestBuildHarnessPaneProviderResolver_GrokProfileAttribution(t *testing.T) {
 			t.Fatalf("got (%q, %v), want empty ID and %v", got, match, PaneProviderMissing)
 		}
 	})
+	t.Run("live replacement does not hide duplicate bound session", func(t *testing.T) {
+		active := fmt.Sprintf(`[{"session_id":%q,"cwd":%q,"opened_at":"2026-07-15T00:00:00Z"}]`, sessionID, cwd)
+		if err := os.WriteFile(filepath.Join(homeB, "active_sessions.json"), []byte(active), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if selected := grok.ResolveSignalsPathIn(homeB, &shared, &cwd); filepath.Base(filepath.Dir(selected)) != sessionID {
+			t.Fatalf("usage selector chose %q, want session %q", selected, sessionID)
+		}
+		if got, match := resolve(OpenPaneSnapshot{Agent: "grok", SessionID: &shared, Cwd: &cwd}); got != "" || match != PaneProviderAmbiguous {
+			t.Fatalf("got (%q, %v), want empty ID and %v", got, match, PaneProviderAmbiguous)
+		}
+	})
 }
 
 func writeOpenCodeSession(t *testing.T, dataDir, sessionID, cwd string) {

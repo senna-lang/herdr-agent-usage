@@ -288,23 +288,20 @@ func FindSignalsPathBySessionID(sessionID string) string {
 // Zero live sessions fall back to the newest historical directory so a cwd
 // that has been used more than once is not blanked.
 func ResolveSignalsPath(sessionID, cwd *string) string {
-	return resolveSignalsPathFrom(grokHome(), sessionID, cwd)
+	return ResolveSignalsPathIn(grokHome(), sessionID, cwd)
 }
 
 // ResolveSignalsPathIn resolves a pane only inside one configured GROK_HOME.
 // It never falls back to another profile's session store.
 func ResolveSignalsPathIn(home string, sessionID, cwd *string) string {
-	return resolveSignalsPathFrom(home, sessionID, cwd)
+	path, _ := ResolveSignalsPathWithMatchIn(home, sessionID, cwd)
+	return path
 }
 
-// ResolveSignalsPathWithMatchIn additionally reports whether the selected
-// signals file belongs to the supplied nonempty session ID.
-func ResolveSignalsPathWithMatchIn(home string, sessionID, cwd *string) (path string, exact bool) {
-	path = ResolveSignalsPathIn(home, sessionID, cwd)
-	return path, path != "" && sessionID != nil && *sessionID != "" && filepath.Base(filepath.Dir(path)) == *sessionID
-}
-
-func resolveSignalsPathFrom(home string, sessionID, cwd *string) string {
+// ResolveSignalsPathWithMatchIn returns the selected usage path and reports
+// whether the profile contains a signals file for the bound session ID, even
+// when usage selection prefers a different live session.
+func ResolveSignalsPathWithMatchIn(home string, sessionID, cwd *string) (path string, boundFound bool) {
 	live := liveSessionIDsIn(home, cwd)
 	bound := ""
 	if sessionID != nil {
@@ -312,18 +309,18 @@ func resolveSignalsPathFrom(home string, sessionID, cwd *string) string {
 	}
 	boundPath := signalsPathForIDIn(home, bound, cwd)
 	if bound != "" && containsSessionID(live, bound) && boundPath != "" {
-		return boundPath
+		return boundPath, true
 	}
 	if len(live) == 1 {
 		if path := signalsPathForIDIn(home, live[0], cwd); path != "" {
-			return path
+			return path, boundPath != ""
 		}
 	}
 	if boundPath != "" {
-		return boundPath
+		return boundPath, true
 	}
 	if len(live) > 1 {
-		return ""
+		return "", false
 	}
-	return historicalSignalsPathIn(home, cwd)
+	return historicalSignalsPathIn(home, cwd), false
 }
