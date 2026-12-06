@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)
 ![herdr 0.7.5+](https://img.shields.io/badge/herdr-0.7.5%2B-6E56CF)
-![platforms: linux | macOS](https://img.shields.io/badge/platforms-linux%20%7C%20macOS-lightgrey)
+![platforms: linux | macOS | windows](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-lightgrey)
 
 Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app)) and a plugin for [Herdr TUI](https://herdr.dev/tui/).
 
@@ -35,8 +35,16 @@ herdr plugin action invoke usagebar.open-limits
 
 ## Requirements
 
+These are for the Herdr TUI plugin. The herdr-app panel has its own
+requirements in [herdr-app](#herdr-app).
+
+| | Herdr TUI plugin | herdr-app panel |
+| --- | --- | --- |
+| macOS | Yes | Yes |
+| Linux | Yes | Yes |
+| Windows | Yes: Windows PowerShell 5.1 (built in) runs the build hook | Yes: install from Git Bash with Go ([details](#herdr-app)) |
+
 - **Herdr ≥ 0.7.5**
-- **macOS or Linux**
 - Agent integrations for reliable session matching (recommended):
 
 ```bash
@@ -63,7 +71,9 @@ herdr plugin action invoke usagebar.enable-toast
 herdr server reload-config
 ```
 
-`herdr plugin install` provisions the `usagebar` binary via the manifest's `[[build]]` hook: it builds with the local Go toolchain (≥ 1.25) when available, and otherwise downloads a prebuilt binary from [GitHub Releases](https://github.com/senna-lang/herdr-agent-usage/releases) (macOS / Linux, arm64 / amd64). `usagebar.setup` repeats this resolution as a fallback for installs predating the build hook. To build manually instead, run `make build` in the plugin root.
+`herdr plugin install` provisions the `usagebar` binary via the manifest's `[[build]]` hook: it builds with the local Go toolchain (≥ 1.25) when available, and otherwise downloads a prebuilt binary from [GitHub Releases](https://github.com/senna-lang/herdr-agent-usage/releases) (macOS / Linux / Windows, arm64 / amd64). To build manually instead, run `make build` in the plugin root (Windows: `powershell -File bin\ensure-binary.ps1 --build`).
+
+Actions and the limits pane run `bin/usagebar` directly on every platform. Herdr rejects two actions with the same id even when their `platforms` differ, so they cannot have per-platform wrappers; on Windows Herdr resolves `bin/usagebar` to `bin\usagebar.exe`. On Windows the event and startup hooks run the binary directly as well, and `bin\ensure-binary.ps1` is the build hook.
 
 Release downloads are pinned to the version in `herdr-plugin.toml`: the binary and `SHA256SUMS` must come from that exact `v<version>` release. The installer requires `shasum` or `sha256sum` and verifies the selected file before making it executable or running it. Missing or invalid checksums, unavailable release assets, or verification failures abort installation without replacing the existing binary; a failed install hook lets Herdr retain the previous working installation. There is no automatic fallback to `latest`.
 
@@ -81,7 +91,7 @@ On Herdr 0.9.4+:
 herdr plugin update usagebar --yes
 ```
 
-That refetches the GitHub-managed checkout and runs `[[build]]` again. Running plugin panes keep their original files; new invocations pick up the update without a config reload. Startup hooks run at the next server start. Locally linked plugins are left alone — rebuild those with `make build`.
+That refetches the GitHub-managed checkout and runs `[[build]]` again. Running plugin panes keep their original files; new invocations pick up the update without a config reload. Startup hooks run at the next server start. Locally linked plugins are left alone — rebuild those with `make build` (Windows: `powershell -File bin\ensure-binary.ps1 --build`, which works while the limits pane still runs the old binary).
 
 On Herdr older than 0.9.4 there is no separate update command:
 
@@ -588,6 +598,13 @@ For Claude 5h / 7d windows and toasts, pipe the status line through this plugin.
 }
 ```
 
+On Windows there is no wrapper script; the command runs the binary directly
+(forward slashes work in Git Bash, which Claude Code uses on Windows):
+
+```json
+"command": "C:/path/to/herdr-agent-usage/bin/usagebar.exe statusline"
+```
+
 After install, resolve the path with `herdr plugin list` (plugin root under Herdr’s config). `usagebar.setup` prints a ready-to-paste command when `HERDR_PLUGIN_ROOT` is available.
 
 ## Rate-limit alerts
@@ -787,7 +804,7 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   `--config-dir`, since Windows has no `/usr/bin/env` and herdr-app's `exec()`
   takes no environment. A checkout without symlink support is fine: install
   copies the target of `agent-usage-tabs/model.js`. The herdr TUI plugin
-  itself remains macOS and Linux only.
+  supports Windows too (see [Install](#install)).
 - Config dirs share windows only when the observation proves the same account.
   For Claude, the statusLine bridge records email and organization UUID with
   the windows; both must match the current login. Legacy untagged caches and
@@ -943,7 +960,7 @@ State files written by the plugin (caches, usage history, notification state, he
 
 - **Not a billing dashboard.** Local transcripts / rollouts / signals (and optional OpenCode web / Grok.com credits) can differ from official consoles (other machines, server-side windows).
 - **Herdr core config is not rewritten on install.** Use `usagebar.setup` / `usagebar.enable-toast` or edit by hand.
-- **macOS / Linux** only. On Herdr 0.9+, `$context` length follows the configured `ui.sidebar_width`, not a drag-resized or per-client sidebar.
+- On Herdr 0.9+, `$context` length follows the configured `ui.sidebar_width`, not a drag-resized or per-client sidebar.
 
 ## Contributing
 

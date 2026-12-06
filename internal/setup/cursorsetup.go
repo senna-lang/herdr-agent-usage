@@ -9,12 +9,14 @@
  */
 package setup
 
+import "strings"
+
 // CursorStatusLineSnippet is the cli-config.json entry enabling Cursor context
 // usage, given the plugin root.
 func CursorStatusLineSnippet(pluginRoot string) string {
 	return `  "statusLine": {
     "type": "command",
-    "command": "bash ` + pluginRoot + `/bin/run-cursor-statusline.sh"
+    "command": "` + jsonString(bridgeCommand(pluginRoot, "run-cursor-statusline.sh", "cursor-statusline")) + `"
   }`
 }
 
@@ -38,7 +40,7 @@ func cursorSetupLines(pluginRoot string) []string {
 		"",
 		"  If a statusLine command is already configured, keep it and chain:",
 		"  have your existing script pass its stdin through to",
-		"  " + pluginRoot + "/bin/run-cursor-statusline.sh and print both outputs.",
+		"  " + strings.TrimPrefix(bridgeCommand(pluginRoot, "run-cursor-statusline.sh", "cursor-statusline"), "bash ") + " and print both outputs.",
 		"",
 	}
 }

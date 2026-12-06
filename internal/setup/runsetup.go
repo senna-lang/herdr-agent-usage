@@ -133,7 +133,7 @@ func RunSetup(options SetupOptions) SetupReport {
 	}
 	lines = append(lines,
 		"Claude statusLine (optional, for CC rate windows):",
-		`  "command": "bash `+root+`/bin/run-statusline.sh"`,
+		`  "command": "`+jsonString(bridgeCommand(root, "run-statusline.sh", "statusline"))+`"`,
 		"",
 	)
 	lines = append(lines, cursorSetupLines(root)...)
