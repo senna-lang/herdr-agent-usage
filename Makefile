@@ -3,7 +3,7 @@
 test:
 	go test ./...
 
-.PHONY: verify-rate-limit-toast toast-scenarios toast-invariants toast-traces toast-replay
+.PHONY: verify-rate-limit-toast toast-scenarios toast-invariants toast-traces toast-replay toast-mbt
 verify-rate-limit-toast: toast-scenarios toast-invariants toast-traces toast-replay
 
 toast-scenarios:
@@ -29,6 +29,10 @@ toast-traces:
 
 toast-replay:
 	go test ./internal/ratelimit -run '^TestQuintSaveFirstReplay$$' -count=1
+
+toast-mbt:
+	npx --yes quint-mbt-kit@0.1.0 run rate-limit-toast -- \
+		go test ./internal/ratelimit -run '^TestQuintSaveFirstKitReplay$$' -count=1
 
 # --build always compiles from source and fails hard, so a broken tree is
 # reported rather than papered over with a prebuilt release download. The

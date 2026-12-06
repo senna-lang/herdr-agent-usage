@@ -20,8 +20,10 @@ module rate_limit_toast_save_first {
   pure def advance(s: State, who: RunId, phase: Phase): State =
     { ...s, phases: s.phases.put(who, phase) }
 
-  action init: bool =
-    state' = { phases: RUNS.mapBy(_ => Pending), recorded: false, toastCount: 0 }
+  pure val initialState: State =
+    { phases: RUNS.mapBy(_ => Pending), recorded: false, toastCount: 0 }
+
+  action init: bool = state' = initialState
 
   action acquire(who: RunId): bool = all {
     state.phases.get(who) == Pending,
@@ -73,6 +75,31 @@ module rate_limit_toast_save_first {
       showToast(who),
       release(who),
       crash(who),
+    }
+  }
+
+  // The Kit needs a named call to reconstruct saved traces. TLC's
+  // initializer cannot be called by another action, so share only its value.
+  action initializeReplay: bool = state' = initialState
+  action replayInit: bool = initializeReplay
+
+  // The Go driver can stop a child at callback entry: after saving but
+  // before the toast request. TLC still checks all crash placements via step.
+  action crashAfterSave(who: RunId): bool = all {
+    state.phases.get(who) == Reserved,
+    crash(who),
+  }
+
+  action replayStep: bool = {
+    nondet who = RUNS.oneOf()
+    any {
+      acquire(who),
+      save(who),
+      saveFailed(who),
+      skipRecorded(who),
+      showToast(who),
+      release(who),
+      crashAfterSave(who),
     }
   }
 
