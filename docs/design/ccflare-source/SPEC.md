@@ -118,14 +118,44 @@ carries no credentials (only token *status* fields, which are not read).
 - The seed config (`DefaultPluginConfigTOML`) gets the commented block above, matching the style
   of the existing blocks. No secret-bearing key exists.
 
-## Wiring (internal/limits) — detailed after the integration scout
+## Wiring (internal/limits)
 
-- `ccflareSource` is resolved once per options build (`defaultCollectOptions`, all entry
-  points). When enabled, its rows are fetched once (cache-backed) and appended to `opts.Claude`
-  as one `ClaudeProfileCollector` per row (ID = row `ProviderID`, collector returns the row), and
-  their IDs are appended to `BillingDeps.ClaudeProfileIDs` so `quotaAllowed` and
-  `forEachBillingQuotaProvider` do not drop them.
-- `[ui] providers` without `"claude"` disables the source entirely (no request).
+Every production options build goes through `defaultCollectOptions` (`internal/limits/collect.go`;
+reached from the panel, notify, `collect`, watch and sidebar paths), so all wiring lives there:
+
+1. New `internal/limits/ccflaresource.go`: `newCcflareSource(families, cfg setup.CcflareConfig,
+   localClaudeIDs []string)` returning a `ccflareRowSource`.
+   Disabled — and no call to `CollectCcflareAccounts` — when `cfg.URL == ""` or when `families`
+   is non-nil and lacks `"claude"`. Placed after the existing early return for an empty
+   `families` set. The fetch is memoized per options build (`sync.OnceValue`) behind a package
+   seam (`var collectCcflareSource = CollectCcflareAccounts`) so tests count calls without network.
+   Rows whose `ProviderID` equals a local Claude profile id or an earlier ccflare row are dropped.
+   Exposes the row ids and one `ClaudeProfileCollector` per row whose collector returns the
+   already-fetched row (`CollectAllProviderLimits` calls `spec.collectors(opts)` more than once
+   and may run a collector more than once; it must never fetch).
+2. Config source: `reportConfig.Ccflare` when the report path passed a config (the report
+   snapshots config at build time, pinned by `TestCollectReportKeepsCodexProfileSnapshot`), else
+   `setup.ResolveCcflareConfig(processEnvMap())`.
+3. `opts.Claude`: ccflare collectors appended after the local Claude collectors. They do not go
+   through `applyProfileGrouping` (local profiles only).
+4. `billingDeps` closure in `defaultCollectOptions`: append the ccflare ids to a clone of
+   `deps.ClaudeProfileIDs`, so `forEachBillingQuotaProvider` puts them into `quotaProviders`.
+   `DefaultBillingDeps()` stays unchanged (its callers only resolve pane billing modes).
+5. `activeProviderSet` closure: when the result contains any local Claude profile id (a Claude
+   pane is open), add the ccflare ids too. Without this the default `Families == nil` open-panes
+   path intersects them away (`activeProviderSetWith` knows local ids only).
+6. Billing mode of a ccflare row resolves to `BillingUnknown` (no local profile matches), which
+   no filter hides. In `--all` no billing filter runs at all.
+7. Not wired, deliberately: toasts (the Claude toast path is bound to local profile state dirs,
+   so ccflare rows get none), pane activity, watch dirs, the JS panel (it groups consecutive rows
+   by family, so local and ccflare Claude rows share one "Claude" group, titled per account).
+
+Decision (eager vs. lazy): the source is resolved at options build, as above. The per-pane
+sidebar path (`internal/update/update.go`) builds options for a single provider and would pay a
+cache read per pane event and at most one fetch per TTL machine-wide; it only collects for panes
+not billed pay-as-you-go, and proxied panes always are, so only mixed setups pay. A lazy source
+(fetch only when a ccflare id can be selected) is the follow-up if a reviewer asks for it.
+
 - No provider-name branches in shared code; ccflare stays a `claude`-family source.
 
 ## Tests (minimum)
@@ -138,6 +168,15 @@ carries no credentials (only token *status* fields, which are not read).
   windows; failure without history → single `claude-ccflare` row; fresh failure does not refetch.
 - Lock: two sequential collectors within the TTL fetch once.
 - Config: table parsed, trimmed, absent → disabled; seed contains the commented block.
-- Wiring: rows appear in `CollectAllProviderLimits` output under family `claude`; survive the
-  billing/quota filter; `[ui] providers = ["codex"]` performs no fetch.
+- Wiring: rows appear in `CollectAllProviderLimits` output under family `claude`, after local
+  Claude rows; one fetch per options build even after `CollectAllProviderLimits` and repeated
+  `billingDeps()` calls; `FilterQuotaProviders` keeps them with a Claude pane open, for both
+  `Families == nil` and `Families == {claude}`; `[ui] providers = ["codex"]`, `providers = []`
+  and an empty URL perform no fetch; an id colliding with a local profile is dropped.
+- End to end (`cmd/usagebar`, pattern of `quota_all_test.go`): `collect --all --quotas-only
+  --format v1 --panes '[]'` with a seeded fresh cache file shows `family "claude"`,
+  `source "ccflare"` and an `extra` window; with `providers = ["codex"]` it shows none.
+- Docs: README (plugin config, a better-ccflare subsection, the network-requests list, state
+  files) and `docs/collect-json-v1.md` (`source "ccflare"`, `profileId` not a
+  `[[claude.profiles]]` entry for these rows).
 - Existing contract tests (`provider_contract_test.go`, `registry_test.go`) stay green unchanged.
