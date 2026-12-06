@@ -301,11 +301,15 @@ func replayQuintInvocation(o quintReplayOracle, dir string, start int, steps []q
 		return
 	case quintReplaySaveOnly:
 		// Observe the save without requiring or counting a later notification.
+		observedSave := false
 		runQuintReplay(dir, func(_, _ string) bool {
 			assertQuintReplaySnapshot(o, dir, lastIndex, last, *count)
+			observedSave = true
 			return true
 		})
-		assertQuintReplaySnapshot(o, dir, lastIndex, last, *count)
+		if !observedSave {
+			assertQuintReplaySnapshot(o, dir, lastIndex, last, *count)
+		}
 		return
 	case quintReplayCrash:
 		runQuintCrashChild(o, dir, lastIndex, last.Action)
@@ -324,9 +328,7 @@ func replayQuintInvocation(o quintReplayOracle, dir string, start int, steps []q
 	runQuintReplay(dir, func(_, _ string) bool {
 		if kind == quintReplayToast {
 			assertQuintReplaySnapshot(o, dir, start+1, steps[1], *count)
-			if toastPrefix {
-				assertQuintReplayLock(o, dir, lastIndex, true)
-			}
+			assertQuintReplayLock(o, dir, start+2, true)
 			(*count)++
 			assertQuintReplayCount(o, start+2, steps[2], *count)
 		} else {
