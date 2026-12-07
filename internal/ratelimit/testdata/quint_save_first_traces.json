@@ -1,5 +1,5 @@
 {
-  "generator": "Quint 0.34.0 --backend rust --n-threads 1 --seed 0x157 --max-samples 256 --max-steps 8 --n-traces 256 --mbt",
+  "generator": "Quint 0.34.0 --backend typescript --seed 0x157 --max-samples 256 --max-steps 8 --n-traces 256 --mbt",
   "traces": [
     {
       "name": "deduplicates",

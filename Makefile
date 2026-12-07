@@ -20,7 +20,7 @@ toast-traces:
 	@set -eu; \
 	dir=$$(mktemp -d "$${TMPDIR:-/tmp}/toast-traces.XXXXXX"); \
 	echo "Generated traces: $$dir"; \
-	set -- --backend rust --n-threads 1 --seed 0x157 --max-samples 256 --max-steps 8 --n-traces 256 --mbt; \
+	set -- --backend typescript --seed 0x157 --max-samples 256 --max-steps 8 --n-traces 256 --mbt; \
 	quint run quint-specs/rate_limit_toast_save_first.qnt "$$@" --out-itf "$$dir/trace_{seq}.itf.json" --verbosity 1; \
 	jq -es --arg generator "Quint $$(quint --version) $$*" \
 		--slurpfile fixture internal/ratelimit/testdata/quint_save_first_traces.json \

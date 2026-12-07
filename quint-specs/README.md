@@ -15,7 +15,7 @@ make verify-rate-limit-toast
 ```
 
 - `make toast-scenarios` typechecks and runs both scenario suites. `make toast-invariants` uses TLC to explore the intended finite instance.
-- `make toast-traces` checks that every required [Go replay case](../internal/ratelimit/testdata/quint_save_first_traces.json) matches an actual trace generated from the current specification.
+- `make toast-traces` uses the TypeScript evaluator and a fixed seed to check that every required [Go replay case](../internal/ratelimit/testdata/quint_save_first_traces.json) matches an actual trace generated from the current specification. Use this same target and the CI-pinned Quint and Node.js versions to reproduce the corpus locally; the seed alone does not pin the evaluator or its options.
 - `make toast-replay` runs the [Go adapter](../internal/ratelimit/quint_mbt_test.go) on those cases. It compares persisted state and notification requests at callback and invocation boundaries, not at every internal filesystem step. CI already runs this test in its Go matrix.
 
 ### Generated implementation replay
