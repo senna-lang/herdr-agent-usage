@@ -761,6 +761,20 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   ([contract](docs/collect-json-v1.md)). Both point usagebar at that folder
   (`HERDR_PLUGIN_CONFIG_DIR` through `/usr/bin/env`, or `--config-dir` on
   Windows); install seeds it with `[notify] delivery = "external"`.
+- **Codex login email (optional):** To show the current login in the Desktop
+  Usage panel, add this to the Desktop config above:
+
+  ```toml
+  [codex]
+  show_email = true
+  ```
+
+  The default is off. When enabled, `usagebar collect --format v1` includes
+  `currentLoginEmail` if the local `auth.json` ID token has an email claim.
+  The panel labels it **Current login** and keeps `CODEX_HOME` as the quota
+  row's identity: a saved rollout may predate an account switch. The email
+  does not identify the quota's owner or affect account matching. TUI panels
+  and notifications do not show the email.
 - **Claude statusLine (optional, recommended):** it keeps the 5h window fresh.
   Use one command for every Claude config dir; it routes by
   `CLAUDE_CONFIG_DIR` and must see the same config:
@@ -775,6 +789,21 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   or point statusLine at the TUI plugin config with `delivery = "herdr"`.
   Different config directories do not provide independent Claude delivery:
   the profile's cache and notification state are shared.
+- **Antigravity statusLine (optional):** The Desktop Usage panel reads weekly
+  quotas from the snapshot written by Antigravity's statusLine. Context usage
+  appears in `agy` itself, not in the Desktop panel. Run one of these inside
+  `agy`, using the installed binary's path:
+  - Linux: `/statusline "/home/<you>/.local/bin/usagebar" antigravity-statusline`
+  - macOS: `/statusline "/Users/<you>/.local/bin/usagebar" antigravity-statusline`
+  - Windows: `/statusline "C:\Users\<you>\.local\bin\usagebar.exe" antigravity-statusline`
+
+  If the binary is on `PATH`, use `usagebar` (or `usagebar.exe` on Windows)
+  instead of its full path. If the default plugin config and the Desktop
+  config use different quota allowlists, insert `--config-dir "<Desktop config dir>"`
+  before `antigravity-statusline` so the writer uses the Desktop policy.
+  Both the writer and the panel must allow `agy`. Select **All** in the panel
+  if `agy` runs outside a recognized Desktop pane. `/statusline delete`
+  restores the built-in Antigravity status line.
 - **Windows:** run the install script from Git Bash (Git for Windows), with Go
   and herdr-app on `PATH`. It builds `~/.local/bin/usagebar.exe` and writes
   `C:/...` paths into `local.json`; the mods run the `.exe` directly with

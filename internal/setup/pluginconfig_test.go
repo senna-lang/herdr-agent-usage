@@ -396,3 +396,20 @@ func TestLoadPluginConfig_ProviderPolicyRejectsConfigDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePluginConfigTOML_CodexShowEmail(t *testing.T) {
+	if ParsePluginConfigTOML("").CodexShowEmail {
+		t.Fatal("show_email must default to false")
+	}
+	if !ParsePluginConfigTOML("[codex]\nshow_email = true").CodexShowEmail {
+		t.Fatal("[codex] show_email = true not applied")
+	}
+	if ParsePluginConfigTOML("[codex]\nshow_email = false").CodexShowEmail {
+		t.Fatal("[codex] show_email = false not applied")
+	}
+	// It sits beside the profiles array without disturbing it.
+	cfg := ParsePluginConfigTOML("[codex]\nshow_email = true\n\n[[codex.profiles]]\nid = \"dev\"\ncodex_home = \"~/.codex-dev\"\n")
+	if !cfg.CodexShowEmail || len(cfg.CodexProfiles) != 1 {
+		t.Fatalf("show_email with profiles: %+v", cfg)
+	}
+}

@@ -22,20 +22,27 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+type paneActivityProfiles struct {
+	claude   []claude.ClaudeProfile
+	codex    []codex.CodexProfile
+	grok     []grok.GrokProfile
+	openCode []opencode.OpenCodeProfile
+}
+
 // DefaultPaneActivityDeps resolves one profile snapshot per attach pass.
 func DefaultPaneActivityDeps() PaneActivityDeps {
-	profiles := ResolvedClaudeProfiles()
-	codexProfiles := ResolvedCodexProfiles()
-	grokProfiles := ResolvedGrokProfiles()
-	openCodeProfiles := ResolvedOpenCodeProfiles()
+	return resolvePaneActivityProfiles(nil).unscopedDeps()
+}
+
+func (profiles paneActivityProfiles) unscopedDeps() PaneActivityDeps {
 	return PaneActivityDeps{
 		TokensForPane: func(providerID string, pane OpenPaneSnapshot, startMs, endMs int64) float64 {
-			return tokensForPaneWith(profiles, codexProfiles, grokProfiles, openCodeProfiles, providerID, pane, startMs, endMs)
+			return tokensForPaneWith(profiles.claude, profiles.codex, profiles.grok, profiles.openCode, providerID, pane, startMs, endMs)
 		},
 		TotalTokensForProvider: func(providerID string, startMs, endMs int64) float64 {
-			return totalTokensForProviderWith(profiles, codexProfiles, grokProfiles, openCodeProfiles, providerID, startMs, endMs)
+			return totalTokensForProviderWith(profiles.claude, profiles.codex, profiles.grok, profiles.openCode, providerID, startMs, endMs)
 		},
-		ResolvePaneProvider: BuildPaneActivityProviderResolver(profiles, codexProfiles, grokProfiles, openCodeProfiles),
+		ResolvePaneProvider: BuildPaneActivityProviderResolver(profiles.claude, profiles.codex, profiles.grok, profiles.openCode),
 	}
 }
 
@@ -975,6 +982,11 @@ func grokTotalIn(home string, startMs, endMs int64) float64 {
 
 // CollectAndAttachPaneActivity attaches quota activity only to available rows.
 func CollectAndAttachPaneActivity(rows []ProviderLimits, openPanes []OpenPaneSnapshot, nowMs int64) []ProviderLimits {
+	return collectAndAttachPaneActivityWith(rows, openPanes, nowMs, resolvePaneActivityProfiles)
+}
+
+// resolveProfiles receives nil for legacy rows, which lack family attribution.
+func collectAndAttachPaneActivityWith(rows []ProviderLimits, openPanes []OpenPaneSnapshot, nowMs int64, resolveProfiles func(map[string]bool) paneActivityProfiles) []ProviderLimits {
 	if len(rows) == 0 || len(openPanes) == 0 {
 		return rows
 	}
@@ -982,30 +994,15 @@ func CollectAndAttachPaneActivity(rows []ProviderLimits, openPanes []OpenPaneSna
 	routeOwners := make(map[string]bool)
 	for _, row := range rows {
 		if row.Family == "" {
-			return AttachPaneActivity(rows, openPanes, nowMs, DefaultPaneActivityDeps())
+			return AttachPaneActivity(rows, openPanes, nowMs, resolveProfiles(nil).unscopedDeps())
 		}
 		available[row.Family] = true
 		if row.Family == row.ProviderID {
 			routeOwners[row.Family] = true
 		}
 	}
-	var profiles []claude.ClaudeProfile
-	var codexProfiles []codex.CodexProfile
-	var grokProfiles []grok.GrokProfile
-	var openCodeProfiles []opencode.OpenCodeProfile
-	if available[claudeFamily] {
-		profiles = ResolvedClaudeProfiles()
-	}
-	if available[codexFamily] {
-		codexProfiles = ResolvedCodexProfiles()
-	}
-	if available[grokFamily] {
-		grokProfiles = ResolvedGrokProfiles()
-	}
-	if available[openCodeFamily] {
-		openCodeProfiles = ResolvedOpenCodeProfiles()
-	}
-	resolve := BuildHarnessPaneProviderResolver(profiles, codexProfiles, grokProfiles, openCodeProfiles)
+	profiles := resolveProfiles(available)
+	resolve := BuildHarnessPaneProviderResolver(profiles.claude, profiles.codex, profiles.grok, profiles.openCode)
 	canRoute := limitscore.HasAllowedSubscriptionRoute(routeOwners)
 	return AttachPaneActivity(rows, openPanes, nowMs, PaneActivityDeps{
 		quotaResolve: func(pane OpenPaneSnapshot) (quotaProvider, bool) {
@@ -1026,14 +1023,31 @@ func CollectAndAttachPaneActivity(rows []ProviderLimits, openPanes []OpenPaneSna
 			return quotaProvider{}, false
 		},
 		quotaTokens: func(provider quotaProvider, pane OpenPaneSnapshot, startMs, endMs int64) float64 {
-			c, x, g, o := profilesForQuotaFamily(provider.family, profiles, codexProfiles, grokProfiles, openCodeProfiles)
+			c, x, g, o := profilesForQuotaFamily(provider.family, profiles.claude, profiles.codex, profiles.grok, profiles.openCode)
 			return tokensForPaneInFamily(c, x, g, o, provider, pane, startMs, endMs)
 		},
 		quotaTotal: func(provider quotaProvider, startMs, endMs int64) float64 {
-			c, x, g, o := profilesForQuotaFamily(provider.family, profiles, codexProfiles, grokProfiles, openCodeProfiles)
+			c, x, g, o := profilesForQuotaFamily(provider.family, profiles.claude, profiles.codex, profiles.grok, profiles.openCode)
 			return totalTokensForProviderInFamily(c, x, g, o, provider, startMs, endMs)
 		},
 	})
+}
+
+func resolvePaneActivityProfiles(available map[string]bool) paneActivityProfiles {
+	var profiles paneActivityProfiles
+	if available == nil || available[claudeFamily] {
+		profiles.claude = ResolvedClaudeProfiles()
+	}
+	if available == nil || available[codexFamily] {
+		profiles.codex = ResolvedCodexProfiles()
+	}
+	if available == nil || available[grokFamily] {
+		profiles.grok = ResolvedGrokProfiles()
+	}
+	if available == nil || available[openCodeFamily] {
+		profiles.openCode = ResolvedOpenCodeProfiles()
+	}
+	return profiles
 }
 
 func profilesForQuotaFamily(family string, profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile) ([]claude.ClaudeProfile, []codex.CodexProfile, []grok.GrokProfile, []opencode.OpenCodeProfile) {

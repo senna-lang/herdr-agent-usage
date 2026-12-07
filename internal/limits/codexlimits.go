@@ -226,6 +226,10 @@ func CollectCodexLimits(_ *string, nowMs int64) ProviderLimits {
 // CollectCodexLimitsIn collects one Codex home's windows and stamps them with
 // the given provider id/label so multi-profile rows stay independent.
 func CollectCodexLimitsIn(home, providerID, label string, nowMs int64) ProviderLimits {
+	return collectCodexLimitsIn(home, providerID, label, codex.AccountIDIn(home), nowMs)
+}
+
+func collectCodexLimitsIn(home, providerID, label, accountID string, nowMs int64) ProviderLimits {
 	paths := ListNewestRolloutPathsIn(home, codexMaxRolloutsToScan)
 	// Newest-first: take the first rollout that carries a rate_limits snapshot.
 	// A just-opened session has session_meta but no token_count yet, so the
@@ -262,12 +266,12 @@ func CollectCodexLimitsIn(home, providerID, label string, nowMs int64) ProviderL
 		if age := minutesBetween(observedMs, nowMs); age > codexStaleAfterMinutes {
 			markStale(&out, age)
 		}
-		if borrowed := borrowCodexWindowsIn(home, providerID, label, nowMs); borrowed != nil && borrowed.FetchedAtMs > observedMs {
+		if borrowed := borrowCodexWindows(accountID, providerID, label, nowMs); borrowed != nil && borrowed.FetchedAtMs > observedMs {
 			return *borrowed
 		}
 		return out
 	}
-	if borrowed := borrowCodexWindowsIn(home, providerID, label, nowMs); borrowed != nil {
+	if borrowed := borrowCodexWindows(accountID, providerID, label, nowMs); borrowed != nil {
 		return *borrowed
 	}
 	if len(paths) == 0 {
@@ -278,11 +282,11 @@ func CollectCodexLimitsIn(home, providerID, label string, nowMs int64) ProviderL
 	return ProviderLimits{ProviderID: providerID, Label: label, Source: "codex rollout", FetchedAtMs: nowMs, Note: &note}
 }
 
-func borrowCodexWindowsIn(home, providerID, label string, nowMs int64) *ProviderLimits {
+func borrowCodexWindows(accountID, providerID, label string, nowMs int64) *ProviderLimits {
 	// Observations in the pool are stored under the family id "codex", not a
 	// profile id. Stamp the profile's own id/label after the lookup so a
 	// borrowed row still groups with that profile.
-	borrowed := borrowWindows("codex", label, codex.AccountIDIn(home), nowMs)
+	borrowed := borrowWindows("codex", label, accountID, nowMs)
 	if borrowed == nil {
 		return nil
 	}
