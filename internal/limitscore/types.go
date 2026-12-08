@@ -61,15 +61,18 @@ type ProviderLimits struct {
 	// entry was collected for, as separate facts rather than folded into
 	// Label/AccountLabel: the id and label from its [[<family>.profiles]]
 	// entry (or the family default), and the most specific identity the
-	// adapter can show (a login email, else the account's home directory).
+	// adapter can show (e.g. the account's home directory or login email).
 	// Empty for providers without per-account profiles.
 	ProfileID    string
 	ProfileLabel string
 	Identity     string
+	// CurrentLoginEmail is optional local login information for display. It
+	// does not identify which account a quota reading belongs to.
+	CurrentLoginEmail string `json:",omitempty"`
 	// Account is the opaque join key for one family when the adapter can prove
 	// the account, else "". It is not a display email and never a path: two
 	// entries of one family with the same Account are the same account seen
-	// through two config dirs. Identity carries the email shown to the user.
+	// through two config dirs.
 	Account string
 	// SameAccountAs is the ProviderID of an earlier entry (in collection
 	// order) of the same family and Account. Renderers fold this entry into

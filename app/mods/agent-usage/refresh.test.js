@@ -4,7 +4,7 @@ import { test, before, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import {
-  Host, loadDefault, flush, jsonResult, layoutWith, LOCAL_JSON, parentDir, VISIBLE_MS,
+  Host, loadDefault, flush, jsonResult, layoutWith, LOCAL_JSON, HOME, parentDir, VISIBLE_MS,
 } from "../../test-support/host-harness.js";
 
 const usageMain = fileURLToPath(new URL("./main.js", import.meta.url));
@@ -217,4 +217,45 @@ test("the usage panel does not call notify --json", async () => {
   await flush();
   await host.advance(60000);
   assert.equal(host.count("notify"), 0, "toast polling belongs to tabs; the panel must not schedule notify --json");
+});
+
+function texts(tree) {
+  if (typeof tree === "string") return [tree];
+  return tree?.elements?.flatMap(texts) ?? [];
+}
+
+async function renderCodex(overrides = {}) {
+  const home = `${HOME}/.codex`;
+  const codex = {
+    providerId: "codex", family: "codex", label: "Codex", home, identity: home,
+    status: "stale", source: "codex rollout", staleMinutes: 30, fetchedAtMs: host.now - 30 * 60_000,
+    windows: [{ tag: "5h", band: "high", barFill: 0.73, displayPercent: 73, resetIn: "2h 14m" }],
+    ...overrides,
+  };
+  const { view, collect } = await startOpenCollect();
+  collect.settle(jsonResult({ ...report("open-panes"), providers: [codex] }));
+  await flush();
+  return texts(view.render(host.cx));
+}
+
+test("the Full panel separates the current Codex login from an older quota reading", async () => {
+  const rendered = await renderCodex({ currentLoginEmail: "new-login@example.test" });
+  assert.ok(rendered.includes("~/.codex"));
+  assert.ok(rendered.includes("73% left"));
+  assert.deepEqual(rendered.filter((text) => text.includes("new-login@example.test")), [
+    "Current login: new-login@example.test · not used to match quota",
+  ]);
+});
+
+test("the Full panel shows the current login even with no quota data", async () => {
+  const rendered = await renderCodex({ status: "no-data", windows: [], currentLoginEmail: "new-login@example.test" });
+  assert.ok(rendered.some((text) => text.startsWith("No usage yet")));
+  assert.ok(rendered.includes("Current login: new-login@example.test"));
+});
+
+test("the Full panel omits the login note when the report has no login email", async () => {
+  const rendered = await renderCodex();
+  assert.ok(rendered.includes("~/.codex"));
+  assert.ok(rendered.includes("73% left"));
+  assert.ok(!rendered.some((text) => text.includes("Current login:")));
 });
