@@ -15,6 +15,8 @@ type RunOutEstimate = limitscore.RunOutEstimate
 
 type LimitWindow = limitscore.LimitWindow
 
+type NamedLimitWindow = limitscore.NamedLimitWindow
+
 type ProviderLimits = limitscore.ProviderLimits
 
 type ProviderPaneActivity = limitscore.ProviderPaneActivity

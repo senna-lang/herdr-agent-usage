@@ -22,21 +22,11 @@ type CollectAntigravityLimitsOptions struct {
 	SessionsDir string
 }
 
-// antigravityWeeklyWindowMinutes is the duration Antigravity itself reports
-// for both quota buckets (a rolling week); recorded here only as a display
-// hint, since ResetsAt (parsed from the payload's own reset_time) is what
-// actually drives the countdown.
-const antigravityWeeklyWindowMinutes = 10080
-
 // CollectAntigravityLimits builds a ProviderLimits from the freshest
 // Antigravity statusLine snapshot across every known session.
 //
-// Antigravity tracks two separate weekly allotments rather than one quota on
-// multiple time windows: "gemini-weekly" for its own model family and
-// "3p-weekly" for third-party models (Claude, GPT, ...) routed through it.
-// gemini-weekly is shown as Primary since Antigravity's own model is the
-// account's native quota; 3p-weekly as Secondary. A pane actively spending
-// third-party quota still sees both numbers, just not as the headline one.
+// The report distinguishes the 5h and weekly allotments for Gemini and
+// third-party models. The legacy slots keep both weekly allotments.
 func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions) ProviderLimits {
 	const providerID = "agy"
 	const label = "Antigravity"
@@ -69,11 +59,29 @@ func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions)
 		plan := snap.PlanTier
 		pl.PlanType = &plan
 	}
-	if w, ok := snap.Quota["gemini-weekly"]; ok {
-		pl.Primary = quotaLimitWindow(w)
-	}
-	if w, ok := snap.Quota["3p-weekly"]; ok {
-		pl.Secondary = quotaLimitWindow(w)
+	for _, bucket := range []struct {
+		id, group, legacySlot string
+		minutes               int
+	}{
+		{"gemini-5h", "Gemini", "", 5 * 60},
+		{"gemini-weekly", "Gemini", "primary", 7 * 24 * 60},
+		{"3p-5h", "Third-party", "", 5 * 60},
+		{"3p-weekly", "Third-party", "secondary", 7 * 24 * 60},
+	} {
+		w, ok := snap.Quota[bucket.id]
+		if !ok {
+			continue
+		}
+		window := quotaLimitWindow(w, bucket.minutes)
+		pl.NamedWindows = append(pl.NamedWindows, NamedLimitWindow{
+			ID: bucket.id, Group: bucket.group, LegacySlot: bucket.legacySlot, Window: window,
+		})
+		switch bucket.legacySlot {
+		case "primary":
+			pl.Primary = &window
+		case "secondary":
+			pl.Secondary = &window
+		}
 	}
 	return pl
 }
@@ -82,7 +90,7 @@ func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions)
 // ResetsAt is parsed from the bucket's own absolute reset_time rather than
 // derived from a relative "seconds remaining" figure, which would only be
 // accurate at the instant it was captured.
-func quotaLimitWindow(w antigravity.QuotaWindow) *LimitWindow {
+func quotaLimitWindow(w antigravity.QuotaWindow, minutes int) LimitWindow {
 	used := (1 - w.RemainingFraction) * 100
 	if used < 0 {
 		used = 0
@@ -90,12 +98,10 @@ func quotaLimitWindow(w antigravity.QuotaWindow) *LimitWindow {
 	if used > 100 {
 		used = 100
 	}
-	window := LimitWindow{UsedPercentage: used}
-	minutes := antigravityWeeklyWindowMinutes
-	window.WindowMinutes = &minutes
+	window := LimitWindow{UsedPercentage: used, WindowMinutes: &minutes}
 	if t, err := time.Parse(time.RFC3339, w.ResetTime); err == nil {
 		resetsAt := t.Unix()
 		window.ResetsAt = &resetsAt
 	}
-	return &window
+	return window
 }

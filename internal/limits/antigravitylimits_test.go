@@ -123,3 +123,21 @@ func TestCollectAntigravityLimits_MissingBucketLeavesWindowNil(t *testing.T) {
 		t.Fatal("Secondary = nil, want the present 3p-weekly bucket")
 	}
 }
+
+func TestCollectAntigravityLimits_OnlyShortWindowIsInUse(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sessions")
+	if err := antigravity.WriteSnapshot(dir, antigravity.Snapshot{
+		SessionID:   "a",
+		Quota:       map[string]antigravity.QuotaWindow{"gemini-5h": {RemainingFraction: 0.5}},
+		UpdatedAtMs: 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := CollectAntigravityLimits(1000, CollectAntigravityLimitsOptions{SessionsDir: dir})
+	if got.Primary != nil || got.Secondary != nil || len(got.NamedWindows) != 1 {
+		t.Fatalf("want only the reported 5h window, got %+v", got)
+	}
+	if !MarkInUse([]ProviderLimits{got}, false)[0].InUse || got.Status() != StatusOK {
+		t.Fatalf("want Antigravity to be visible with only a 5h window, got %+v", got)
+	}
+}

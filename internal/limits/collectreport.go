@@ -76,16 +76,28 @@ type ProviderReport struct {
 	Status       Status  `json:"status"`
 	StaleMinutes *int    `json:"staleMinutes"`
 	Action       string  `json:"action"`
-	// Windows are in display order (primary, secondary, tertiary) and hold
-	// only the windows the provider reported.
+	// Windows are in legacy slot order. NamedWindows can provide a grouped view.
 	Windows      []WindowReport      `json:"windows"`
+	NamedWindows []NamedWindowReport `json:"namedWindows,omitempty"`
 	PaneActivity *PaneActivityReport `json:"paneActivity"`
 }
 
-// WindowReport is one limit window with its display values precomputed.
+// WindowReport is one limit window in a legacy slot.
 type WindowReport struct {
 	// Slot is "primary", "secondary" or "tertiary".
-	Slot          string  `json:"slot"`
+	Slot string `json:"slot"`
+	WindowDisplayReport
+}
+
+// NamedWindowReport is one limit window in a provider-specific group.
+type NamedWindowReport struct {
+	ID    string `json:"id"`
+	Group string `json:"group"`
+	WindowDisplayReport
+}
+
+// WindowDisplayReport contains the rendering fields shared by both window lists.
+type WindowDisplayReport struct {
 	Tag           string  `json:"tag"`
 	WindowMinutes *int    `json:"windowMinutes"`
 	UsedPercent   float64 `json:"usedPercentage"`
@@ -243,8 +255,25 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 	}
 	for _, slot := range slots {
 		if slot.window != nil {
-			out.Windows = append(out.Windows, windowReport(slot.name, windowTag(slot.window, slot.fallback), *slot.window, percent, nowMs))
+			out.Windows = append(out.Windows, WindowReport{
+				Slot:                slot.name,
+				WindowDisplayReport: windowDisplayReport(windowTag(slot.window, slot.fallback), *slot.window, percent, nowMs),
+			})
 		}
+	}
+	for _, named := range p.NamedWindows {
+		w := &named.Window
+		for _, slot := range slots {
+			if slot.name == named.LegacySlot && slot.window != nil {
+				w = slot.window
+				break
+			}
+		}
+		out.NamedWindows = append(out.NamedWindows, NamedWindowReport{
+			ID:                  named.ID,
+			Group:               named.Group,
+			WindowDisplayReport: windowDisplayReport(windowTag(w, ""), *w, percent, nowMs),
+		})
 	}
 	if p.PaneActivity != nil {
 		out.PaneActivity = paneActivityReport(*p.PaneActivity)
@@ -252,10 +281,9 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 	return out
 }
 
-func windowReport(slot, tag string, w LimitWindow, percent core.LimitPercent, nowMs int64) WindowReport {
+func windowDisplayReport(tag string, w LimitWindow, percent core.LimitPercent, nowMs int64) WindowDisplayReport {
 	rem := remainingOf(w.UsedPercentage)
-	out := WindowReport{
-		Slot:             slot,
+	out := WindowDisplayReport{
 		Tag:              tag,
 		WindowMinutes:    w.WindowMinutes,
 		UsedPercent:      w.UsedPercentage,

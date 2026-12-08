@@ -32,6 +32,15 @@ type LimitWindow struct {
 	RunOut *RunOutEstimate `json:"runOut,omitempty"`
 }
 
+// NamedLimitWindow is a window with a provider-specific identity and group.
+type NamedLimitWindow struct {
+	ID    string
+	Group string
+	// LegacySlot identifies a backing slot whose enrichment also applies to this window.
+	LegacySlot string
+	Window     LimitWindow
+}
+
 // ProviderLimits is a per-provider rate-limit snapshot used for display.
 type ProviderLimits struct {
 	ProviderID string
@@ -41,11 +50,13 @@ type ProviderLimits struct {
 	// Secondary is the mid window (weekly).
 	Secondary *LimitWindow
 	// Tertiary is the long window (monthly). OpenCode Go etc.
-	Tertiary    *LimitWindow
-	PlanType    *string
-	Source      string
-	FetchedAtMs int64
-	Note        *string
+	Tertiary *LimitWindow
+	// NamedWindows is the ordered report view when multiple windows share a duration.
+	NamedWindows []NamedLimitWindow `json:"-"`
+	PlanType     *string
+	Source       string
+	FetchedAtMs  int64
+	Note         *string
 	// PaneActivity is per-pane token activity share over the smallest window.
 	PaneActivity *ProviderPaneActivity
 	// GroupLabel nests this entry under one shared heading in the panel
@@ -132,7 +143,7 @@ var AllStatuses = []Status{StatusOK, StatusStale, StatusNeedsLogin, StatusNoData
 
 // HasWindows reports whether any limit window is present.
 func (p ProviderLimits) HasWindows() bool {
-	return p.Primary != nil || p.Secondary != nil || p.Tertiary != nil
+	return p.Primary != nil || p.Secondary != nil || p.Tertiary != nil || len(p.NamedWindows) != 0
 }
 
 // Status derives the entry's health from the structured fields adapters set

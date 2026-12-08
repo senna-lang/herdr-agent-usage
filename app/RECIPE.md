@@ -37,8 +37,8 @@ panel. The preview uses synthetic account data.
     command to run (`grok login`).
   - A `⚠ low cache performance` line when an open pane's prompt-cache hit rate
     is low.
-  - Footer, h40: `Updated 21:22 · every 15s`, a **Full | Compact** toggle and
-    a **Refresh r** button.
+  - Footer, h40: an **Every 15s** interval control, last update time,
+    a **Full | Compact** toggle and a **Refresh r** button.
 
 ## How it behaves
 
@@ -58,11 +58,13 @@ panel. The preview uses synthetic account data.
   the entry to remove the shortcut. The TUI's `config.toml` bindings are
   unchanged.
 - **Open panes** lists the accounts behind the agents open in Herdr; **All**
-  lists every configured account. **Compact** folds each account to one line.
-  Both choices persist.
-- The panel refreshes every 15s while shown and every 60s while hidden, and
-  sooner when a Claude statusLine cache or a Codex session file changes (at
-  most once per 3s). Click the panel and press `r` to refresh now.
+  lists every configured account. **Compact** uses one line per account or
+  one quota row per group for accounts with named windows. Both choices persist.
+- The panel refreshes every 15s by default while shown and every 60s while
+  hidden. Click **Every 15s** in the footer to save a different visible
+  interval. A Claude statusLine cache or Codex session change can refresh the
+  visible panel sooner (at most once per 3s). Click the panel and press `r`
+  to refresh now.
 - Toasts come from the tab bar, which is always visible: it polls every 15s,
   so they arrive even if the panel was never opened. Title
   `Session limit · work` / `Codex limit · personal`, body

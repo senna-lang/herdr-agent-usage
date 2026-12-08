@@ -7,19 +7,17 @@ monitoring.
 
 | | |
 | --- | --- |
-| Antigravity CLI | `1.2.3` (Homebrew cask `antigravity-cli`) |
+| Captured payload baseline | Antigravity CLI `1.2.3` |
+| 5-hour and weekly buckets verified | Antigravity CLI `1.5.26` |
 | Verified on | macOS, `~/.gemini/antigravity-cli` default app-data directory |
 
 ## Where the contract is documented
 
-Antigravity's statusLine payload is **not documented on any public docs
-site**. It is exposed only through `/statusline <command>` inside the CLI
-itself (`agy` → `/statusline help`), which spawns the configured command on
-every status update and pipes it the same kind of JSON session description
-Cursor's statusLine uses. There is therefore no URL for the drift checker to
-watch for this contract; it is pinned instead by the captured-payload fixture
-in `internal/providers/antigravity/statusline_test.go`, which must be
-re-captured when the tested version advances.
+Antigravity CLI passes the current session as JSON on stdin to its configured
+status-line command. The CLI accepts the command in `settings.json` or
+through `/statusline <command>`. The captured payload in
+`internal/providers/antigravity/statusline_test.go` covers the original
+schema. [Antigravity CLI status line reference](https://antigravity.google/docs/cli/statusline/#available-json-fields)
 
 Antigravity ships an `agy 1.2.2`-era `history.jsonl` / `presence/` layout in
 some installs and a `conversation_summaries.db` / `cache/conversation_metadata.json`
@@ -44,12 +42,11 @@ From the statusLine payload, this provider reads:
   — the latest completed turn's cache breakdown, present only after the first
   turn. Feeds `$cache_*`; there is no session-cumulative cache counter
   locally, so `SessionCache` is intentionally left unset.
-- `quota` — a map of weekly allotments, keyed by Antigravity's own bucket id.
-  Two buckets were observed: `gemini-weekly` (Antigravity's native model) and
-  `3p-weekly` (third-party models — Claude, GPT, … — routed through it), each
-  carrying `remaining_fraction` (0-1) and an absolute `reset_time` (RFC3339).
-  `reset_in_seconds` is also present but not used: it is only accurate at
-  capture time, while `reset_time` is an absolute instant.
+- `quota` maps Antigravity's bucket IDs to readings. Supported IDs are
+  `gemini-5h` and `gemini-weekly` for Gemini, and `3p-5h` and `3p-weekly`
+  for third-party models. Each reading supplies `remaining_fraction` (0–1)
+  and an absolute `reset_time` (RFC3339). Reset countdowns use that timestamp
+  because `reset_in_seconds` describes the remaining time at capture.
 - `plan_tier` — a human label for the account's plan (e.g. `"Antigravity
   Starter Quota"`), shown as `$provider`'s plan type.
 - `transcript_path` — recorded by herdr's hook as `agent_session_path`
@@ -89,8 +86,8 @@ reads whichever snapshot is freshest across every known session, not one tied
 to a specific pane, since any pane's observation of a shared account speaks
 for the whole account.
 
-`gemini-weekly` is shown as the sidebar `$limit` row's primary window (the
-account's own native quota); `3p-weekly` as secondary. Both share the same
-one-week duration, so — unlike Claude's 5h/7d split — the primary/secondary
-assignment is a display convention (native quota first), not a duration
-ranking.
+The desktop structured report includes each window the CLI reports in
+`namedWindows`. The panel shows the duration and model group for each
+window. The TUI text pane, sidebar, and legacy `windows` array keep
+`gemini-weekly` in the primary slot and `3p-weekly` in the secondary slot.
+[Structured report contract](collect-json-v1.md#named-quota-windows)

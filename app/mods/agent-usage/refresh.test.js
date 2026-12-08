@@ -207,6 +207,95 @@ test("a slow same-filter collect that spans two 15s ticks still publishes", asyn
   assert.equal(host.pending("collect").length, 1, "a later tick still queues exactly one follow-up");
 });
 
+test("submitting a new interval saves it and replaces visible polling", async () => {
+  host.layout = layoutWith({ panelHidden: false, active: "usage" });
+  const { view, collect } = await startOpenCollect();
+  collect.settle(jsonResult(report("open-panes")));
+  await flush();
+
+  await host.advance(4000);
+  assert.ok(texts(view.render(host.cx)).includes("Every 15s"));
+  assert.equal(elementWithId(view.render(host.cx), "refresh-editor"), undefined);
+  click(view, "edit-refresh-interval");
+  await host.advance(0);
+  const input = host.inputs.at(-1);
+  assert.equal(input.value(), "15");
+  assert.equal(input.focused, true);
+  assert.deepEqual(input.selected_range(), { start: 0, end: 2 });
+  input.type("7");
+  assert.equal(host.storage.getItem("refresh-seconds"), null);
+  click(view, "save-refresh-interval");
+  assert.equal(host.storage.getItem("refresh-seconds"), "7");
+  assert.equal(input.focused, false);
+  assert.equal(elementWithId(view.render(host.cx), "refresh-editor"), undefined);
+  assert.ok(texts(view.render(host.cx)).includes("✓ Saved · 7s"));
+
+  await host.advance(2500);
+  assert.ok(texts(view.render(host.cx)).includes("Every 7s"));
+  await host.advance(4499);
+  assert.equal(host.count("collect"), 1);
+  await host.advance(1);
+  const [refresh] = host.pending("collect");
+  assert.ok(refresh, "the new poll is due seven seconds after applying it");
+  refresh.settle(jsonResult(report("open-panes")));
+  await flush();
+  await host.advance(4000);
+  assert.equal(host.count("collect"), 2, "the original 15-second timer was cancelled");
+});
+
+test("a saved interval loads without changing the hidden poll", async () => {
+  host.storage.setItem("refresh-seconds", "4");
+  const { collect } = await startOpenCollect();
+  assert.equal(host.inputs.at(-1).value(), "4");
+  collect.settle(jsonResult(report("open-panes")));
+  await flush();
+
+  await host.advance(59999);
+  assert.equal(host.count("collect"), 1);
+  await host.advance(1);
+  assert.equal(host.count("collect"), 2);
+});
+
+test("an invalid stored interval uses the default poll", async () => {
+  host.storage.setItem("refresh-seconds", "-1");
+  const { view } = await startOpenCollect();
+  assert.ok(texts(view.render(host.cx)).includes("Every 15s"));
+});
+
+test("an invalid interval leaves the saved cadence in place", async () => {
+  host.layout = layoutWith({ panelHidden: false, active: "usage" });
+  host.storage.setItem("refresh-seconds", "6");
+  const { view, collect } = await startOpenCollect();
+  collect.settle(jsonResult(report("open-panes")));
+  await flush();
+
+  const input = host.inputs.at(-1);
+  click(view, "edit-refresh-interval");
+  input.type("0");
+  input.submit();
+  assert.equal(host.storage.getItem("refresh-seconds"), "6");
+  assert.ok(texts(view.render(host.cx)).includes("Enter whole seconds (1 or more)."));
+  click(view, "cancel-refresh-interval");
+  assert.equal(elementWithId(view.render(host.cx), "refresh-editor"), undefined);
+  await host.advance(6000);
+  assert.equal(host.count("collect"), 2);
+});
+
+test("reopening the editor restores the saved interval, and Enter saves", async () => {
+  host.storage.setItem("refresh-seconds", "12");
+  const { view } = await startOpenCollect();
+  const input = host.inputs.at(-1);
+  click(view, "edit-refresh-interval");
+  input.type("30");
+  click(view, "cancel-refresh-interval");
+  click(view, "edit-refresh-interval");
+  assert.equal(input.value(), "12");
+  input.type("18");
+  input.submit();
+  assert.equal(host.storage.getItem("refresh-seconds"), "18");
+  assert.ok(texts(view.render(host.cx)).includes("✓ Saved · 18s"));
+});
+
 test("the usage panel does not call notify --json", async () => {
   const view = new Usage();
   view.init({}, host.cx);
@@ -223,6 +312,46 @@ function texts(tree) {
   if (typeof tree === "string") return [tree];
   return tree?.elements?.flatMap(texts) ?? [];
 }
+
+function elementWithId(tree, id) {
+  if (tree?.attrs?.id === id) return tree;
+  for (const child of tree?.elements ?? []) {
+    const match = elementWithId(child, id);
+    if (match) return match;
+  }
+}
+
+function click(view, id) {
+  const element = elementWithId(view.render(host.cx), id);
+  assert.ok(element, `missing control ${id}`);
+  element.attrs.on_click({}, host.cx);
+}
+
+test("quota rows spell out Antigravity model groups and the exhaustion estimate", async () => {
+  const { view, collect } = await startOpenCollect();
+  const quota = { band: "high", barFill: 0.8, displayPercent: 80, resetIn: "6d" };
+  const providers = [
+    { providerId: "agy", family: "agy", status: "ok", windows: [{ ...quota, tag: "7d" }],
+      namedWindows: [
+        { ...quota, id: "gemini-5h", group: "Gemini", tag: "5h" },
+        { ...quota, id: "3p-weekly", group: "Third-party", tag: "7d" },
+      ] },
+    { providerId: "claude", family: "claude", status: "ok", windows: [
+      { ...quota, tag: "7d", runOut: { text: "empty in ~5d 18h" } },
+    ] },
+  ];
+  collect.settle(jsonResult({ ...report("open-panes"), providers }));
+  await flush();
+
+  const full = texts(view.render(host.cx));
+  assert.ok(full.includes("Gemini 5h"));
+  assert.ok(full.includes("Third-party 7d"));
+  assert.ok(full.includes("⚠ empty in ~5d 18h"));
+  view.setCompact(true, host.cx);
+  const compact = texts(view.render(host.cx));
+  assert.ok(compact.includes("Gemini"));
+  assert.ok(compact.includes("Third-party"));
+});
 
 async function renderCodex(overrides = {}) {
   const home = `${HOME}/.codex`;
