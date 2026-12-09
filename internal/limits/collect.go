@@ -7,6 +7,7 @@ package limits
 
 import (
 	"path/filepath"
+	"slices"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/antigravity"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
@@ -133,6 +134,11 @@ func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginC
 		}
 	}
 
+	ccflare := newCcflareSource(families, ccflareConfigFor(reportConfig), claudeProfileIDs(profiles))
+	// Proxy accounts follow the local profiles and skip applyProfileGrouping,
+	// which is for local profiles only.
+	claudeCollectors = append(claudeCollectors, ccflare.collectors()...)
+
 	var codexShowEmail bool
 	if reportConfig == nil {
 		codexProfiles = ResolvedCodexProfiles()
@@ -220,10 +226,17 @@ func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginC
 			return pl
 		},
 		billingDeps: func() BillingDeps {
-			return billingDepsForProfiles(profiles, codexProfiles, grokProfiles, openCodeProfiles)
+			deps := billingDepsForProfiles(profiles, codexProfiles, grokProfiles, openCodeProfiles)
+			// Quota filters only keep ids they know; the proxy accounts are
+			// extra Claude quota owners.
+			if ids := ccflare.ids(); len(ids) > 0 {
+				deps.ClaudeProfileIDs = append(slices.Clone(deps.ClaudeProfileIDs), ids...)
+			}
+			return deps
 		},
 		activeProviderSet: func(panes []OpenPaneSnapshot) map[string]bool {
-			return activeProviderSetForProfiles(profiles, codexProfiles, grokProfiles, openCodeProfiles, panes)
+			active := activeProviderSetForProfiles(profiles, codexProfiles, grokProfiles, openCodeProfiles, panes)
+			return withCcflareActive(active, profiles, ccflare)
 		},
 		attachPaneActivity: func(rows []ProviderLimits, panes []OpenPaneSnapshot, nowMs int64) []ProviderLimits {
 			return collectAndAttachPaneActivityWith(rows, panes, nowMs, func(map[string]bool) paneActivityProfiles {
@@ -232,6 +245,40 @@ func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginC
 		},
 		codexProfiles: codexProfiles,
 	}
+}
+
+// ccflareConfigFor reads the [ccflare] table from the report's own config
+// snapshot when there is one, else from the plugin config on disk.
+func ccflareConfigFor(reportConfig *setup.PluginConfig) setup.CcflareConfig {
+	if reportConfig != nil {
+		return reportConfig.Ccflare
+	}
+	return setup.ResolveCcflareConfig(processEnvMap())
+}
+
+func claudeProfileIDs(profiles []claude.ClaudeProfile) []string {
+	ids := make([]string, len(profiles))
+	for i, profile := range profiles {
+		ids[i] = profile.ID
+	}
+	return ids
+}
+
+// withCcflareActive marks the proxy accounts active together with the local
+// Claude profiles: they have no pane of their own, so a Claude pane being
+// open is the only signal that their quota matters. The source is only read
+// (and so only fetched) when that is the case.
+func withCcflareActive(active map[string]bool, profiles []claude.ClaudeProfile, ccflare ccflareRowSource) map[string]bool {
+	for _, profile := range profiles {
+		if !active[profile.ID] {
+			continue
+		}
+		for _, id := range ccflare.ids() {
+			active[id] = true
+		}
+		break
+	}
+	return active
 }
 
 // BindPaneActivity attaches the given panes' quota activity after collection.
@@ -442,6 +489,16 @@ func expireElapsedWindows(p ProviderLimits, nowMs int64) ProviderLimits {
 	p.Primary = expire(p.Primary)
 	p.Secondary = expire(p.Secondary)
 	p.Tertiary = expire(p.Tertiary)
+	if len(p.Extra) > 0 {
+		// Build a new slice: p is a copy, but its Extra shares the caller's
+		// backing array, which must keep the reading as collected.
+		extra := make([]NamedWindow, len(p.Extra))
+		for i, named := range p.Extra {
+			named.Window = *expire(&named.Window)
+			extra[i] = named
+		}
+		p.Extra = extra
+	}
 	return p
 }
 

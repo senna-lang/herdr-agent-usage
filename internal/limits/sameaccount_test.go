@@ -81,3 +81,21 @@ func TestShareAccountWindows_FillsAnEmptyDedicatedRow(t *testing.T) {
 		t.Fatalf("claude-1 = %+v, want no-data on its own row", one)
 	}
 }
+
+// An account's extra windows belong to its reading: a row that takes the
+// freshest reading takes them too, and one that has none of its own loses
+// the stale ones.
+func TestShareAccountWindows_CarriesExtraWindows(t *testing.T) {
+	extra := []NamedWindow{{ID: "weekly-scoped", Label: "Scoped 7d", Window: LimitWindow{UsedPercentage: 33}}}
+	old := &LimitWindow{UsedPercentage: 5}
+	got := ShareAccountWindows([]ProviderLimits{
+		{ProviderID: "claude-1", Family: "claude", Account: "a@example.com", Primary: old, FetchedAtMs: 100},
+		{ProviderID: "claude", Family: "claude", Account: "a@example.com", Primary: &LimitWindow{UsedPercentage: 40}, Extra: extra, FetchedAtMs: 900},
+	})
+	if len(got[0].Extra) != 1 || got[0].Extra[0].ID != "weekly-scoped" {
+		t.Fatalf("claude-1 extra = %+v, want the fresher reading's extra windows", got[0].Extra)
+	}
+	if got[1].SameAccountAs != "claude-1" || len(got[1].Extra) != 1 {
+		t.Fatalf("claude = %+v", got[1])
+	}
+}

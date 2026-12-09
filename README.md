@@ -169,7 +169,7 @@ herdr plugin action invoke usagebar.setup
 | Agent | Sidebar context + limit | Limits pane | Notes |
 | --- | --- | --- | --- |
 | Antigravity CLI | Yes | Yes | Context + weekly quota from the CLI statusLine (opt-in, no config file — run `/statusline` inside `agy`; see `usagebar setup`). Two separate weekly allotments: native Gemini models and third-party models (Claude, GPT, …) routed through it |
-| Claude Code | Yes | Yes | Subscription windows from `~/.claude.json` / statusLine cache. Pay-as-you-go (API key, Bedrock, Vertex, Foundry, gateway) hides those windows and labels the backend from deployment env / settings |
+| Claude Code | Yes | Yes | Subscription windows from `~/.claude.json` / statusLine cache. Pay-as-you-go (API key, Bedrock, Vertex, Foundry, gateway) hides those windows and labels the backend from deployment env / settings. Accounts behind a better-ccflare proxy are read from the proxy instead, see [better-ccflare](#better-ccflare) |
 | Codex | Yes | Yes | Context + rate windows from local rollouts; custom `model_provider` panes are pay-as-you-go |
 | OpenCode | Yes | Yes | The `opencode-go` subscription keeps no usage numbers on disk, so its windows come from opencode.ai, authenticated by `OPENCODE_GO_COOKIE` or a browser session imported via the Keychain ([details](#opencode-go-official-usage)); without either it degrades to a local SQLite estimate. Other backends (e.g. DeepSeek) show token/cost spend instead of plan windows |
 | Cursor | Context only | No | Context occupancy from the CLI statusLine (`cli-config.json`), which is the only local surface reporting it. No plan windows exist locally, so `$limit` stays empty and Cursor contributes no limits-pane block. See [docs/cursor-contract.md](docs/cursor-contract.md) |
@@ -355,6 +355,15 @@ override the allowlist.
 for a host that posts toasts itself: the herdr hooks and the Claude statusLine
 bridge stay silent, and `usagebar notify --json` returns the toasts due now.
 
+`[ccflare]` (optional) points at a [better-ccflare](#better-ccflare) proxy.
+An absent or empty `url` disables the source. A `[ui] providers` list without
+`"claude"` disables it too, since its rows belong to the Claude family.
+
+```toml
+[ccflare]
+url = "http://ccflare.example.lan:8080"   # better-ccflare dashboard
+```
+
 For the direct statusLine path, see the [executable toast specification and verification guide](quint-specs/README.md).
 
 
@@ -387,6 +396,38 @@ config_dir = "~/.claude-work"  # started via CLAUDE_CONFIG_DIR=~/.claude-work cl
   and names the mismatch on stderr rather than attributing usage to the wrong
   account. `usagebar setup` lists the resolved profiles and warns when an entry
   was ignored or the default account is uncovered.
+
+### better-ccflare
+
+When Claude Code runs behind a [better-ccflare](https://github.com/tombii/better-ccflare)
+proxy, one machine uses several Anthropic subscriptions through one
+`ANTHROPIC_BASE_URL`. No local file records per-account quota, and the panes
+are classified as gateway (pay-as-you-go), so they show no subscription
+windows. better-ccflare already polls each account's usage and serves it over
+its dashboard API; set its address in the plugin config:
+
+```toml
+[ccflare]
+url = "http://ccflare.example.lan:8080"
+```
+
+- **One Claude row per proxy account**, labelled `ccflare <name>`, listed after
+  the local Claude rows: the 5h window where the plan has one, the weekly
+  window, and every model-scoped weekly limit as its own window (for example
+  `Fable 7d`). A paused account carries the note `paused in ccflare`.
+- **If the proxy is down**, accounts seen before keep their rows without
+  windows and with the note `ccflare unreachable: <class>` (`timeout`,
+  `HTTP <code>`, `invalid response` or `connection failed`); with none known
+  there is one generic `ccflare` row. An unusable `url` (not `http`/`https`,
+  or no host) shows `[ccflare] url is invalid` and makes no request.
+- **No credentials.** The dashboard API is read without any; the plugin sends
+  none, and the response is not stored beyond the rows it shows.
+- `[ui] providers` without `"claude"` disables the source. `--all` does not
+  hide these rows. They never raise toasts, which are tied to local Claude
+  profiles.
+- **Open-panes limitation:** proxied panes still count as pay-as-you-go in the
+  default open-panes view. The rows appear while a local Claude pane is open;
+  to see them without one, use the **All** filter or `usagebar collect --all`.
 
 ### Multiple Codex accounts
 
@@ -957,11 +998,14 @@ Network requests happen in the following cases:
 - `grok.com` — only when `~/.grok/auth.json` exists (you ran `grok login`)
 - `api.kilo.ai` — only when `~/.local/share/kilo/auth.json` holds a Kilo Gateway device login (you ran `kilo auth login`). Two GETs per refresh: the credit balance and the Kilo Pass allowance. The host is pinned and redirects are not followed, so the login is never replayed elsewhere; `KILO_API_URL` is deliberately not honoured. Results are cached for 2 minutes (10 after a failure) and keyed to the login, so a second account never sees the first one's numbers. The gateway token is never written to disk
 - the `api_server_url` recorded in `~/.local/share/devin/credentials.toml` (`server.codeium.com` by default) — only when that file holds a Devin CLI login (you ran `devin login`). One POST per refresh: the seat status carrying daily/weekly quota. The host must be https, redirects are not followed, and results are cached for 2 minutes (10 after a failure) keyed to the login's hash; the key itself is never written to disk
+- the `[ccflare] url` you configured — only when that key is set and `[ui] providers` allows `claude`. One `GET <url>/api/accounts` with no credentials; redirects are not followed and the request times out after 15 s. A success is cached for 90 s and a failure for 300 s, shared by every usagebar process on the machine, so at most one request per period reaches the proxy
 - `api.github.com` — on the first pane focus and then at most once every 24 hours, to check this plugin's latest public release. The request has no credentials and sends no usage or session data. Disable with `USAGEBAR_DISABLE_UPDATE_CHECK=1` (any non-empty value): no request is made and no update-check lock or state is created, including for the **Check for updates** action, which prints a disabled message instead. Usage monitoring is unaffected, and `notify.enabled = false` alone does not stop the check.
 
 No telemetry, no analytics, or usage/session data is sent. State written by the plugin (config, notification state, update-check state, usage history) stays under `~/.config/herdr/plugins/config/usagebar/` and `~/.claude/herdr-usagebar/`.
 
 State files written by the plugin (caches, usage history, notification state, heartbeats, locks, update-check state, statusLine snapshots) are created owner-only (`0600`) through a private temporary file and an atomic rename, and directories the plugin creates for that state are `0700`. A pre-existing `0644` state file becomes `0600` the next time the plugin rewrites it; existing directories, including `~/.claude` and any directory named by an override such as `USAGEBAR_STATE_DIR`, keep their current mode and are never chmod-ed. If a state path is a symlink, the rewrite replaces the link with a regular file instead of writing through it. The plugin and Herdr configuration files are user config and keep their usual modes.
+
+The better-ccflare cache, `ccflare-accounts.json` (plus its `.lock`), sits beside the other cache files under the plugin's history directory (`USAGEBAR_CCFLARE_CACHE_PATH` overrides it). It holds the account rows, including the proxy's account names and ids, and a hash of the URL; the URL itself is never written to it or to any note.
 
 ## Limitations
 

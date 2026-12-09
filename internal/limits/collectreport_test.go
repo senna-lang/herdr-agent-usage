@@ -161,3 +161,88 @@ func TestParseOpenPanesJSON(t *testing.T) {
 		t.Fatalf("empty = %v, %v", empty, err)
 	}
 }
+
+// Without extra windows a window entry carries neither id nor label, so
+// existing hosts see the same document as before the field existed.
+func TestBuildCollectReport_SlotWindowsCarryNoIDOrLabel(t *testing.T) {
+	raw, err := json.Marshal(BuildCollectReport(CollectReportInput{
+		Providers: []ProviderLimits{{ProviderID: "codex", Primary: &LimitWindow{UsedPercentage: 10, WindowMinutes: intPtr(300)}}},
+		Filter:    CollectFilterAll,
+		NowMs:     1_000_000_000_000,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Providers []struct {
+			Windows []map[string]any `json:"windows"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	windows := doc.Providers[0].Windows
+	if len(windows) != 1 {
+		t.Fatalf("windows = %v", windows)
+	}
+	for _, key := range []string{"id", "label"} {
+		if _, present := windows[0][key]; present {
+			t.Errorf("slot window has %q: %v", key, windows[0])
+		}
+	}
+}
+
+// Extra windows follow the slots in provider order and carry slot "extra",
+// their id and label, and a tag derived from the length (empty when unknown).
+func TestBuildCollectReport_AppendsExtraWindowsAfterTheSlots(t *testing.T) {
+	nowMs := int64(1_000_000_000_000)
+	report := BuildCollectReport(CollectReportInput{
+		Providers: []ProviderLimits{{
+			ProviderID: "claude",
+			Primary:    &LimitWindow{UsedPercentage: 10, WindowMinutes: intPtr(300)},
+			Tertiary:   &LimitWindow{UsedPercentage: 20, WindowMinutes: intPtr(43200)},
+			Extra: []NamedWindow{
+				{ID: "weekly-scoped-fable", Label: "Fable 7d", Window: LimitWindow{UsedPercentage: 25, WindowMinutes: intPtr(10080), ResetsAt: int64Ptr(nowMs/1000 + 3600)}},
+				{ID: "credits", Label: "Credits", Window: LimitWindow{UsedPercentage: 90}},
+			},
+		}},
+		Filter: CollectFilterAll,
+		NowMs:  nowMs,
+	})
+	got := report.Providers[0].Windows
+	type view struct{ slot, id, label, tag string }
+	want := []view{
+		{"primary", "", "", "5h"},
+		{"tertiary", "", "", "30d"},
+		{"extra", "weekly-scoped-fable", "Fable 7d", "7d"},
+		{"extra", "credits", "Credits", ""},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("windows = %+v, want %d entries", got, len(want))
+	}
+	for i, w := range want {
+		if g := (view{got[i].Slot, got[i].ID, got[i].Label, got[i].Tag}); g != w {
+			t.Errorf("window %d = %+v, want %+v", i, g, w)
+		}
+	}
+	// The other fields are derived as for a slot.
+	fable := got[2]
+	if fable.RemainingPercent != 75 || fable.ResetIn == "" || fable.WindowMinutes == nil || *fable.WindowMinutes != 10080 {
+		t.Errorf("extra window values = %+v", fable)
+	}
+	if report.Providers[0].Status != StatusOK {
+		t.Errorf("status = %q", report.Providers[0].Status)
+	}
+
+	raw, err := json.Marshal(report.Providers[0].Windows[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]any
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		t.Fatal(err)
+	}
+	if keys["slot"] != "extra" || keys["id"] != "weekly-scoped-fable" || keys["label"] != "Fable 7d" {
+		t.Errorf("extra window JSON = %s", raw)
+	}
+}
