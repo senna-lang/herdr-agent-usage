@@ -5,7 +5,8 @@
  * refresh decodes only messages created since openCodeGoScanSinceMs, and
  * step-finish parts are looked up through part_message_id_id_idx, so only
  * parts of those messages are read. The month anchor needs every message
- * once; it is established on the first refresh of a database and stored (see
+ * once; it is established on the first refresh of a database and stored, as
+ * is the last read, which answers while the database files are unchanged (see
  * opencodegostate.go).
  */
 package limits
@@ -75,53 +76,79 @@ const openCodeGoUnboundedSinceMs = math.MinInt64
 
 // loadOpenCodeGoCosts returns the opencode-go cost events the windows at
 // nowMs can need, and the month anchor: the earliest event the database has
-// ever held, nil when it never held one.
+// ever held, nil when it never held one. The database is only opened when
+// the stored read cannot answer (see openCodeGoScanReusable).
 func loadOpenCodeGoCosts(dbPath string, nowMs int64) ([]CostEvent, *int64, error) {
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
+	// Taken before reading, so a write that lands during the read changes
+	// the fingerprint afterwards and the next refresh reads again.
+	fingerprint, err := statOpenCodeDBFingerprint(dbPath)
 	if err != nil {
 		return nil, nil, err
+	}
+	state, stored := loadOpenCodeGoState(dbPath)
+	if stored && openCodeGoScanReusable(state.Scan, fingerprint, nowMs) {
+		return state.Scan.costEvents(), state.Anchor.CreatedMs, nil
+	}
+
+	var storedAnchor *openCodeGoAnchor
+	if stored {
+		storedAnchor = &state.Anchor
+	}
+	costs, anchor, err := readOpenCodeGoCosts(dbPath, storedAnchor, nowMs)
+	if err != nil {
+		return nil, nil, err
+	}
+	scan := newOpenCodeGoScan(fingerprint, nowMs, costs)
+	saveOpenCodeGoState(dbPath, openCodeGoState{Anchor: anchor, Scan: &scan})
+	return costEventsOf(costs), anchor.CreatedMs, nil
+}
+
+// readOpenCodeGoCosts reads the costs of recent messages and brings the
+// anchor up to date. Without a stored anchor that still describes the
+// database, it reads every message once to establish one.
+func readOpenCodeGoCosts(dbPath string, stored *openCodeGoAnchor, nowMs int64) ([]openCodeGoCost, openCodeGoAnchor, error) {
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
+	if err != nil {
+		return nil, openCodeGoAnchor{}, err
 	}
 	defer db.Close()
 
 	identity, err := openCodeDBIdentity(db)
 	if err != nil {
-		return nil, nil, err
+		return nil, openCodeGoAnchor{}, err
 	}
-	state, stored := loadOpenCodeGoState(dbPath)
-	if stored {
-		holds, err := openCodeGoAnchorHolds(db, state.Anchor, identity)
+	if stored != nil {
+		holds, err := openCodeGoAnchorHolds(db, *stored, identity)
 		if err != nil {
-			return nil, nil, err
+			return nil, openCodeGoAnchor{}, err
 		}
-		stored = holds
+		if !holds {
+			stored = nil
+		}
 	}
-	if !stored {
-		return establishOpenCodeGoAnchor(db, dbPath, identity)
+	if stored == nil {
+		return establishOpenCodeGoAnchor(db, identity)
 	}
 
 	costs, err := queryOpenCodeGoCosts(db, openCodeGoScanSinceMs(nowMs))
 	if err != nil {
-		return nil, nil, err
+		return nil, openCodeGoAnchor{}, err
 	}
 	// A database without opencode-go costs gets its anchor from the first
 	// one that shows up in a recent scan.
-	if anchor, moved := state.Anchor.withEarliestOf(costs); moved {
-		state.Anchor = anchor
-		saveOpenCodeGoState(dbPath, state)
-	}
-	return costEventsOf(costs), state.Anchor.CreatedMs, nil
+	anchor, _ := stored.withEarliestOf(costs)
+	return costs, anchor, nil
 }
 
 // establishOpenCodeGoAnchor reads every message once to find the month
-// anchor and stores it. The unbounded scan also answers the current refresh.
-func establishOpenCodeGoAnchor(db *sql.DB, dbPath, identity string) ([]CostEvent, *int64, error) {
+// anchor. The unbounded scan also answers the current refresh.
+func establishOpenCodeGoAnchor(db *sql.DB, identity string) ([]openCodeGoCost, openCodeGoAnchor, error) {
 	costs, err := queryOpenCodeGoCosts(db, openCodeGoUnboundedSinceMs)
 	if err != nil {
-		return nil, nil, err
+		return nil, openCodeGoAnchor{}, err
 	}
 	anchor, _ := openCodeGoAnchor{DBIdentity: identity}.withEarliestOf(costs)
-	saveOpenCodeGoState(dbPath, openCodeGoState{Anchor: anchor})
-	return costEventsOf(costs), anchor.CreatedMs, nil
+	return costs, anchor, nil
 }
 
 // openCodeDBIdentity is the id of the oldest message row ("" while there is

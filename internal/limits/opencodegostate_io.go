@@ -37,6 +37,22 @@ func openCodeGoStatePath(dbPath string) string {
 	return filepath.Join(dir, "opencode-go-db-"+hex.EncodeToString(sum[:8])+".json")
 }
 
+// statOpenCodeDBFingerprint stats the database and its -wal file. A missing
+// -wal file (rollback journal, or removed at the last connection's close)
+// counts as size and time zero.
+func statOpenCodeDBFingerprint(dbPath string) (openCodeDBFingerprint, error) {
+	db, err := os.Stat(dbPath)
+	if err != nil {
+		return openCodeDBFingerprint{}, err
+	}
+	fingerprint := openCodeDBFingerprint{DBSize: db.Size(), DBModNs: db.ModTime().UnixNano()}
+	if wal, err := os.Stat(dbPath + "-wal"); err == nil {
+		fingerprint.WALSize = wal.Size()
+		fingerprint.WALModNs = wal.ModTime().UnixNano()
+	}
+	return fingerprint, nil
+}
+
 // loadOpenCodeGoState returns the stored state of dbPath; ok is false when
 // none is stored or the file belongs to another path.
 func loadOpenCodeGoState(dbPath string) (state openCodeGoState, ok bool) {
@@ -54,7 +70,7 @@ func loadOpenCodeGoState(dbPath string) (state openCodeGoState, ok bool) {
 }
 
 // saveOpenCodeGoState records the state of dbPath (best-effort: a failed
-// write only means the next refresh establishes the anchor again).
+// write only means the next refresh reads the database again).
 func saveOpenCodeGoState(dbPath string, state openCodeGoState) {
 	state.DBPath = openCodeGoStateKey(dbPath)
 	raw, err := json.Marshal(state)

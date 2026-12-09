@@ -8,6 +8,7 @@
 package limits
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -353,14 +354,129 @@ func TestCollectOpenCodeLimits_BoundedScanMatchesUnboundedReader(t *testing.T) {
 			polls: []int64{utcMs(2026, 7, 15, 12, 0, 0, 0)},
 		},
 	}
+	// An unchanged database is answered from the stored read after the first
+	// poll; a database written before every poll is read through the bounded
+	// query each time. Both must reproduce the unbounded reader.
+	modes := []struct {
+		name  string
+		write bool
+	}{
+		{"database unchanged", false},
+		{"database written before every poll", true},
+	}
 	for _, sc := range scenarios {
-		t.Run(sc.name, func(t *testing.T) {
-			isolateOpenCodeGoLocal(t)
-			dbPath := sc.build(t)
-			for _, nowMs := range sc.polls {
-				assertMatchesLegacy(t, dbPath, nowMs)
-			}
-		})
+		for _, mode := range modes {
+			t.Run(sc.name+"/"+mode.name, func(t *testing.T) {
+				isolateOpenCodeGoLocal(t)
+				dbPath := sc.build(t)
+				for _, nowMs := range sc.polls {
+					if mode.write {
+						touchOpenCodeDB(t, dbPath)
+					}
+					assertMatchesLegacy(t, dbPath, nowMs)
+				}
+			})
+		}
+	}
+}
+
+// touchOpenCodeDB stands in for OpenCode writing to the database: it moves
+// the modification time on by a second, so filesystems with coarse
+// timestamps cannot hide a change a test made within one tick.
+func touchOpenCodeDB(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat database: %v", err)
+	}
+	next := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(path, next, next); err != nil {
+		t.Fatalf("touch database: %v", err)
+	}
+}
+
+// An unchanged database is not opened again: replaced by bytes of the same
+// size and modification time, it can only still be answered from the stored
+// read.
+func TestCollectOpenCodeLimits_UnchangedDatabaseIsNotReopened(t *testing.T) {
+	isolateOpenCodeGoLocal(t)
+	f := newOpenCodeGoFixture(t, openCodeGoSchema, "u")
+	f.goCost(utcMs(2026, 3, 31, 8, 30, 0, 0), 1)
+	f.goCost(utcMs(2026, 7, 15, 9, 0, 0, 0), 3)
+	f.db.Close()
+	nowMs := utcMs(2026, 7, 15, 12, 0, 0, 0)
+	laterMs := utcMs(2026, 7, 20, 12, 0, 0, 0)
+	assertMatchesLegacy(t, f.path, nowMs)
+	want := legacyOpenCodeGoLimits(f.path, laterMs)
+
+	info, err := os.Stat(f.path)
+	if err != nil {
+		t.Fatalf("stat database: %v", err)
+	}
+	if err := os.WriteFile(f.path, bytes.Repeat([]byte{0xA5}, int(info.Size())), 0o600); err != nil {
+		t.Fatalf("overwrite database: %v", err)
+	}
+	if err := os.Chtimes(f.path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatalf("restore modification time: %v", err)
+	}
+
+	if got := CollectOpenCodeLimits(laterMs, f.path); !reflect.DeepEqual(got, want) {
+		t.Fatalf("an unchanged database must be answered from the stored read, got %+v (note %v)", got, got.Note)
+	}
+}
+
+// OpenCode runs its database in WAL mode: a write lands in opencode.db-wal
+// and leaves opencode.db untouched until a checkpoint. The fixture keeps its
+// connection open, as OpenCode does, so no checkpoint folds the write in.
+func TestCollectOpenCodeLimits_WriteToTheWALIsDetected(t *testing.T) {
+	isolateOpenCodeGoLocal(t)
+	f := newOpenCodeGoFixture(t, openCodeGoSchema, "w")
+	if _, err := f.db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		t.Fatalf("enable WAL: %v", err)
+	}
+	f.db.SetMaxOpenConns(1)
+	f.goCost(utcMs(2026, 7, 15, 9, 0, 0, 0), 3)
+	nowMs := utcMs(2026, 7, 15, 12, 0, 0, 0)
+	assertMatchesLegacy(t, f.path, nowMs)
+	before, err := os.Stat(f.path)
+	if err != nil {
+		t.Fatalf("stat database: %v", err)
+	}
+
+	f.goCost(nowMs-60_000, 6)
+	after, err := os.Stat(f.path)
+	if err != nil {
+		t.Fatalf("stat database: %v", err)
+	}
+	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		t.Skip("the write reached opencode.db itself; this test needs it confined to the WAL")
+	}
+
+	got := assertMatchesLegacy(t, f.path, nowMs+openCodeGoRereadIntervalMs)
+	if got.Primary == nil || got.Primary.UsedPercentage != 75 {
+		t.Fatalf("the cost written to the WAL ($9 of $12) must count, got %+v", got.Primary)
+	}
+}
+
+// While OpenCode keeps writing, the stored read answers for up to
+// openCodeGoRereadIntervalMs; after that the change is read.
+func TestCollectOpenCodeLimits_ChangingDatabaseIsReadOncePerInterval(t *testing.T) {
+	isolateOpenCodeGoLocal(t)
+	f := newOpenCodeGoFixture(t, openCodeGoSchema, "c")
+	f.goCost(utcMs(2026, 7, 15, 9, 0, 0, 0), 3)
+	nowMs := utcMs(2026, 7, 15, 12, 0, 0, 0)
+	assertMatchesLegacy(t, f.path, nowMs)
+
+	f.goCost(nowMs-60_000, 6)
+	touchOpenCodeDB(t, f.path)
+
+	within := CollectOpenCodeLimits(nowMs+openCodeGoRereadIntervalMs-1, f.path)
+	if within.Primary == nil || within.Primary.UsedPercentage != 25 {
+		t.Fatalf("within the interval the stored read ($3 of $12) answers, got %+v", within.Primary)
+	}
+	after := assertMatchesLegacy(t, f.path, nowMs+openCodeGoRereadIntervalMs)
+	if after.Primary == nil || after.Primary.UsedPercentage != 75 {
+		t.Fatalf("after the interval the new cost ($9 of $12) counts, got %+v", after.Primary)
 	}
 }
 
@@ -374,6 +490,7 @@ func TestCollectOpenCodeLimits_FirstCostAnchorsALaterMonth(t *testing.T) {
 
 	assertMatchesLegacy(t, f.path, utcMs(2026, 5, 1, 0, 0, 0, 0))
 	f.goCost(utcMs(2026, 5, 17, 6, 0, 0, 0), 1)
+	touchOpenCodeDB(t, f.path)
 	assertMatchesLegacy(t, f.path, utcMs(2026, 5, 18, 0, 0, 0, 0))
 	got := assertMatchesLegacy(t, f.path, utcMs(2026, 8, 20, 0, 0, 0, 0))
 	if got.Tertiary == nil || got.Tertiary.ResetsAt == nil ||
@@ -401,6 +518,7 @@ func TestCollectOpenCodeLimits_AnchorFollowsTheDatabase(t *testing.T) {
 		second.goCost(utcMs(2026, 7, 11, 0, 0, 0, 0), 8)
 		second.db.Close()
 		renameOver(t, second.path, dbPath)
+		touchOpenCodeDB(t, dbPath)
 
 		assertMatchesLegacy(t, dbPath, laterMs)
 	})
@@ -419,6 +537,7 @@ func TestCollectOpenCodeLimits_AnchorFollowsTheDatabase(t *testing.T) {
 		second.goCost(utcMs(2026, 3, 31, 8, 30, 0, 0), 4)
 		second.db.Close()
 		renameOver(t, second.path, dbPath)
+		touchOpenCodeDB(t, dbPath)
 
 		assertMatchesLegacy(t, dbPath, laterMs)
 	})
@@ -435,6 +554,7 @@ func TestCollectOpenCodeLimits_AnchorFollowsTheDatabase(t *testing.T) {
 		if _, err := f.db.Exec(`DELETE FROM message WHERE id = ?`, anchor); err != nil {
 			t.Fatalf("delete anchor message: %v", err)
 		}
+		touchOpenCodeDB(t, f.path)
 		assertMatchesLegacy(t, f.path, laterMs)
 	})
 }

@@ -1,9 +1,11 @@
 /**
- * Rules for the persisted opencode-go state: the scan bound and the anchor.
+ * Rules for the persisted opencode-go state: the scan bound, the anchor, and
+ * when a stored read may answer instead of the database.
  */
 package limits
 
 import (
+	"reflect"
 	"testing"
 	"time"
 )
@@ -79,5 +81,63 @@ func TestOpenCodeGoAnchor_WithEarliestOf(t *testing.T) {
 				t.Fatalf("anchor = %+v, want message %q on msg_first", got, tc.wantID)
 			}
 		})
+	}
+}
+
+func TestOpenCodeGoScanReusable(t *testing.T) {
+	readAt := utcMs(2026, 7, 15, 12, 0, 0, 0)
+	stored := openCodeDBFingerprint{DBSize: 4096, DBModNs: 1, WALSize: 8192, WALModNs: 2}
+	walWritten := stored
+	walWritten.WALSize, walWritten.WALModNs = 12288, 3
+	scan := func(mutate func(*openCodeGoScan)) *openCodeGoScan {
+		s := openCodeGoScan{Fingerprint: stored, ReadAtMs: readAt, SinceMs: openCodeGoScanSinceMs(readAt)}
+		if mutate != nil {
+			mutate(&s)
+		}
+		return &s
+	}
+	cases := []struct {
+		name    string
+		scan    *openCodeGoScan
+		current openCodeDBFingerprint
+		nowMs   int64
+		want    bool
+	}{
+		{"nothing stored", nil, stored, readAt, false},
+		{"empty record", &openCodeGoScan{}, stored, readAt, false},
+		{"unchanged, weeks later", scan(nil), stored, readAt + 40*24*3_600_000, true},
+		{"changed, just inside the interval", scan(nil), walWritten, readAt + openCodeGoRereadIntervalMs - 1, true},
+		{"changed, interval over", scan(nil), walWritten, readAt + openCodeGoRereadIntervalMs, false},
+		{"clock went back", scan(nil), stored, readAt - 1, false},
+		{"stored with a narrower bound", scan(func(s *openCodeGoScan) { s.SinceMs++ }), stored, readAt, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := openCodeGoScanReusable(tc.scan, tc.current, tc.nowMs); got != tc.want {
+				t.Fatalf("reusable = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A stored read keeps every cost a later window can need and nothing older.
+func TestNewOpenCodeGoScan_KeepsCostsFromTheScanBound(t *testing.T) {
+	nowMs := utcMs(2026, 7, 15, 12, 0, 0, 0)
+	since := openCodeGoScanSinceMs(nowMs)
+	cost := func(createdMs int64, usd float64) openCodeGoCost {
+		return openCodeGoCost{MessageID: "msg", Event: CostEvent{CreatedMs: createdMs, CostUSD: usd, ProviderID: "opencode-go"}}
+	}
+	scan := newOpenCodeGoScan(openCodeDBFingerprint{DBSize: 1}, nowMs,
+		[]openCodeGoCost{cost(since-1, 1), cost(since, 2), cost(nowMs+1, 4)})
+
+	want := []CostEvent{
+		{CreatedMs: since, CostUSD: 2, ProviderID: "opencode-go"},
+		{CreatedMs: nowMs + 1, CostUSD: 4, ProviderID: "opencode-go"},
+	}
+	if got := scan.costEvents(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("costEvents = %+v, want %+v", got, want)
+	}
+	if scan.ReadAtMs != nowMs || scan.SinceMs != since || scan.Fingerprint.DBSize != 1 {
+		t.Fatalf("scan header = %+v", scan)
 	}
 }
