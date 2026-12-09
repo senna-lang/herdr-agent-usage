@@ -442,6 +442,16 @@ func expireElapsedWindows(p ProviderLimits, nowMs int64) ProviderLimits {
 	p.Primary = expire(p.Primary)
 	p.Secondary = expire(p.Secondary)
 	p.Tertiary = expire(p.Tertiary)
+	if len(p.Extra) > 0 {
+		// Build a new slice: p is a copy, but its Extra shares the caller's
+		// backing array, which must keep the reading as collected.
+		extra := make([]NamedWindow, len(p.Extra))
+		for i, named := range p.Extra {
+			named.Window = *expire(&named.Window)
+			extra[i] = named
+		}
+		p.Extra = extra
+	}
 	return p
 }
 

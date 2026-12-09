@@ -32,6 +32,15 @@ type LimitWindow struct {
 	RunOut *RunOutEstimate `json:"runOut,omitempty"`
 }
 
+// NamedWindow is a limit window outside the three fixed slots. ID is stable and unique
+// within one ProviderLimits (lowercase, kebab-case, e.g. "weekly-scoped-fable"); Label is a
+// short human name for display (e.g. "Fable 7d").
+type NamedWindow struct {
+	ID     string
+	Label  string
+	Window LimitWindow
+}
+
 // ProviderLimits is a per-provider rate-limit snapshot used for display.
 type ProviderLimits struct {
 	ProviderID string
@@ -41,7 +50,11 @@ type ProviderLimits struct {
 	// Secondary is the mid window (weekly).
 	Secondary *LimitWindow
 	// Tertiary is the long window (monthly). OpenCode Go etc.
-	Tertiary    *LimitWindow
+	Tertiary *LimitWindow
+	// Extra holds windows that do not fit Primary/Secondary/Tertiary, in
+	// provider order. Shared code treats every entry alike and never
+	// branches on its ID. Omitted from the legacy collect JSON when empty.
+	Extra       []NamedWindow `json:",omitempty"`
 	PlanType    *string
 	Source      string
 	FetchedAtMs int64
@@ -130,9 +143,9 @@ const (
 // AllStatuses lists every Status, for exhaustive contract tests.
 var AllStatuses = []Status{StatusOK, StatusStale, StatusNeedsLogin, StatusNoData, StatusUnavailable}
 
-// HasWindows reports whether any limit window is present.
+// HasWindows reports whether any limit window is present, extra ones included.
 func (p ProviderLimits) HasWindows() bool {
-	return p.Primary != nil || p.Secondary != nil || p.Tertiary != nil
+	return p.Primary != nil || p.Secondary != nil || p.Tertiary != nil || len(p.Extra) > 0
 }
 
 // Status derives the entry's health from the structured fields adapters set

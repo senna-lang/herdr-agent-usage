@@ -58,8 +58,10 @@ Adding fields is compatible. Renaming or removing one bumps `version`.
     "staleMinutes": null,            // set with status "stale"
     "action": "",                    // e.g. "grok login" with status "needs-login"
     "windows": [{
-      "slot": "primary",             // primary | secondary | tertiary
-      "tag": "5h",                   // 5h | 24h | 7d | 30d | <n>m
+      "slot": "primary",             // primary | secondary | tertiary | extra
+      "id": "weekly-scoped-fable",   // only with slot "extra": stable, unique within the provider
+      "label": "Fable 7d",           // only with slot "extra": short display name; hosts show it in place of tag
+      "tag": "5h",                   // 5h | 24h | 7d | 30d | <n>m; "" for an extra window of unknown length
       "windowMinutes": 300,
       "usedPercentage": 38,
       "remainingPercent": 62,
@@ -88,6 +90,13 @@ Adding fields is compatible. Renaming or removing one bumps `version`.
   "watchDirs": ["/home/me/.codex/sessions"]
 }
 ```
+
+Windows are listed in the order primary, secondary, tertiary, then every
+`extra` window in the provider's order. An `extra` window is a limit outside
+the three fixed slots (for example a second weekly limit scoped to one model);
+`id` and `label` appear only on these entries, so a slot entry is unchanged.
+`id` identifies the window and does not change between reports; `label` is
+meant for display. A host that does not know `extra` can ignore those entries.
 
 `account` is an opaque, provider-scoped identity, not an email to display.
 For Antigravity, `identity` includes the login email from the selected
