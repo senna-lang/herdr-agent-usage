@@ -593,10 +593,13 @@ Two ways to authenticate that fetch, tried in this order:
 
 Without either, usage falls back to an estimate from local
 `~/.local/share/opencode/opencode.db` (5h rolling, UTC week, calendar month),
-labeled `est.` in the panel note. Be aware that this estimate only sees spend
-recorded by the OpenCode CLI itself: sessions billed to the same subscription
-through another harness (OMP / Pi) are not in that database, so a pane can look
-idle while the real window is nearly full.
+labeled `est.` in the panel note. A refresh decodes only messages from the last
+32 days; the earliest opencode-go cost, which the monthly window starts from, is
+looked up once per database and kept under `~/.claude/herdr-usagebar/`. Be
+aware that this estimate only sees spend recorded by the OpenCode CLI itself:
+sessions billed to the same subscription through another harness (OMP / Pi) are
+not in that database, so a pane can look idle while the real window is nearly
+full.
 
 To see which stage is working:
 

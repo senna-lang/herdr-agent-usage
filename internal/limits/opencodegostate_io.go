@@ -1,0 +1,65 @@
+/**
+ * Persists the opencode-go state of each opencode.db next to
+ * opencode-go-web.json. Every database gets its own file, named after a hash
+ * of its absolute path, because OpenCode profiles each have a database and
+ * concurrent refreshes of different profiles must not overwrite each other.
+ */
+package limits
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
+)
+
+// openCodeGoStateDirEnv overrides the state directory (tests).
+const openCodeGoStateDirEnv = "USAGEBAR_OPENCODE_GO_STATE_DIR"
+
+// openCodeGoStateKey is the absolute form of dbPath, so relative and absolute
+// spellings of one database share a state file.
+func openCodeGoStateKey(dbPath string) string {
+	if abs, err := filepath.Abs(dbPath); err == nil {
+		return abs
+	}
+	return dbPath
+}
+
+func openCodeGoStatePath(dbPath string) string {
+	dir := os.Getenv(openCodeGoStateDirEnv)
+	if dir == "" {
+		dir = historyBaseDir()
+	}
+	sum := sha256.Sum256([]byte(openCodeGoStateKey(dbPath)))
+	return filepath.Join(dir, "opencode-go-db-"+hex.EncodeToString(sum[:8])+".json")
+}
+
+// loadOpenCodeGoState returns the stored state of dbPath; ok is false when
+// none is stored or the file belongs to another path.
+func loadOpenCodeGoState(dbPath string) (state openCodeGoState, ok bool) {
+	raw, err := os.ReadFile(openCodeGoStatePath(dbPath))
+	if err != nil {
+		return openCodeGoState{}, false
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return openCodeGoState{}, false
+	}
+	if state.DBPath != openCodeGoStateKey(dbPath) {
+		return openCodeGoState{}, false
+	}
+	return state, true
+}
+
+// saveOpenCodeGoState records the state of dbPath (best-effort: a failed
+// write only means the next refresh establishes the anchor again).
+func saveOpenCodeGoState(dbPath string, state openCodeGoState) {
+	state.DBPath = openCodeGoStateKey(dbPath)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	_ = fsutil.WritePrivateFile(openCodeGoStatePath(dbPath), raw)
+}
