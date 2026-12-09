@@ -68,6 +68,58 @@ func TestBuildCollectReport_PinsTheV1FieldNames(t *testing.T) {
 	}
 }
 
+func TestBuildCollectReport_AddsNamedWindowsWithoutChangingLegacyWindows(t *testing.T) {
+	nowMs := int64(1_000_000_000_000)
+	weekly := LimitWindow{
+		UsedPercentage: 75,
+		WindowMinutes:  intPtr(10080),
+		RunOut:         &RunOutEstimate{MinutesToEmpty: 31, EmptyBeforeReset: true},
+	}
+	input := CollectReportInput{
+		Providers: []ProviderLimits{{ProviderID: "example", Primary: &weekly}},
+		NowMs:     nowMs,
+	}
+	wireProvider := func() map[string]json.RawMessage {
+		t.Helper()
+		raw, err := json.Marshal(BuildCollectReport(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report struct{ Providers []map[string]json.RawMessage }
+		if err := json.Unmarshal(raw, &report); err != nil {
+			t.Fatal(err)
+		}
+		return report.Providers[0]
+	}
+
+	legacy := wireProvider()["windows"]
+	input.Providers[0].NamedWindows = []NamedLimitWindow{
+		{ID: "week", Group: "Standard", LegacySlot: "primary", Window: LimitWindow{UsedPercentage: 10, WindowMinutes: intPtr(10080)}},
+		{ID: "short", Group: "Standard", LegacySlot: "secondary", Window: LimitWindow{UsedPercentage: 20, WindowMinutes: intPtr(300)}},
+	}
+	provider := wireProvider()
+	if string(provider["windows"]) != string(legacy) {
+		t.Fatalf("legacy windows changed from %s to %s", legacy, provider["windows"])
+	}
+	var named []map[string]any
+	if err := json.Unmarshal(provider["namedWindows"], &named); err != nil {
+		t.Fatal(err)
+	}
+	if len(named) != 2 {
+		t.Fatalf("named windows = %v", named)
+	}
+	if _, exists := named[0]["slot"]; exists {
+		t.Fatalf("named window leaked its legacy slot: %v", named[0])
+	}
+	if got := named[0]; got["id"] != "week" || got["group"] != "Standard" || got["tag"] != "7d" ||
+		got["usedPercentage"] != float64(75) || got["runOut"].(map[string]any)["text"] != "empty in ~31m" {
+		t.Fatalf("named weekly window did not use the enriched legacy reading: %v", got)
+	}
+	if got := named[1]; got["id"] != "short" || got["tag"] != "5h" || got["usedPercentage"] != float64(20) {
+		t.Fatalf("named window lost its own reading when the legacy slot was empty: %v", got)
+	}
+}
+
 // Derived values use the text panel's own helpers, so the app and the TUI
 // print the same words for the same reading.
 func TestBuildCollectReport_DerivesTheTextPanelsWording(t *testing.T) {

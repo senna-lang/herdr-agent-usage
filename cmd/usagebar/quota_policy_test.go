@@ -345,6 +345,7 @@ func TestCollectAntigravityIdentityV1(t *testing.T) {
 	now := time.Now()
 	const newestEmail = "newest@example.com"
 	newestReset := now.Add(48 * time.Hour)
+	shortReset := now.Add(2 * time.Hour)
 	// Write the older observation last so write order isn't recency.
 	for _, snap := range []antigravity.Snapshot{
 		{
@@ -352,7 +353,10 @@ func TestCollectAntigravityIdentityV1(t *testing.T) {
 			Email:       newestEmail,
 			UpdatedAtMs: now.Add(-time.Minute).UnixMilli(),
 			Quota: map[string]antigravity.QuotaWindow{
+				"gemini-5h":     {RemainingFraction: 0.5, ResetTime: shortReset.UTC().Format(time.RFC3339)},
 				"gemini-weekly": {RemainingFraction: 0.25, ResetTime: newestReset.UTC().Format(time.RFC3339)},
+				"3p-5h":         {RemainingFraction: 0.75, ResetTime: shortReset.UTC().Format(time.RFC3339)},
+				"3p-weekly":     {RemainingFraction: 1, ResetTime: newestReset.UTC().Format(time.RFC3339)},
 			},
 		},
 		{
@@ -375,9 +379,29 @@ func TestCollectAntigravityIdentityV1(t *testing.T) {
 		t.Fatalf("want only the Antigravity provider: %s", got.stdout)
 	}
 	p := report.Providers[0]
-	if p.Identity != newestEmail || len(p.Windows) != 1 || p.Windows[0].UsedPercent != 75 ||
-		p.Windows[0].ResetsAt == nil || *p.Windows[0].ResetsAt != newestReset.Unix() {
-		t.Fatalf("want the newest Antigravity identity and weekly usage together: %s", got.stdout)
+	if p.Identity != newestEmail || len(p.NamedWindows) != 4 {
+		t.Fatalf("want the newest Antigravity identity and all observed windows: %s", got.stdout)
+	}
+	for i, want := range []struct {
+		id, group, tag string
+		minutes, used  int
+		reset          int64
+	}{
+		{"gemini-5h", "Gemini", "5h", 300, 50, shortReset.Unix()},
+		{"gemini-weekly", "Gemini", "7d", 10080, 75, newestReset.Unix()},
+		{"3p-5h", "Third-party", "5h", 300, 25, shortReset.Unix()},
+		{"3p-weekly", "Third-party", "7d", 10080, 0, newestReset.Unix()},
+	} {
+		w := p.NamedWindows[i]
+		if w.ID != want.id || w.Group != want.group || w.Tag != want.tag || w.UsedPercent != float64(want.used) ||
+			w.WindowMinutes == nil || *w.WindowMinutes != want.minutes || w.ResetsAt == nil || *w.ResetsAt != want.reset {
+			t.Errorf("named window %d = %+v, want %+v", i, w, want)
+		}
+	}
+	if len(p.Windows) != 2 ||
+		p.Windows[0].Slot != "primary" || p.Windows[0].Tag != "7d" || p.Windows[0].UsedPercent != 75 ||
+		p.Windows[1].Slot != "secondary" || p.Windows[1].Tag != "7d" || p.Windows[1].UsedPercent != 0 {
+		t.Fatalf("want the original weekly windows in slot order: %+v", p.Windows)
 	}
 	if p.Account != "" || p.SameAccountAs != "" {
 		t.Fatalf("want a display identity without an account join key: %s", got.stdout)

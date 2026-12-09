@@ -168,7 +168,7 @@ herdr plugin action invoke usagebar.setup
 
 | Agent | Sidebar context + limit | Limits pane | Notes |
 | --- | --- | --- | --- |
-| Antigravity CLI | Yes | Yes | Context + weekly quota from the CLI statusLine (opt-in, no config file — run `/statusline` inside `agy`; see `usagebar setup`). Two separate weekly allotments: native Gemini models and third-party models (Claude, GPT, …) routed through it |
+| Antigravity CLI | Yes | Yes | The CLI statusLine supplies context and quota. The TUI shows the weekly windows, and the desktop panel also shows 5-hour windows for Gemini and third-party models when reported. See [Desktop setup](#herdr-app) or run `usagebar setup` for the TUI. |
 | Claude Code | Yes | Yes | Subscription windows from `~/.claude.json` / statusLine cache. Pay-as-you-go (API key, Bedrock, Vertex, Foundry, gateway) hides those windows and labels the backend from deployment env / settings |
 | Codex | Yes | Yes | Context + rate windows from local rollouts; custom `model_provider` panes are pay-as-you-go |
 | OpenCode | Yes | Yes | The `opencode-go` subscription keeps no usage numbers on disk, so its windows come from opencode.ai, authenticated by `OPENCODE_GO_COOKIE` or a browser session imported via the Keychain ([details](#opencode-go-official-usage)); without either it degrades to a local SQLite estimate. Other backends (e.g. DeepSeek) show token/cost spend instead of plan windows |
@@ -776,35 +776,58 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   row's identity: a saved rollout may predate an account switch. The email
   does not identify the quota's owner or affect account matching. TUI panels
   and notifications do not show the email.
-- **Claude statusLine (optional, recommended):** it keeps the 5h window fresh.
-  Use one command for every Claude config dir; it routes by
-  `CLAUDE_CONFIG_DIR` and must see the same config:
-  `HERDR_PLUGIN_CONFIG_DIR=$HOME/.config/agent-usage $HOME/.local/bin/usagebar statusline`.
-  On Windows, call `usagebar.exe --config-dir ~/.config/agent-usage statusline`
-  from the statusLine command (a bash script: pipe its stdin to that command and
-  drop the output).
-  Without it, Claude limits come from each dir's `.claude.json`.
-  **Using both herdr TUI and herdr-app:** a statusLine command pointing at this
-  external-delivery config also suppresses Claude's statusLine toasts in the
-  TUI. Choose one delivery owner: keep this config for herdr-app notifications,
-  or point statusLine at the TUI plugin config with `delivery = "herdr"`.
-  Different config directories do not provide independent Claude delivery:
-  the profile's cache and notification state are shared.
-- **Antigravity statusLine (optional):** The Desktop Usage panel reads weekly
-  quotas from the snapshot written by Antigravity's statusLine. Context usage
-  appears in `agy` itself, not in the Desktop panel. Run one of these inside
-  `agy`, using the installed binary's path:
-  - Linux: `/statusline "/home/<you>/.local/bin/usagebar" antigravity-statusline`
-  - macOS: `/statusline "/Users/<you>/.local/bin/usagebar" antigravity-statusline`
-  - Windows: `/statusline "C:\Users\<you>\.local\bin\usagebar.exe" antigravity-statusline`
+- **Claude Code status line (recommended).** Merge this block into
+  `~/.claude/settings.json`, or into `$CLAUDE_CONFIG_DIR/settings.json` for
+  each custom profile. This example uses the default Desktop install paths on
+  macOS and Linux. [Claude Code status line settings](https://code.claude.com/docs/en/statusline#manually-configure-a-status-line)
 
-  If the binary is on `PATH`, use `usagebar` (or `usagebar.exe` on Windows)
-  instead of its full path. If the default plugin config and the Desktop
-  config use different quota allowlists, insert `--config-dir "<Desktop config dir>"`
-  before `antigravity-statusline` so the writer uses the Desktop policy.
-  Both the writer and the panel must allow `agy`. Select **All** in the panel
-  if `agy` runs outside a recognized Desktop pane. `/statusline delete`
-  restores the built-in Antigravity status line.
+  ```json
+  {
+    "statusLine": {
+      "type": "command",
+      "command": "\"$HOME/.local/bin/usagebar\" --config-dir \"$HOME/.config/agent-usage\" statusline"
+    }
+  }
+  ```
+
+  On Windows, use absolute paths to the installed `usagebar.exe` and the
+  Desktop config directory. If you already use a custom status line, pass the
+  same JSON on stdin to both commands and keep your existing display output.
+  Send a prompt in a Claude Code session signed in to a Claude subscription.
+  Claude supplies the 5-hour and 7-day readings when available after the first
+  response. Open **Usage**, select **All**, and click **Refresh** to verify.
+  The plugin can also read limits from Claude's local `.claude.json` cache.
+
+  If you also use the TUI, choose one notification destination per Claude
+  profile. Point the status line at the Desktop config with
+  `delivery = "external"` for Desktop notifications, or at the TUI plugin
+  config with `delivery = "herdr"` for TUI notifications. Both use the same
+  Claude profile's cache and notification state.
+- **Antigravity CLI status line.** Merge this block into
+  `~/.gemini/antigravity-cli/settings.json`. The status line writes the quota
+  snapshot that the Desktop panel reads. [Antigravity CLI status line settings](https://antigravity.google/docs/cli/statusline/#configuration)
+
+  ```json
+  {
+    "statusLine": {
+      "type": "command",
+      "command": "\"$HOME/.local/bin/usagebar\" --config-dir \"$HOME/.config/agent-usage\" antigravity-statusline"
+    }
+  }
+  ```
+
+  To apply the command immediately in an open `agy` session, run
+  `/statusline` followed by the same command. On Windows, use absolute paths
+  to the installed `usagebar.exe` and the Desktop config directory.
+  Start or resume a signed-in conversation so the CLI can report a session
+  and quota. Then select **Usage → All** and click **Refresh**. The panel
+  shows the 5-hour and 7-day windows the CLI reports for **Gemini** and
+  **Third-party** models. Use **All** to include a session outside a detected
+  Herdr pane. `/statusline delete` restores the built-in Antigravity status line.
+
+  The panel reads snapshots on the machine running Herdr Desktop. Use the same
+  binary and config folder as the panel if you changed the install paths.
+  Enable `claude` or `agy` in `[ui] providers` if you use a quota allowlist.
 - **Windows:** run the install script from Git Bash (Git for Windows), with Go
   and herdr-app on `PATH`. It builds `~/.local/bin/usagebar.exe` and writes
   `C:/...` paths into `local.json`; the mods run the `.exe` directly with
@@ -839,12 +862,13 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   they do not replace running `herdr-app check` (the installer does) or native
   visual checks. CI currently runs only Go checks. The installer excludes test
   files and does not install `app/test-support`.
-- The panel refreshes every 15s while shown and every 60s while hidden.
-  Changes to an exact statusLine cache file or a Codex rollout trigger earlier
-  visible refreshes; history and notification-state writes do not. Watch-driven
-  refreshes are spaced at least 3s apart, including events received during a
-  collect; the latest held event runs after the deadline. Hidden watch events
-  wait for the normal hidden cadence. Click the panel and press `r` to refresh.
+- The visible panel refreshes every 15 seconds by default. Click **Every 15s**
+  in the footer, enter a whole number of seconds, and click **Save** or press
+  Enter to change the interval. The panel remembers your choice and keeps a
+  60-second interval while hidden. Click **Refresh** or focus the panel and
+  press `r` to update immediately. Changes to a watched status-line cache or
+  Codex rollout can refresh the visible panel sooner, with at least three
+  seconds between those updates.
 
 ## Data handling
 
@@ -852,7 +876,7 @@ Local usage is read from files that the agents already keep on your machine:
 
 | Harness | Local sources read |
 | --- | --- |
-| Antigravity CLI | Snapshots under `~/.gemini/antigravity-cli/herdr-usagebar/` (or `USAGEBAR_STATE_DIR`), written from the CLI statusLine payload — the only local surface reporting context and quota usage; Antigravity's own `conversations/*.db` is not read (SQLite with protobuf-encoded columns; see [docs/antigravity-contract.md](docs/antigravity-contract.md)) |
+| Antigravity CLI | Snapshots under `~/.gemini/antigravity-cli/herdr-usagebar/` (or `USAGEBAR_STATE_DIR`), written from the CLI statusLine payload. See [the Antigravity CLI contract](docs/antigravity-contract.md). |
 | Claude Code | `~/.claude.json`, statusLine cache under `~/.claude/herdr-usagebar/`, `settings.json` (deployment env) |
 | Codex | rollout files under `~/.codex/sessions/` |
 | OpenCode | `~/.local/share/opencode/opencode.db` (session usage), `~/.local/share/opencode/auth.json` (credential kind only), and — for OpenCode Go's official windows — the `opencode.ai` cookie in a local Chromium profile plus that browser's Keychain "Safe Storage" password (read-only, never persisted; see [OpenCode Go official usage](#opencode-go-official-usage)) |

@@ -115,6 +115,26 @@ contents before collecting. `watchDirs` contains input-only rollout trees, not
 the plugin's writable cache folders. Hidden panels defer watch-driven work to
 their normal hidden cadence.
 
+## Named quota windows
+
+A provider can supply an optional `namedWindows` array with its complete set
+of reported windows in display order. Use it when present and fall back to
+`windows` otherwise. Each row has a stable provider-specific `id` and a
+display `group`. It uses the same duration `tag`, usage, reset, and forecast
+fields as a row in `windows`, with `id` instead of `slot`.
+
+Antigravity reports the following rows when available.
+
+| `id` | `group` | `tag` | `windowMinutes` |
+| --- | --- | --- | --- |
+| `gemini-5h` | Gemini | `5h` | 300 |
+| `gemini-weekly` | Gemini | `7d` | 10080 |
+| `3p-5h` | Third-party | `5h` | 300 |
+| `3p-weekly` | Third-party | `7d` | 10080 |
+
+For existing consumers, the Antigravity `windows` array retains the Gemini
+and third-party weekly rows in the primary and secondary slots.
+
 ## `usagebar notify --json [--panes JSON|-]`
 
 Prints the rate-limit toasts that are due now instead of sending them through

@@ -184,9 +184,9 @@ test("emptyStateTitle prefers the report's wording", () => {
 });
 
 test("footerText", () => {
-  assert.match(footerText(1, false, 15000), /^Updated \d\d:\d\d · every 15s$/);
-  assert.equal(footerText(null, true, 15000), "Loading…");
-  assert.equal(footerText(null, false, 15000), "");
+  assert.match(footerText(1, false), /^Updated \d\d:\d\d$/);
+  assert.equal(footerText(null, true), "Loading…");
+  assert.equal(footerText(null, false), "");
 });
 
 test("errorText explains a missing binary", () => {
