@@ -164,6 +164,17 @@ herdr plugin action invoke usagebar.setup
 | **Agent Usage pane** | One block per billing provider, independent of harness. Subscription providers show plan windows and cross-harness pane activity. Pay-as-you-go backends show one merged 24h / 7d / 30d block, model breakdown, and pane share even when multiple harnesses use the same backend. Prompt-cache data stays sidebar-only, except red-band panes (<50% session hit rate), which produce a `⚠ low cache performance` warning |
 | **Toasts** (optional) | Remaining-limit warnings at configured thresholds (default 50 / 20 / 10 / 5 % left) |
 
+For Claude Code, the context meter uses the window size reported by the
+session's statusLine when available. Token counts still come from the transcript.
+The observed size is scoped to the Claude profile and expires after 24 hours;
+without a recent observation the meter falls back to the model's default.
+When a pane refresh or periodic sidebar update finds the same session in
+multiple profiles, it clears the previous account, context and cache values.
+Once the session matches just one profile again, the periodic update restores
+its readings, even with quota collection turned off. A pane event with quotas
+disabled keeps the last account and context readings if the transcript is only
+temporarily missing.
+
 ### Supported agents
 
 | Agent | Sidebar context + limit | Limits pane | Notes |

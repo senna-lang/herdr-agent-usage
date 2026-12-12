@@ -18,23 +18,38 @@ func ListOpenPaneSnapshots() ([]limits.OpenPaneSnapshot, bool) {
 	}
 	snaps := make([]limits.OpenPaneSnapshot, 0, len(open))
 	for _, p := range open {
-		agent := ""
-		if p.Agent != nil {
-			agent = *p.Agent
-		}
-		label := agent
-		if p.RowLabel != nil {
-			label = *p.RowLabel
-		}
-		var sid *string
-		if p.AgentSession != nil {
-			sid = &p.AgentSession.Value
-		}
-		cwd := herdrcli.PaneSessionCwd(p.PaneInfo)
-		snaps = append(snaps, limits.OpenPaneSnapshot{
-			PaneID: p.PaneID, Agent: agent, Label: label,
-			SessionID: sid, Cwd: cwd,
-		})
+		snaps = append(snaps, paneSnapshot(p.PaneID, p.PaneInfo))
 	}
 	return snaps, true
+}
+
+func paneSnapshot(paneID string, pane herdrcli.PaneInfo) limits.OpenPaneSnapshot {
+	snapshot := limits.OpenPaneSnapshot{PaneID: paneID, Cwd: herdrcli.PaneSessionCwd(pane)}
+	if pane.Agent != nil {
+		snapshot.Agent = *pane.Agent
+	}
+	snapshot.Label = snapshot.Agent
+	if pane.RowLabel != nil {
+		snapshot.Label = *pane.RowLabel
+	}
+	if pane.AgentSession != nil {
+		snapshot.SessionID = &pane.AgentSession.Value
+	}
+	return snapshot
+}
+
+// Tokens from pane get belong to its live binding, not necessarily to the
+// session that was present when pane list ran.
+func livePaneSnapshot(listed limits.OpenPaneSnapshot, pane herdrcli.PaneInfo) (limits.OpenPaneSnapshot, bool) {
+	if pane.Agent == nil || *pane.Agent != listed.Agent {
+		return limits.OpenPaneSnapshot{}, false
+	}
+	if listed.SessionID == nil {
+		if pane.AgentSession != nil {
+			return limits.OpenPaneSnapshot{}, false
+		}
+	} else if pane.AgentSession == nil || *listed.SessionID != pane.AgentSession.Value {
+		return limits.OpenPaneSnapshot{}, false
+	}
+	return paneSnapshot(listed.PaneID, pane), true
 }

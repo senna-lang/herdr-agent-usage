@@ -213,13 +213,8 @@ func TestApplyLimitPublishTargets_SkipsUnchangedLimit(t *testing.T) {
 		},
 		clear: func(_, _, _ string) bool { return true },
 	}
-	panes := []LimitPublishPane{{
-		PaneID: "w1:p1",
-		Tokens: map[string]string{"limit": "5h 72%"},
-	}}
-	applyLimitPublishTargets(writer, panes, []LimitPublishTarget{
-		{PaneID: "w1:p1", LimitToken: "5h 72%"},
-	})
+	tokens := map[string]string{"limit": "5h 72%"}
+	applyLimitPublishTarget(writer, tokens, LimitPublishTarget{PaneID: "w1:p1", LimitToken: "5h 72%"})
 	if set["w1:p1/limit"] != 0 {
 		t.Fatalf("unchanged token was written: %v", set)
 	}
@@ -235,13 +230,8 @@ func TestApplyLimitPublishTargets_WritesChangedLimitAndContext(t *testing.T) {
 		clear: func(_, _, _ string) bool { return true },
 	}
 	ctx := "5h 72% · ⛁ 14% (136k)"
-	panes := []LimitPublishPane{{
-		PaneID: "w1:p1",
-		Tokens: map[string]string{"limit": "old@example.com", "context": "5h 99% · ⛁ 14% (136k)"},
-	}}
-	applyLimitPublishTargets(writer, panes, []LimitPublishTarget{
-		{PaneID: "w1:p1", LimitToken: "user@example.com", ContextToken: &ctx},
-	})
+	tokens := map[string]string{"limit": "old@example.com", "context": "5h 99% · ⛁ 14% (136k)"}
+	applyLimitPublishTarget(writer, tokens, LimitPublishTarget{PaneID: "w1:p1", LimitToken: "user@example.com", ContextToken: &ctx})
 	if set["w1:p1/limit"] != "user@example.com" || set["w1:p1/context"] != ctx {
 		t.Fatalf("got %v", set)
 	}
@@ -305,7 +295,9 @@ func TestApplyLimitPublishTargets_QuotaChangeRefreshesBandsAndClearsOld(t *testi
 		ProviderID: "claude",
 		Primary:    window(62, 300),
 	}}, panes, 0, "")
-	applyLimitPublishTargets(writer, panes, targets)
+	for _, target := range targets {
+		applyLimitPublishTarget(writer, tokens, target)
+	}
 	if rec.set["w1:p1/limit_mid"] != "5h 38%" {
 		t.Fatalf("mid band not refreshed: %v", rec.set)
 	}
@@ -450,7 +442,12 @@ func TestSidebarAccountIdentity_MultiOnlyForOwnFamilyWithSeveralProfiles(t *test
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			multi, account := sidebarAccountIdentity(tc.agent, tc.providerID, tc.claudeProfiles, tc.codexProfiles, tc.grokProfiles, tc.openCodeProfiles)
+			profiles := paneProfiles{
+				claude: tc.claudeProfiles, codex: tc.codexProfiles, grok: tc.grokProfiles, openCode: tc.openCodeProfiles,
+				resolver: limits.BuildHarnessPaneProviderResolver(tc.claudeProfiles, tc.codexProfiles, tc.grokProfiles, tc.openCodeProfiles),
+			}
+			multi := profiles.resolver.MultipleProfiles(tc.agent)
+			account := profiles.sidebarAccountLabel(tc.agent, tc.providerID)
 			if multi != tc.wantMulti || account != tc.wantAccount {
 				t.Fatalf("got (%v, %q), want (%v, %q)", multi, account, tc.wantMulti, tc.wantAccount)
 			}

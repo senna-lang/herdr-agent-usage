@@ -10,19 +10,12 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/herdrcli"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
-	"github.com/senna-lang/herdr-agent-usage/internal/providers"
 )
 
 // CollectLowCachePanes returns the open panes whose session-cumulative cache
 // hit rate is in the red band. It deliberately omits missing cache evidence.
 func CollectLowCachePanes(snapshots []limits.OpenPaneSnapshot) []limits.LowCachePane {
-	claudeProfiles := limits.ResolvedClaudeProfiles()
-	codexProfiles := limits.ResolvedCodexProfiles()
-	grokProfiles := limits.ResolvedGrokProfiles()
-	openCodeProfiles := limits.ResolvedOpenCodeProfiles()
-	resolveProvider := limits.BuildHarnessPaneProviderResolver(
-		claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles,
-	)
+	profiles := loadPaneProfiles()
 
 	return collectLowCachePanesWith(
 		snapshots,
@@ -36,16 +29,8 @@ func CollectLowCachePanes(snapshots []limits.OpenPaneSnapshot) []limits.LowCache
 			}
 			return snapshot.Label
 		},
-		resolveProvider,
-		func(paneID string, pane herdrcli.PaneInfo, providerID string) *core.ContextUsage {
-			if pane.Agent == nil {
-				return nil
-			}
-			return resolvePaneUsage(
-				paneID, pane, providers.FindProvider(*pane.Agent), providerID,
-				claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles,
-			)
-		},
+		profiles.resolver.ProviderID,
+		profiles.usageForPane,
 	)
 }
 
@@ -63,6 +48,9 @@ func collectLowCachePanesWith(
 			continue
 		}
 		pane := getPane(snapshot.PaneID)
+		if _, matches := livePaneSnapshot(snapshot, pane); !matches {
+			continue
+		}
 		usage := resolveUsage(snapshot.PaneID, pane, providerID)
 		if usage == nil {
 			continue

@@ -14,10 +14,10 @@ import (
 )
 
 // Provider is the Grok UsageProvider.
-var Provider = provider.FuncProvider{
+var Provider = paneProfileProvider{provider.FuncProvider{
 	ID:   "grok",
 	Func: resolveGrokUsage,
-}
+}}
 
 func resolveGrokUsage(input provider.UsageResolveInput) *core.ContextUsage {
 	return ResolveUsageForGrok(provider.SessionID(input), input.Cwd)

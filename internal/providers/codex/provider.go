@@ -16,10 +16,10 @@ import (
 )
 
 // Provider is the Codex UsageProvider.
-var Provider = provider.FuncOpenTranscriptProvider{
+var Provider = paneProfileProvider{provider.FuncOpenTranscriptProvider{
 	FuncProvider:       provider.FuncProvider{ID: "codex", Func: resolveCodexUsage},
 	OpenTranscriptFunc: resolveOpenTranscriptUsage,
-}
+}}
 
 var openRolloutPath = regexp.MustCompile(`/(sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}|archived_sessions)/rollout-([^/]*-)?[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}\.jsonl$`)
 

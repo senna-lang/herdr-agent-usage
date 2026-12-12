@@ -17,10 +17,6 @@ import (
 
 	providercontract "github.com/senna-lang/herdr-agent-usage/internal/provider"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers"
-	claudeprovider "github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
-	"github.com/senna-lang/herdr-agent-usage/internal/providers/codex"
-	"github.com/senna-lang/herdr-agent-usage/internal/providers/grok"
-	"github.com/senna-lang/herdr-agent-usage/internal/providers/opencode"
 )
 
 func sortedCopy(ids []string) []string {
@@ -59,19 +55,27 @@ func TestAgentToProvider_MatchesRegistrations(t *testing.T) {
 	assertSameIDSet(t, "agentToProvider keys", got, want)
 }
 
+func TestPaneProfileStores_MatchRegisteredAttributors(t *testing.T) {
+	var want []string
+	for _, p := range providers.All {
+		if _, ok := p.(providercontract.PaneProfileAttributor); ok {
+			want = append(want, p.AgentID())
+		}
+	}
+	var got []string
+	for id := range paneProfileStores(nil, nil, nil, nil) {
+		got = append(got, id)
+	}
+	assertSameIDSet(t, "configured pane profile scopes", got, want)
+}
+
 // TestSingleCollectorQuotaOwnerIDs_MatchCapabilityRegistrations guards
 // billingmode.go's derived list: every still-single quota-owning provider must
 // be present, and no profile family must be.
 func TestSingleCollectorQuotaOwnerIDs_MatchCapabilityRegistrations(t *testing.T) {
-	profileFamilies := map[string]bool{
-		claudeprovider.Provider.AgentID(): true,
-		codex.Provider.AgentID():          true,
-		grok.Provider.AgentID():           true,
-		opencode.Provider.AgentID():       true,
-	}
 	var want []string
 	for _, id := range providers.IDsWithCapability(providers.CapOwnsSubscriptionQuota) {
-		if !profileFamilies[id] {
+		if !isProfileQuotaFamily(id) {
 			want = append(want, id)
 		}
 	}
@@ -82,15 +86,9 @@ func TestSingleCollectorQuotaOwnerIDs_MatchCapabilityRegistrations(t *testing.T)
 // CollectAllProviderLimits wiring: every quota-owning provider that is still
 // a single collector (not a profile family) must have a collect spec.
 func TestSingleCollectorQuotaSpecs_MatchCapabilityRegistrations(t *testing.T) {
-	profileFamilies := map[string]bool{
-		claudeprovider.Provider.AgentID(): true,
-		codex.Provider.AgentID():          true,
-		grok.Provider.AgentID():           true,
-		opencode.Provider.AgentID():       true,
-	}
 	var want []string
 	for _, id := range providers.IDsWithCapability(providers.CapOwnsSubscriptionQuota) {
-		if !profileFamilies[id] {
+		if !isProfileQuotaFamily(id) {
 			want = append(want, id)
 		}
 	}

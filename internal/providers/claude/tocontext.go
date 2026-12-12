@@ -11,9 +11,10 @@ import (
 func ToContextUsage(usage TranscriptUsage) core.ContextUsage {
 	contextTokens := ContextTokensOf(usage)
 	out := core.ContextUsage{ContextTokens: contextTokens, Compacted: usage.Compacted}
-	if window := ContextWindowFor(usage.Model); window != nil {
-		w := *window
-		out.WindowTokens = &w
+	if window := usage.observedWindowTokens; window > 0 {
+		out.WindowTokens = &window
+	} else {
+		out.WindowTokens = ContextWindowFor(usage.Model)
 	}
 	if !usage.Compacted {
 		out.Cache = core.CacheFromTokenCounts(usage.InputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens)

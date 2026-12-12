@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/antigravity"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
 )
 
 func writeQuotaFixture(t *testing.T, path, content string) {
@@ -283,11 +285,43 @@ func TestClaudeStatusLineQuotaDisabledPreservesPromptCache(t *testing.T) {
 		t.Fatal("disabled quota payload created a cache without prompt_cache")
 	}
 
-	// A TTL-only write must not refresh or reattribute an existing quota window.
-	writeQuotaFixture(t, cachePath, `{"fetchedAtMs":123,"fiveHour":{"usedPercentage":25},"accountEmail":"previous@example.test","organizationUuid":"previous-org"}`)
+	// An observation plus a TTL-only write must not refresh or reattribute quotas.
+	fiveReset := now.Add(2 * time.Hour).Unix()
+	sevenReset := now.Add(24 * time.Hour).Unix()
+	wantQuota := limits.ClaudeLimitsCacheFile{
+		FetchedAtMs:      123,
+		FiveHour:         &limits.LimitWindow{UsedPercentage: 25, ResetsAt: &fiveReset},
+		SevenDay:         &limits.LimitWindow{UsedPercentage: 40, ResetsAt: &sevenReset},
+		AccountEmail:     "previous@example.test",
+		OrganizationUUID: "previous-org",
+	}
+	seed, err := json.Marshal(wantQuota)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeQuotaFixture(t, cachePath, string(seed))
+
+	const (
+		sessionID = "11111111-2222-4333-8444-555555555555"
+		window    = 200_000
+	)
+	projects := filepath.Join(root, "home", ".claude", "projects")
+	writeQuotaFixture(t, filepath.Join(projects, "repo", sessionID+".jsonl"),
+		fmt.Sprintf(`{"type":"assistant","sessionId":%q,"timestamp":%q,"message":{"model":"claude-opus-5","usage":{"input_tokens":1000}}}`+"\n",
+			sessionID, now.UTC().Format(time.RFC3339Nano)))
 	expiry := now.Add(time.Minute).Unix()
-	invoke(fmt.Sprintf(`{%s,"prompt_cache":{"expires_at":%d}}`, windows, expiry))
-	readCache := func() limits.ClaudeLimitsCacheFile {
+	invoke(fmt.Sprintf(`{%s,"session_id":%q,"context_window":{"context_window_size":%d},"prompt_cache":{"expires_at":%d}}`, windows, sessionID, window, expiry))
+
+	transcript := claude.ResolveUsageForSessionIn(projects, sessionID)
+	if transcript == nil {
+		t.Fatal("Claude transcript was not resolved")
+	}
+	if got := claude.ToContextUsage(*transcript); got.WindowTokens == nil {
+		t.Errorf("resolved Claude context window is absent, want %d", window)
+	} else if *got.WindowTokens != window {
+		t.Errorf("resolved Claude context window = %d, want observed %d", *got.WindowTokens, window)
+	}
+	readExpiry := func() *int64 {
 		t.Helper()
 		raw, err := os.ReadFile(cachePath)
 		if err != nil {
@@ -297,16 +331,18 @@ func TestClaudeStatusLineQuotaDisabledPreservesPromptCache(t *testing.T) {
 		if err := json.Unmarshal(raw, &cache); err != nil {
 			t.Fatal(err)
 		}
-		if cache.FetchedAtMs != 123 || cache.FiveHour == nil || cache.FiveHour.UsedPercentage != 25 || cache.AccountEmail != "previous@example.test" || cache.OrganizationUUID != "previous-org" {
+		expiry := cache.PromptCacheExpiresAt
+		cache.PromptCacheExpiresAt = nil
+		if !reflect.DeepEqual(cache, wantQuota) {
 			t.Fatalf("disabled quota changed cached windows or provenance: %s", raw)
 		}
-		return cache
+		return expiry
 	}
-	if cache := readCache(); cache.PromptCacheExpiresAt == nil || *cache.PromptCacheExpiresAt != expiry {
+	if got := readExpiry(); got == nil || *got != expiry {
 		t.Fatal("prompt-cache TTL was not updated")
 	}
 	invoke(`{"prompt_cache":{"expires_at":null}}`)
-	if cache := readCache(); cache.PromptCacheExpiresAt != nil {
+	if got := readExpiry(); got != nil {
 		t.Fatal("cold prompt cache did not clear the previous TTL")
 	}
 }
