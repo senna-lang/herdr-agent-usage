@@ -12,6 +12,7 @@ import (
 
 	"github.com/senna-lang/herdr-agent-usage/internal/herdrcli"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
 )
 
@@ -35,6 +36,12 @@ func useQuotaHerdr(t *testing.T, root, listed, pane string) string {
 case "$1 $2" in
   'pane list') [ -n "$QUOTA_PANES" ] || exit 1; printf '%s\n' "$QUOTA_PANES";;
   'pane get') printf '%s\n' "$QUOTA_PANE";;
+  'pane layout')
+    if [ -n "$QUOTA_REBIND_ON_LAYOUT" ]; then
+      : > "$QUOTA_REBIND_ON_LAYOUT" || exit 1
+      printf '%s\n' '{"result":{"layout":{"area":{"x":40}}}}'
+    fi
+    ;;
   'pane report-metadata') printf '%s\n' "$*" >> "$QUOTA_METADATA";;
 esac
 `
@@ -46,6 +53,7 @@ esac
 	t.Setenv("QUOTA_PANES", listed)
 	t.Setenv("QUOTA_PANE", pane)
 	t.Setenv("QUOTA_METADATA", log)
+	t.Setenv("QUOTA_REBIND_ON_LAYOUT", "")
 	return log
 }
 
@@ -203,8 +211,9 @@ config_dir = "~/claude-work"
 			return true
 		},
 	}
+	agent := "claude"
 	PublishCollectedLimitsWith(writer, func(id string) herdrcli.PaneInfo {
-		return herdrcli.PaneInfo{Tokens: panes[id]}
+		return herdrcli.PaneInfo{Agent: &agent, Tokens: panes[id]}
 	}, []limits.ProviderLimits{{Family: "claude", ProviderID: "claude", Primary: window(7, 300)}}, 0)
 
 	for _, tc := range []struct{ pane, name, want string }{
@@ -236,13 +245,14 @@ func TestPublishCollectedLimits_QuotaUsesRoutedOwner(t *testing.T) {
 	}
 	useQuotaHerdr(t, root, `{"result":{"panes":[{"pane_id":"routed","agent":"omp","agent_session":{"kind":"path","value":"`+session+`"}}]}}`, "")
 	tokens := map[string]string{"limit": "5h 50%", "limit_5h_mid": "50%"}
+	agent := "omp"
+	pane := herdrcli.PaneInfo{Agent: &agent, AgentSession: &provider.AgentSession{Kind: "path", Value: session}, Tokens: tokens}
+	getPane := func(string) herdrcli.PaneInfo { return pane }
 	writer := metadataTokenWriter{
 		set:   func(_, _, name, value string) bool { tokens[name] = value; return true },
 		clear: func(_, _, name string) bool { delete(tokens, name); return true },
 	}
-	PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo {
-		return herdrcli.PaneInfo{Tokens: tokens}
-	}, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Primary: window(20, 300)}}, 0)
+	PublishCollectedLimitsWith(writer, getPane, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Primary: window(20, 300)}}, 0)
 	if got := tokens["limit"]; got != "5h 80%" {
 		t.Fatalf("route to the allowed quota owner did not refresh $limit: %q", got)
 	}
@@ -266,9 +276,7 @@ func TestPublishCollectedLimits_QuotaUsesRoutedOwner(t *testing.T) {
 			}
 			tokens["limit"] = "5h 72%"
 			tokens["limit_5h_mid"] = "72%"
-			PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo {
-				return herdrcli.PaneInfo{Tokens: tokens}
-			}, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Primary: window(30, 300)}}, 0)
+			PublishCollectedLimitsWith(writer, getPane, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Primary: window(30, 300)}}, 0)
 			if got := tokens["limit"]; got != "" {
 				t.Fatalf("pane without an allowed route kept $limit: %q", got)
 			}
@@ -582,6 +590,7 @@ func useDuplicateClaudeSession(t *testing.T, providerAllowlist string) (string, 
 	t.Helper()
 	root := useSidebarQuotaConfig(t, `[ui]
 providers = `+providerAllowlist+`
+cache_display = true
 
 [[claude.profiles]]
 id = "home"
@@ -597,17 +606,37 @@ config_dir = "~/claude-work"
 	if len(profiles) != 2 {
 		t.Fatalf("got %d Claude fixture profiles, want 2", len(profiles))
 	}
-	transcript := []byte(`{"type":"assistant","sessionId":"` + duplicateClaudeSession + `","message":{"model":"claude-opus-5","usage":{"input_tokens":12500,"cache_read_input_tokens":37500}}}` + "\n")
 	for _, profile := range profiles {
-		project := filepath.Join(profile.ProjectsRoot, "repo")
-		if err := os.MkdirAll(project, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(project, duplicateClaudeSession+".jsonl"), transcript, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeSidebarClaudeTranscript(t, profile, duplicateClaudeSession)
 	}
 	return root, profiles
+}
+
+func writeSidebarClaudeTranscript(t *testing.T, profile claude.ClaudeProfile, sessionID string) {
+	t.Helper()
+	project := filepath.Join(profile.ProjectsRoot, "repo")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(project, sessionID+".jsonl")
+	transcript := fmt.Sprintf(`{"type":"assistant","sessionId":%q,"message":{"model":"claude-opus-5","usage":{"input_tokens":12500,"cache_read_input_tokens":37500}}}`+"\n", sessionID)
+	if err := os.WriteFile(path, []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sidebarClaudePaneList(sessionID string) string {
+	return fmt.Sprintf(`{"result":{"panes":[{"pane_id":"p1","agent":"claude","agent_session":{"kind":"id","value":%q}}]}}`, sessionID)
+}
+
+func sidebarClaudePaneInfo(sessionID string, tokens map[string]string) herdrcli.PaneInfo {
+	agent, status := "claude", "working"
+	return herdrcli.PaneInfo{
+		Agent:        &agent,
+		AgentStatus:  &status,
+		AgentSession: &provider.AgentSession{Kind: "id", Value: sessionID},
+		Tokens:       tokens,
+	}
 }
 
 func priorClaudeSidebarTokens() map[string]string {
@@ -637,10 +666,17 @@ func TestPublishCollectedLimits_ClaudeAttributionTransition(t *testing.T) {
 				{"pane_id":"missing","agent":"claude","agent_session":{"kind":"id","value":%[2]q}}
 			]}}`, duplicateClaudeSession, missingSession), "")
 			panes := map[string]map[string]string{
-				"duplicate":                     priorClaudeSidebarTokens(),
-				"missing":                       priorClaudeSidebarTokens(),
-				"duplicate-provider-only":       {"provider": "home"},
-				"duplicate-provider-normalized": {"provider": "claude"},
+				"duplicate":               priorClaudeSidebarTokens(),
+				"missing":                 priorClaudeSidebarTokens(),
+				"duplicate-provider-only": {"provider": "home"},
+				"duplicate-provider-normalized": {
+					"provider":      "claude",
+					"limit":         "home-account",
+					"limit_high":    "home-account",
+					"context":       "⛁ 25% (50k)",
+					"context_meter": "⛁ 25% (50k)",
+					"cache_mid":     "cache hit 75.0%",
+				},
 			}
 			panes["duplicate"]["provider"] = "home"
 			panes["missing"]["provider"] = "home"
@@ -653,7 +689,10 @@ func TestPublishCollectedLimits_ClaudeAttributionTransition(t *testing.T) {
 				clear: func(id, _, name string) bool { delete(panes[id], name); return true },
 			}
 			PublishCollectedLimitsWith(writer, func(id string) herdrcli.PaneInfo {
-				return herdrcli.PaneInfo{Tokens: panes[id]}
+				if id == "missing" {
+					return sidebarClaudePaneInfo(missingSession, panes[id])
+				}
+				return sidebarClaudePaneInfo(duplicateClaudeSession, panes[id])
 			}, nil, 0)
 
 			wantDuplicate := map[string]string{"provider": "claude"}
@@ -669,6 +708,282 @@ func TestPublishCollectedLimits_ClaudeAttributionTransition(t *testing.T) {
 					t.Errorf("missing transcript kept %v, want quota-only cleanup to leave %v", got, wantMissing)
 				}
 			})
+		})
+	}
+}
+
+func TestPublishCollectedLimits_ClaudeAmbiguityRecoversWithoutPaneEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name, allowlist string
+		quotaAllowed    bool
+		cacheOptOut     bool
+	}{
+		{"all-quota-disabled", `[]`, false, false},
+		{"claude-quota-denied", `["codex"]`, false, false},
+		{"claude-quota-allowed", `["claude"]`, true, false},
+		{"cache-opted-out", `[]`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, profiles := useDuplicateClaudeSession(t, tc.allowlist)
+			home, ok := findClaudeProfile(profiles, "home")
+			if !ok {
+				t.Fatal("missing home fixture profile")
+			}
+			useQuotaHerdr(t, root, sidebarClaudePaneList(duplicateClaudeSession), "")
+			tokens := priorClaudeSidebarTokens()
+			// Even the old layout without a provider token must be recoverable
+			// once the publisher discards its account/context attribution.
+			pane := sidebarClaudePaneInfo(duplicateClaudeSession, tokens)
+			writer := metadataTokenWriter{
+				set:   func(_, _, name, value string) bool { tokens[name] = value; return true },
+				clear: func(_, _, name string) bool { delete(tokens, name); return true },
+			}
+			collected := []limits.ProviderLimits{{Family: "claude", ProviderID: "work", Primary: window(72, 300)}}
+			tick := func() {
+				PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo { return pane }, collected, 0)
+			}
+
+			tick()
+			wantAmbiguous := map[string]string{"provider": "claude"}
+			if !maps.Equal(tokens, wantAmbiguous) {
+				t.Fatalf("duplicate transcript left %v, want %v before recovery", tokens, wantAmbiguous)
+			}
+			if err := os.Remove(filepath.Join(home.ProjectsRoot, "repo", duplicateClaudeSession+".jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			// The cache-only refresh can run first; its cache data must not
+			// make the account and missing meter ineligible for recovery.
+			tokens["cache_mid"] = "cache hit 72.0%"
+			if tc.cacheOptOut {
+				path := filepath.Join(root, "config.toml")
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				config := strings.Replace(string(data), "cache_display = true", "cache_display = false", 1)
+				if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			tick()
+			wantCache := "cache hit 75.0%"
+			if tc.cacheOptOut {
+				wantCache = ""
+			}
+			if tokens["cache_mid"] != wantCache {
+				t.Errorf("cache after recovery = %q, want %q", tokens["cache_mid"], wantCache)
+			}
+			meter := tokens["context_meter"]
+			if !strings.HasPrefix(strings.TrimPrefix(meter, "⛁ "), "5%") {
+				t.Errorf("periodic refresh did not restore the 50k context meter: %v", tokens)
+			}
+			if tc.quotaAllowed {
+				if tokens["limit"] != "work-account" || tokens["limit_mid"] != "work-account" ||
+					tokens["limit_5h_mid"] != "28%" || tokens["context"] != "5h 28% · "+meter {
+					t.Errorf("recovery did not combine the current quota bands and restored meter: %v", tokens)
+				}
+			} else {
+				if tokens["limit"] != "work-account" || tokens["limit_high"] != "work-account" {
+					t.Errorf("periodic refresh did not restore the surviving account: %v", tokens)
+				}
+				if tokens["context"] != meter {
+					t.Errorf("periodic refresh did not restore the standalone 50k context meter: %v", tokens)
+				}
+				for name, value := range tokens {
+					if strings.HasPrefix(name, "limit_") && name != "limit_high" && value != "" {
+						t.Errorf("periodic refresh wrote denied quota band %s=%q", name, value)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPublishCollectedLimits_AmbiguousListDoesNotClearReboundPane(t *testing.T) {
+	const reboundSession = "33333333-4444-4555-8666-777777777777"
+	for _, tc := range []struct{ name, allowlist string }{
+		{"all-quota-disabled", `[]`},
+		{"claude-quota-allowed", `["claude"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, profiles := useDuplicateClaudeSession(t, tc.allowlist)
+			work, ok := findClaudeProfile(profiles, "work")
+			if !ok {
+				t.Fatal("missing work fixture profile")
+			}
+			writeSidebarClaudeTranscript(t, work, reboundSession)
+			useQuotaHerdr(t, root, sidebarClaudePaneList(duplicateClaudeSession), "")
+			want := map[string]string{
+				"provider":      "work",
+				"limit":         "work-account",
+				"limit_high":    "work-account",
+				"context":       "⛁ 5% (50k)",
+				"context_meter": "⛁ 5% (50k)",
+				"cache_mid":     "cache hit 75.0%",
+			}
+			tokens := maps.Clone(want)
+			pane := sidebarClaudePaneInfo(reboundSession, tokens)
+			writer := metadataTokenWriter{
+				set: func(_, _, name, value string) bool {
+					tokens[name] = value
+					return true
+				},
+				clear: func(_, _, name string) bool {
+					t.Errorf("stale pane list cleared the new binding's %s token", name)
+					delete(tokens, name)
+					return true
+				},
+			}
+
+			PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo { return pane }, nil, 0)
+
+			if !maps.Equal(tokens, want) {
+				t.Errorf("stale pane list changed new session tokens to %v, want %v", tokens, want)
+			}
+
+			// In the recovery direction the listed session is now unique, but
+			// its account and meter must not be attached to a newer binding.
+			home, ok := findClaudeProfile(profiles, "home")
+			if !ok {
+				t.Fatal("missing home fixture profile")
+			}
+			if err := os.Remove(filepath.Join(home.ProjectsRoot, "repo", duplicateClaudeSession+".jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			clear(tokens)
+			tokens["provider"] = "claude"
+			PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo { return pane }, nil, 0)
+			if want := map[string]string{"provider": "claude"}; !maps.Equal(tokens, want) {
+				t.Errorf("stale list recovered attribution onto the new binding: %v", tokens)
+			}
+		})
+	}
+}
+
+func TestPublishCollectedLimits_ClaudeAmbiguityWaitsForUsableTranscript(t *testing.T) {
+	for _, tc := range []struct{ name, allowlist, contextPrefix string }{
+		{"all-quota-disabled", `[]`, ""},
+		{"claude-quota-allowed", `["claude"]`, "5h 28% · "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, profiles := useDuplicateClaudeSession(t, tc.allowlist)
+			home, haveHome := findClaudeProfile(profiles, "home")
+			work, haveWork := findClaudeProfile(profiles, "work")
+			if !haveHome || !haveWork {
+				t.Fatal("missing home or work fixture profile")
+			}
+			useQuotaHerdr(t, root, sidebarClaudePaneList(duplicateClaudeSession), "")
+			tokens := priorClaudeSidebarTokens()
+			tokens["provider"] = "home"
+			pane := sidebarClaudePaneInfo(duplicateClaudeSession, tokens)
+			writer := metadataTokenWriter{
+				set:   func(_, _, name, value string) bool { tokens[name] = value; return true },
+				clear: func(_, _, name string) bool { delete(tokens, name); return true },
+			}
+			collected := []limits.ProviderLimits{{Family: "claude", ProviderID: "work", Primary: window(72, 300)}}
+			tick := func() {
+				PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo { return pane }, collected, 0)
+			}
+
+			tick()
+			if want := map[string]string{"provider": "claude"}; !maps.Equal(tokens, want) {
+				t.Fatalf("duplicate transcript left %v, want %v before recovery", tokens, want)
+			}
+			if err := os.Remove(filepath.Join(home.ProjectsRoot, "repo", duplicateClaudeSession+".jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			// The sole matching transcript exists, but Claude has not
+			// written a usable usage record to it yet.
+			survivor := filepath.Join(work.ProjectsRoot, "repo", duplicateClaudeSession+".jsonl")
+			if err := os.Truncate(survivor, 0); err != nil {
+				t.Fatal(err)
+			}
+			tick()
+			if tokens["context_meter"] != "" {
+				t.Fatalf("empty transcript produced a raw context meter: %v", tokens)
+			}
+			if tokens["limit"] != "work-account" {
+				t.Errorf("unique account must recover before usage is available: %v", tokens)
+			}
+			if tc.contextPrefix == "" {
+				if tokens["context"] != "" || hasSidebarWindowTokens(tokens) {
+					t.Errorf("denied quota must stay hidden before usage is available: %v", tokens)
+				}
+			} else if tokens["context"] != "5h 28%" || tokens["limit_5h_mid"] != "28%" {
+				t.Errorf("fresh quota must publish before usage is available: %v", tokens)
+			}
+
+			writeSidebarClaudeTranscript(t, work, duplicateClaudeSession)
+			tick()
+			meter := tokens["context_meter"]
+			if !strings.HasPrefix(strings.TrimPrefix(meter, "⛁ "), "5%") ||
+				tokens["context"] != tc.contextPrefix+meter || tokens["limit"] != "work-account" {
+				t.Errorf("the first usable record did not restore raw and visible context with the surviving account: %v", tokens)
+			}
+		})
+	}
+}
+
+func TestPublishCollectedLimits_ReboundDuringAttributionRecovery(t *testing.T) {
+	const reboundSession = "33333333-4444-4555-8666-777777777777"
+	for _, tc := range []struct{ name, allowlist string }{
+		{"all-quota-disabled", `[]`},
+		{"claude-quota-allowed", `["claude"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, profiles := useDuplicateClaudeSession(t, tc.allowlist)
+			home, ok := findClaudeProfile(profiles, "home")
+			if !ok {
+				t.Fatal("missing home fixture profile")
+			}
+			useQuotaHerdr(t, root, sidebarClaudePaneList(duplicateClaudeSession), "")
+			oldTokens := priorClaudeSidebarTokens()
+			oldTokens["provider"] = "home"
+			oldPane := sidebarClaudePaneInfo(duplicateClaudeSession, oldTokens)
+			wantRebound := map[string]string{
+				"provider":      "home",
+				"limit":         "home-account",
+				"limit_high":    "home-account",
+				"context":       "⛁ 23% (230k)",
+				"context_meter": "⛁ 23% (230k)",
+				"cache_high":    "cache hit 87.0%",
+			}
+			reboundTokens := maps.Clone(wantRebound)
+			reboundPane := sidebarClaudePaneInfo(reboundSession, reboundTokens)
+
+			// The width query changes the active binding after the first
+			// pane get, without requiring concurrent writes or a timer.
+			marker := filepath.Join(root, "layout-rebound")
+			getPane := func(string) herdrcli.PaneInfo {
+				if _, err := os.Stat(marker); err == nil {
+					return reboundPane
+				} else if !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				return oldPane
+			}
+			writer := metadataTokenWriter{
+				set:   func(id, _, name, value string) bool { getPane(id).Tokens[name] = value; return true },
+				clear: func(id, _, name string) bool { delete(getPane(id).Tokens, name); return true },
+			}
+			collected := []limits.ProviderLimits{{Family: "claude", ProviderID: "work", Primary: window(72, 300)}}
+			PublishCollectedLimitsWith(writer, getPane, collected, 0)
+			if want := map[string]string{"provider": "claude"}; !maps.Equal(oldTokens, want) {
+				t.Fatalf("duplicate transcript left %v, want %v before recovery", oldTokens, want)
+			}
+			if err := os.Remove(filepath.Join(home.ProjectsRoot, "repo", duplicateClaudeSession+".jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("QUOTA_REBIND_ON_LAYOUT", marker)
+
+			PublishCollectedLimitsWith(writer, getPane, collected, 0)
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("recovery did not reach the layout query that rebinds the pane: %v", err)
+			}
+			if !maps.Equal(reboundTokens, wantRebound) {
+				t.Errorf("old binding changed the rebound pane to %v, want %v", reboundTokens, wantRebound)
+			}
 		})
 	}
 }

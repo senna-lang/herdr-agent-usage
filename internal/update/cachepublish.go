@@ -13,7 +13,7 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/herdrcli"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
-	"github.com/senna-lang/herdr-agent-usage/internal/providers"
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 )
 
 // PublishOpenPaneCaches refreshes the $cache token for every open agent pane.
@@ -28,34 +28,13 @@ func PublishOpenPaneCaches(now time.Time) {
 		return
 	}
 
-	claudeProfiles := limits.ResolvedClaudeProfiles()
-	codexProfiles := limits.ResolvedCodexProfiles()
-	grokProfiles := limits.ResolvedGrokProfiles()
-	openCodeProfiles := limits.ResolvedOpenCodeProfiles()
-	resolveProvider := limits.BuildHarnessPaneProviderResolver(
-		claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles,
-	)
-
+	profiles := loadPaneProfiles()
 	publishOpenPaneCachesWith(
 		herdrMetadataTokenWriter,
 		ListOpenPaneSnapshots,
 		herdrcli.GetPaneInfo,
-		resolveProvider.ProviderID,
-		func(paneID string, pane herdrcli.PaneInfo, providerID string) *core.ContextUsage {
-			if pane.Agent == nil {
-				return nil
-			}
-			return resolvePaneUsage(
-				paneID,
-				pane,
-				providers.FindProvider(*pane.Agent),
-				providerID,
-				claudeProfiles,
-				codexProfiles,
-				grokProfiles,
-				openCodeProfiles,
-			)
-		},
+		profiles.resolver.Resolve,
+		profiles.usageForPane,
 		now,
 	)
 }
@@ -82,7 +61,7 @@ func publishOpenPaneCachesWith(
 	writer metadataTokenWriter,
 	listSnapshots func() ([]limits.OpenPaneSnapshot, bool),
 	getPane func(string) herdrcli.PaneInfo,
-	resolveProvider func(limits.OpenPaneSnapshot) (string, bool),
+	resolveProvider func(limits.OpenPaneSnapshot) (string, provider.PaneProfileMatch),
 	resolveUsage func(string, herdrcli.PaneInfo, string) *core.ContextUsage,
 	now time.Time,
 ) {
@@ -90,32 +69,49 @@ func publishOpenPaneCachesWith(
 	if !ok {
 		return
 	}
-	for _, snapshot := range snapshots {
-		pane := getPane(snapshot.PaneID)
-		providerID, resolved := resolveProvider(snapshot)
+	for _, listed := range snapshots {
+		pane := getPane(listed.PaneID)
+		snapshot, matches := livePaneSnapshot(listed, pane)
+		if !matches {
+			continue
+		}
+		providerID, match := resolveProvider(snapshot)
+		if match == provider.PaneProfileAmbiguous {
+			// Profile lookup can outlive the pane binding. Clear only the
+			// cache tokens still owned by the session we inspected.
+			live := getPane(snapshot.PaneID)
+			if _, matches := livePaneSnapshot(snapshot, live); matches {
+				writeCacheHitTokensWith(writer, live.Tokens, snapshot.PaneID, "", 0, false, false)
+			}
+			continue
+		}
 		var usage *core.ContextUsage
-		if resolved {
+		if match == provider.PaneProfileResolved {
 			usage = resolveUsage(snapshot.PaneID, pane, providerID)
 		}
-		writePaneCacheToken(writer, pane, snapshot.PaneID, usage, now)
+		writePaneCacheUsage(writer, pane.Tokens, snapshot.PaneID, usage, now.Unix(), false, paneWorking(pane))
 	}
 }
 
-func writePaneCacheToken(
+func paneWorking(pane herdrcli.PaneInfo) bool {
+	return pane.AgentStatus != nil && *pane.AgentStatus == "working"
+}
+
+func writePaneCacheUsage(
 	writer metadataTokenWriter,
-	pane herdrcli.PaneInfo,
+	tokens map[string]string,
 	paneID string,
 	usage *core.ContextUsage,
-	now time.Time,
+	nowUnix int64,
+	force, retainExistingOnEmpty bool,
 ) {
 	cacheText := ""
 	hit := 0.0
 	if usage != nil {
 		if cache := core.SidebarCache(*usage); cache != nil {
-			cacheText = core.FormatCacheStatus(*cache, now.Unix())
+			cacheText = core.FormatCacheStatus(*cache, nowUnix)
 			hit = cache.HitPercent
 		}
 	}
-	retainExistingOnEmpty := pane.AgentStatus != nil && *pane.AgentStatus == "working"
-	writeCacheHitTokensWith(writer, pane.Tokens, paneID, cacheText, hit, false, retainExistingOnEmpty)
+	writeCacheHitTokensWith(writer, tokens, paneID, cacheText, hit, force, retainExistingOnEmpty)
 }

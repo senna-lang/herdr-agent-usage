@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,35 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
 )
+
+func TestClaudeObservationOnlyUnmatchedProfile(t *testing.T) {
+	root := review141Sandbox(t, true)
+	active := filepath.Join(root, "home", ".claude")
+	configured := filepath.Join(root, "claude-work")
+	writeQuotaFixture(t, filepath.Join(root, "plugin", "config.toml"), fmt.Sprintf(`[notify]
+enabled = true
+
+[ui]
+providers = []
+
+[[claude.profiles]]
+id = "claude-work"
+config_dir = %q
+`, configured))
+	before := review141Snapshot(t, root)
+	stdin := `{"session_id":"11111111-2222-4333-8444-555555555555","context_window":{"context_window_size":200000}}`
+	got := review141Run(t, root, &stdin, "statusline")
+	if got.code != 0 || got.stdout != "" {
+		t.Fatalf("unmatched observation-only statusline: exit %d, stdout %q, stderr %q; want exit 0 and empty stdout", got.code, got.stdout, got.stderr)
+	}
+	if after := review141Snapshot(t, root); after != before {
+		t.Fatalf("unmatched observation-only statusline changed the sandbox\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if !strings.Contains(strings.ToLower(got.stderr), "no claude profile matches") ||
+		!strings.Contains(got.stderr, "CLAUDE_CONFIG_DIR="+active) || !strings.Contains(got.stderr, configured) {
+		t.Errorf("stderr = %q; want a profile mismatch diagnostic naming active directory %s and configured directory %s", got.stderr, active, configured)
+	}
+}
 
 func TestClaudeObservedContextWindowFromStatusLine(t *testing.T) {
 	root := review141Sandbox(t, true)
@@ -34,12 +64,14 @@ config_dir = %q
 `, personal, work))
 
 	const (
-		sharedID = "11111111-2222-4333-8444-555555555555"
-		secondID = "22222222-3333-4444-8555-666666666666"
-		legacyID = "33333333-4444-4555-8666-777777777777"
-		bareOpus = "claude-opus-5"
-		standard = 200_000
-		extended = 1_000_000
+		sharedID      = "11111111-2222-4333-8444-555555555555"
+		secondID      = "22222222-3333-4444-8555-666666666666"
+		legacyID      = "33333333-4444-4555-8666-777777777777"
+		bareOpus      = "claude-opus-5"
+		standard      = 200_000
+		extended      = 1_000_000
+		cacheRead     = 10_000
+		cacheCreation = 5_000
 	)
 	type session struct {
 		configDir, id, path string
@@ -49,8 +81,8 @@ config_dir = %q
 	writeTranscript := func(configDir, id, model string, contextTokens int) session {
 		t.Helper()
 		path := filepath.Join(configDir, "projects", "repo", id+".jsonl")
-		writeQuotaFixture(t, path, fmt.Sprintf(`{"type":"assistant","sessionId":%q,"timestamp":%q,"message":{"model":%q,"usage":{"input_tokens":%d,"cache_read_input_tokens":10000,"cache_creation_input_tokens":5000,"output_tokens":1000}}}`+"\n",
-			id, now.UTC().Format(time.RFC3339Nano), model, contextTokens-15_000))
+		writeQuotaFixture(t, path, fmt.Sprintf(`{"type":"assistant","sessionId":%q,"timestamp":%q,"message":{"model":%q,"usage":{"input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d,"output_tokens":1000}}}`+"\n",
+			id, now.UTC().Format(time.RFC3339Nano), model, contextTokens-cacheRead-cacheCreation, cacheRead, cacheCreation))
 		return session{configDir: configDir, id: id, path: path, contextTokens: contextTokens}
 	}
 	first := writeTranscript(personal, sharedID, bareOpus, 50_000)
@@ -82,6 +114,12 @@ config_dir = %q
 		}
 		if usage.ContextTokens != wantTokens {
 			t.Errorf("%s (%s): context tokens = %d, want %d from transcript", label, resolver, usage.ContextTokens, wantTokens)
+		}
+		if cache := usage.Cache; cache == nil {
+			t.Errorf("%s (%s): no prompt-cache counters", label, resolver)
+		} else if cache.ReadTokens != cacheRead || cache.CreationTokens != cacheCreation {
+			t.Errorf("%s (%s): cache read/create tokens = %d/%d, want %d/%d from transcript",
+				label, resolver, cache.ReadTokens, cache.CreationTokens, cacheRead, cacheCreation)
 		}
 		if usage.WindowTokens == nil {
 			t.Errorf("%s (%s): context window absent, want %d", label, resolver, wantWindow)
@@ -133,12 +171,36 @@ config_dir = %q
 }
 
 func TestClaudeObservedContextWindowContentionDoesNotBlockStatusLine(t *testing.T) {
-	root := review141Sandbox(t, false)
+	root := review141Sandbox(t, true)
+	writeQuotaFixture(t, filepath.Join(root, "plugin", "config.toml"), `[notify]
+enabled = true
+delivery = "herdr"
+remaining_thresholds = [50]
+`)
+	writeQuotaFixture(t, filepath.Join(root, "herdr"), `#!/bin/sh
+if [ "$1" = notification ] && [ "$2" = show ]; then
+  printf '%s\n' "$*" >> "$USAGEBAR_TEST_HERDR_LOG"
+  printf '%s\n' '{"result":{"shown":true}}'
+  exit 0
+fi
+exit 1
+`)
+	toastLog := filepath.Join(root, "herdr-called")
+	resetsAt := time.Now().Add(time.Hour).Unix()
+	// Establish 75% remaining in the same window before crossing below 50%.
+	seed := fmt.Sprintf(`{"rate_limits":{"five_hour":{"used_percentage":25,"resets_at":%d}}}`, resetsAt)
+	if got := review141Run(t, root, &seed, "statusline"); got.code != 0 || got.stdout != "5h:75%\n" || got.stderr != "" {
+		t.Fatalf("seed quota window: %+v", got)
+	}
+	if _, err := os.Stat(toastLog); !os.IsNotExist(err) {
+		t.Fatalf("before threshold crossing: stat toast log = %v; want no toast", err)
+	}
 	stateDir := filepath.Join(root, "home", ".claude", "herdr-usagebar")
+	observationPath := filepath.Join(stateDir, "claude-context-windows-projects.json")
 	if err := fsutil.MkdirPrivate(stateDir); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := fsutil.OpenPrivateLock(filepath.Join(stateDir, "claude-context-windows-projects.json.lock"))
+	lock, err := fsutil.OpenPrivateLock(observationPath + ".lock")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,14 +208,13 @@ func TestClaudeObservedContextWindowContentionDoesNotBlockStatusLine(t *testing.
 		lock.Close()
 		t.Fatal(err)
 	}
-	resetsAt := time.Now().Add(time.Hour).Unix()
 	stdin := fmt.Sprintf(`{"session_id":"11111111-2222-4333-8444-555555555555","context_window":{"context_window_size":200000},"rate_limits":{"five_hour":{"used_percentage":55,"resets_at":%d}}}`, resetsAt)
 
-	// The guard lets the blocking implementation continue so its normal quota
-	// behavior can still be checked before asserting the lock release order.
+	// A blocking implementation is released by the guard so the test can
+	// distinguish it from a child that exits (including toast delivery) first.
 	completed := make(chan struct{})
 	released := make(chan struct{})
-	guard := time.NewTimer(2 * time.Second)
+	guard := time.NewTimer(5 * time.Second)
 	defer guard.Stop()
 	var completedBeforeRelease bool
 	var releaseErr error
@@ -180,6 +241,12 @@ func TestClaudeObservedContextWindowContentionDoesNotBlockStatusLine(t *testing.
 	if got.code != 0 || got.stdout != "5h:45%\n" {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want normal quota summary", got.code, got.stdout, got.stderr)
 	}
+	if !strings.Contains(got.stderr, "Claude context window cache write failed") || !strings.Contains(got.stderr, fsutil.ErrLockBusy.Error()) {
+		t.Errorf("stderr = %q; want observation lock timeout diagnostic", got.stderr)
+	}
+	if _, err := os.Stat(observationPath); !os.IsNotExist(err) {
+		t.Errorf("after observation lock timeout: stat cache = %v; want no observation file", err)
+	}
 	written, err := os.ReadFile(filepath.Join(stateDir, "claude-limits-latest.json"))
 	if err != nil {
 		t.Fatalf("quota cache was not written: %v", err)
@@ -193,5 +260,9 @@ func TestClaudeObservedContextWindowContentionDoesNotBlockStatusLine(t *testing.
 	}
 	if !completedBeforeRelease {
 		t.Error("statusline did not complete while the observation lock was held; the guard had to release it")
+	}
+	toast, err := os.ReadFile(toastLog)
+	if err != nil || !strings.HasPrefix(string(toast), "notification show Session limit --body 50% remaining") {
+		t.Errorf("Claude threshold toast missing from child that ran under contention: log=%q, err=%v", toast, err)
 	}
 }

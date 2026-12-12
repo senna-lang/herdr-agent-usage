@@ -170,8 +170,10 @@ The observed size is scoped to the Claude profile and expires after 24 hours;
 without a recent observation the meter falls back to the model's default.
 When a pane refresh or periodic sidebar update finds the same session in
 multiple profiles, it clears the previous account, context and cache values.
-With quotas disabled, a pane event keeps the last account and context readings
-if its transcript is only temporarily missing.
+Once the session matches just one profile again, the periodic update restores
+its readings, even with quota collection turned off. A pane event with quotas
+disabled keeps the last account and context readings if the transcript is only
+temporarily missing.
 
 ### Supported agents
 

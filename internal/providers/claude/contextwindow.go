@@ -117,11 +117,41 @@ func contextWindowCachePath(projectsRoot string) string {
 		return ""
 	}
 	projectsRoot = filepath.Clean(projectsRoot)
-	parent := filepath.Dir(projectsRoot)
-	if parent == projectsRoot {
+	root, err := filepath.EvalSymlinks(projectsRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		// Early statusLine callbacks can precede creation of the projects
+		// directory and its parents. Stop at the first actual entry, even
+		// if it is a dangling symlink that EvalSymlinks will reject.
+		ancestor := projectsRoot
+		for {
+			_, err := os.Lstat(ancestor)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return ""
+			}
+			parent := filepath.Dir(ancestor)
+			if parent == ancestor {
+				return ""
+			}
+			ancestor = parent
+		}
+		root, err = filepath.EvalSymlinks(ancestor)
+		if err != nil {
+			return ""
+		}
+		// Dir preserves the cleaned path's prefix, so reattach the
+		// missing suffix without resolving those entries.
+		root = filepath.Join(root, projectsRoot[len(ancestor):])
+	} else if err != nil {
 		return ""
 	}
-	return filepath.Join(derivedStateDir(parent), "claude-context-windows-"+filepath.Base(projectsRoot)+".json")
+	parent := filepath.Dir(root)
+	if parent == root {
+		return ""
+	}
+	return filepath.Join(derivedStateDir(parent), "claude-context-windows-"+filepath.Base(root)+".json")
 }
 
 func readContextWindows(path string) (map[string]contextWindowRecord, error) {

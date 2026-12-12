@@ -13,10 +13,10 @@ import (
 )
 
 // Provider is the OpenCode UsageProvider.
-var Provider = provider.FuncProvider{
+var Provider = paneProfileProvider{provider.FuncProvider{
 	ID:   "opencode",
 	Func: resolveOpenCodeUsage,
-}
+}}
 
 func resolveOpenCodeUsage(input provider.UsageResolveInput) *core.ContextUsage {
 	return ResolveUsageForOpenCode(provider.SessionID(input), input.Cwd)

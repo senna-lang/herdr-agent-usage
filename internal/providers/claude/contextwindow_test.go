@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +109,103 @@ func TestContextWindowFallbackAndPruning(t *testing.T) {
 	assertContextWindow(t, resolve(), fallback)
 	recordTestContextWindow(t, profile, "", providerTestSessionID, observed, cutoff)
 	assertContextWindow(t, resolve(), observed)
+}
+
+func TestContextWindowSymlinkedProjectsRoot(t *testing.T) {
+	const observed = 200_000
+	const normalWindow = 500_000
+	sessionID := providerTestSessionID
+	observedAt := time.Now().Add(-time.Hour).UnixMilli()
+
+	linkDir := func(t *testing.T, target, link string) {
+		t.Helper()
+		if err := os.Symlink(target, link); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("directory symlink unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+	}
+	check := func(t *testing.T, name, root string, want int) {
+		t.Run(name, func(t *testing.T) {
+			assertContextWindow(t, toContextUsage(ResolveUsageForSessionIn(root, sessionID)), want)
+		})
+	}
+
+	t.Run("linked_projects_root", func(t *testing.T) {
+		config := t.TempDir()
+		normalRoot := filepath.Join(config, "projects")
+		configuredRoot := filepath.Join(config, "linked-projects")
+		physicalRoot := filepath.Join(t.TempDir(), "projects")
+		writeContextWindowTranscript(t, normalRoot, sessionID)
+		writeContextWindowTranscript(t, physicalRoot, sessionID)
+		linkDir(t, physicalRoot, configuredRoot)
+
+		recordTestContextWindow(t, ClaudeProfile{ProjectsRoot: normalRoot}, "", sessionID, normalWindow, observedAt)
+		recordTestContextWindow(t, ClaudeProfile{ProjectsRoot: configuredRoot}, "", sessionID, observed, observedAt)
+
+		check(t, "configured", configuredRoot, observed)
+		check(t, "physical", physicalRoot, observed)
+		check(t, "normal", normalRoot, normalWindow)
+	})
+
+	t.Run("missing_projects_under_linked_config", func(t *testing.T) {
+		physicalConfig := t.TempDir()
+		configuredDir := filepath.Join(t.TempDir(), "linked-config")
+		linkDir(t, physicalConfig, configuredDir)
+		configuredRoot := filepath.Join(configuredDir, "projects")
+		physicalRoot := filepath.Join(physicalConfig, "projects")
+
+		// The status line can supply an observation before the first transcript exists.
+		recordTestContextWindow(t, ClaudeProfile{ProjectsRoot: configuredRoot}, "", sessionID, observed, observedAt)
+		writeContextWindowTranscript(t, physicalRoot, sessionID)
+
+		check(t, "configured", configuredRoot, observed)
+		check(t, "physical", physicalRoot, observed)
+	})
+
+	t.Run("missing_projects_and_parent", func(t *testing.T) {
+		physicalAncestor := t.TempDir()
+		configuredAncestor := filepath.Join(t.TempDir(), "linked-config")
+		linkDir(t, physicalAncestor, configuredAncestor)
+		relativeRoot := filepath.Join("profiles", "work", "projects")
+		configuredRoot := filepath.Join(configuredAncestor, relativeRoot)
+		physicalRoot := filepath.Join(physicalAncestor, relativeRoot)
+
+		recordTestContextWindow(t, ClaudeProfile{ProjectsRoot: configuredRoot}, "", sessionID, observed, observedAt)
+		if _, err := os.Lstat(physicalRoot); !os.IsNotExist(err) {
+			t.Fatalf("projects directory after early observation: stat error = %v, want not exist", err)
+		}
+		transcript := writeContextWindowTranscript(t, physicalRoot, sessionID)
+
+		check(t, "session_id", configuredRoot, observed)
+		t.Run("physical_open_transcript", func(t *testing.T) {
+			assertContextWindow(t, Provider.ResolveOpenTranscriptUsage([]string{transcript}), observed)
+		})
+	})
+
+	t.Run("dangling_projects_link", func(t *testing.T) {
+		const fallback = 1_000_000
+		configuredRoot := filepath.Join(t.TempDir(), "projects")
+		physicalRoot := filepath.Join(t.TempDir(), "projects")
+		if err := os.Mkdir(physicalRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		linkDir(t, physicalRoot, configuredRoot)
+		if err := os.Remove(physicalRoot); err != nil {
+			t.Fatal(err)
+		}
+
+		recordTestContextWindow(t, ClaudeProfile{ProjectsRoot: configuredRoot}, "", sessionID, observed, observedAt)
+		writeContextWindowTranscript(t, physicalRoot, sessionID)
+		check(t, "restored_target", configuredRoot, fallback)
+
+		if err := os.Remove(configuredRoot); err != nil {
+			t.Fatal(err)
+		}
+		writeContextWindowTranscript(t, configuredRoot, sessionID)
+		check(t, "replaced_link", configuredRoot, fallback)
+	})
 }
 
 func TestContextWindowChangesWithinSession(t *testing.T) {
