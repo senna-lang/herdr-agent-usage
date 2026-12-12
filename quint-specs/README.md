@@ -15,5 +15,24 @@ make verify-rate-limit-toast
 ```
 
 - `make toast-scenarios` typechecks and runs both scenario suites. `make toast-invariants` uses TLC to explore the intended finite instance.
-- `make toast-traces` checks that every required [Go replay case](../internal/ratelimit/testdata/quint_save_first_traces.json) matches an actual trace generated from the current specification.
+- `make toast-traces` uses the TypeScript evaluator and a fixed seed to check that every required [Go replay case](../internal/ratelimit/testdata/quint_save_first_traces.json) matches an actual trace generated from the current specification. Use this same target and the CI-pinned Quint and Node.js versions to reproduce the corpus locally; the seed alone does not pin the evaluator or its options.
 - `make toast-replay` runs the [Go adapter](../internal/ratelimit/quint_mbt_test.go) on those cases. It compares persisted state and notification requests at callback and invocation boundaries, not at every internal filesystem step. CI already runs this test in its Go matrix.
+
+### Generated implementation replay
+
+On macOS or Linux with Node.js 22+, npm, and Go, run `make toast-mbt`. The
+[corpus](../quint-mbt-kit.json) pins Quint, the seed, and the trace budget;
+the target pins quint-mbt-kit. This runs the same Go driver against fresh
+traces rather than the four checked-in cases. Each trace starts with a clean
+state directory and uses the real statusLine notification entry point.
+
+The model's [`replayStep`](rate_limit_toast_save_first.qnt) uses the canonical
+actions and only generates a crash after the save, at the callback boundary
+where the Go driver can stop a real child. Other crash placements remain
+covered by the canonical model check, not the generated Go replay. The replay
+checks toast requests, not Herdr delivery confirmations.
+
+The Kit saves reproducible failures under `quint-specs/regressions/rate-limit-toast/`
+and replays them on later runs, including uncommitted files. Keep a trace that
+reproduces a bug in the implementation with its fix; discard traces caused by
+an incorrect model or replay driver.
