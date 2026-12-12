@@ -31,16 +31,8 @@ func TestKimiUsageEndpointAllowlist(t *testing.T) {
 	}
 }
 
-func TestKimiCredentialName(t *testing.T) {
-	if got := kimiCredentialName("https://api.kimi.com/coding/v1"); got != "kimi-code.json" {
-		t.Fatal(got)
-	}
-	if got := kimiCredentialName("https://api.kimi.ai/coding/v1"); got != "kimi-code-env-d44abaad1d85681f.json" {
-		t.Fatal(got)
-	}
-}
-
 func TestCollectKimiLimits_FixtureAndExpiry(t *testing.T) {
+	unsetKimiOAuthEnv(t)
 	home := t.TempDir()
 	path := filepath.Join(home, "credentials", "kimi-code.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -113,6 +105,18 @@ func TestKimiWindowEvidence(t *testing.T) {
 		{"different reset is not corroboration", `{"usages":{"limit_5h":{"used_ratio":0,"reset_time":"2026-09-21T01:09:06Z"}},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"used":"0","limit":"100","resetTime":"2026-09-22T01:09:06Z"}}]}`, false},
 		{"conflicting counters", `{"usages":{"limit_5h":{"used_ratio":0.3,"reset_time":"2026-09-21T01:09:06Z"}},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"used":"20","limit":"100","resetTime":"2026-09-21T01:09:07Z"}}]}`, false},
 		{"wrong duration is not evidence", `{"usages":{"limit_5h":{"used_ratio":0,"reset_time":"2026-09-21T01:09:06Z"}},"limits":[{"window":{"duration":10080,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"used":"0","limit":"100","resetTime":"2026-09-21T01:09:07Z"}}]}`, false},
+		{"quoted 0.25", `{"usages":{"limit_5h":{"used_ratio":"0.25","reset_time":"2027-01-01T00:00:00Z"}}}`, true},
+		{"quoted 1e0", `{"usages":{"limit_5h":{"used_ratio":"1e0","reset_time":"2027-01-01T00:00:00Z"}}}`, true},
+		{"missing used_ratio", `{"usages":{"limit_5h":{"reset_time":"2027-01-01T00:00:00Z"}}}`, false},
+		{"null used_ratio", `{"usages":{"limit_5h":{"used_ratio":null,"reset_time":"2027-01-01T00:00:00Z"}}}`, false},
+		{"quoted NaN", `{"usages":{"limit_5h":{"used_ratio":"NaN","reset_time":"2027-01-01T00:00:00Z"}}}`, false},
+		{"quoted Infinity", `{"usages":{"limit_5h":{"used_ratio":"Infinity","reset_time":"2027-01-01T00:00:00Z"}}}`, false},
+		{"quoted 0x1p-2", `{"usages":{"limit_5h":{"used_ratio":"0x1p-2","reset_time":"2027-01-01T00:00:00Z"}}}`, false},
+		{"quoted -0.01", `{"usages":{"limit_5h":{"used_ratio":"-0.01","reset_time":"2027-01-01T00:00:00Z"}}}`, false},
+		{"quoted 1.01", `{"usages":{"limit_5h":{"used_ratio":"1.01","reset_time":"2027-01-01T00:00:00Z"}}}`, false},
+		{"quoted exact zero", `{"usages":{"limit_5h":{"used_ratio":"0","reset_time":"2027-01-01T00:00:00Z"}},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"used":"0","limit":"1000","resetTime":"2027-01-01T00:00:00Z"}}]}`, true},
+		{"contradicted zero 5/1000", `{"usages":{"limit_5h":{"used_ratio":0,"reset_time":"2027-01-01T00:00:00Z"}},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"used":"5","limit":"1000","resetTime":"2027-01-01T00:00:00Z"}}]}`, false},
+		{"zero two counters", `{"usages":{"limit_5h":{"used_ratio":0,"reset_time":"2027-01-01T00:00:00Z"}},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"used":"0","limit":"1000","resetTime":"2027-01-01T00:00:00Z"}},{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"used":"5","limit":"1000","resetTime":"2027-01-01T00:00:00Z"}}]}`, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response, ok := parseKimiUsage([]byte(test.body))
@@ -127,53 +131,221 @@ func TestKimiWindowEvidence(t *testing.T) {
 	}
 }
 
-func TestKimiConfiguredBaseURL(t *testing.T) {
-	home := t.TempDir()
-	config := `[providers."managed:kimi-code"]
-type = "kimi"
-base_url = "https://api.kimi.ai/coding/v1"
-[providers.custom]
-base_url = "https://evil.test/coding/v1"
-`
-	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := kimiConfiguredBaseURL(home); got != "https://api.kimi.ai/coding/v1" {
-		t.Fatal(got)
-	}
-	t.Setenv("KIMI_CODE_BASE_URL", "")
-	credentialPath := filepath.Join(home, "credentials", kimiCredentialName("https://api.kimi.ai/coding/v1"))
-	if err := os.MkdirAll(filepath.Dir(credentialPath), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(credentialPath, []byte(`{"access_token":"fixture-token","expires_at":1893456000}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	fixture, err := os.ReadFile("testdata/kimi_managed_usage.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	now := time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC).UnixMilli()
-	got := CollectKimiLimits(now, CollectKimiLimitsOptions{Home: home, Fetch: func(endpoint, token string) ([]byte, error) {
-		calls++
-		if endpoint != "https://api.kimi.ai/coding/v1/usages" || token != "fixture-token" {
-			t.Fatalf("wrong configured request: %q %q", endpoint, token)
+func unsetKimiOAuthEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"KIMI_CODE_OAUTH_HOST", "KIMI_OAUTH_HOST"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("unset %s: %v", name, err)
 		}
-		return fixture, nil
-	}})
-	if calls != 1 || got.Primary == nil {
-		t.Fatalf("managed config not selected: %+v, calls %d", got, calls)
 	}
-	config = `[providers."managed:kimi-code"]
-base_url = "https://evil.test/coding/v1"
-`
-	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
-		t.Fatal(err)
+}
+
+func TestKimiManagedAuth(t *testing.T) {
+	const (
+		apiCom    = "https://api.kimi.com/coding/v1"
+		apiAI     = "https://api.kimi.ai/coding/v1"
+		oauthAI   = "https://auth.kimi.ai"
+		fileDef   = "kimi-code.json"
+		fileAICom = "kimi-code-env-d44abaad1d85681f.json"
+		fileAIAI  = "kimi-code-env-0e4f99c69cc27850.json"
+		keyGlobal = "oauth/kimi-code-env-0e4f99c69cc27850"
+	)
+	toml := func(base, storage, key, host string) string {
+		s := "[providers.\"managed:kimi-code\"]\n"
+		if base != "" {
+			s += "base_url = \"" + base + "\"\n"
+		}
+		if storage != "" || key != "" || host != "" {
+			s += "[providers.\"managed:kimi-code\".oauth]\n"
+			if storage != "" {
+				s += "storage = \"" + storage + "\"\n"
+			}
+			if key != "" {
+				s += "key = \"" + key + "\"\n"
+			}
+			if host != "" {
+				s += "oauth_host = \"" + host + "\"\n"
+			}
+		}
+		return s
 	}
-	got = CollectKimiLimits(now, CollectKimiLimitsOptions{Home: home})
-	if got.Action != "" || got.Note == nil {
-		t.Fatalf("custom host accepted: %+v", got)
+	cases := []struct {
+		name       string
+		toml       string
+		creds      map[string]string
+		env        map[string]string
+		unreadable bool
+		endpoint   string
+		token      string
+	}{
+		{
+			name:     "default lacking config",
+			creds:    map[string]string{fileDef: "tok-default"},
+			endpoint: apiCom, token: "tok-default",
+		},
+		{
+			name:     "legacy configured",
+			toml:     toml(apiAI, "", "", ""),
+			creds:    map[string]string{fileDef: "tok-decoy-default", fileAICom: "tok-legacy"},
+			endpoint: apiAI, token: "tok-legacy",
+		},
+		{
+			name: "uppercase provider base canonicalizes to scoped file",
+			toml: toml("HTTPS://api.kimi.com/coding/v1", "", "", ""),
+			creds: map[string]string{
+				fileDef:                               "tok-decoy-default",
+				"kimi-code-env-cf803126fb8b1b07.json": "tok-scoped",
+			},
+			endpoint: apiCom, token: "tok-scoped",
+		},
+		{
+			name:     "Global with stale legacy decoy",
+			toml:     toml(apiAI, "file", keyGlobal, oauthAI),
+			creds:    map[string]string{fileAICom: "tok-decoy", fileAIAI: "tok-global"},
+			endpoint: apiAI, token: "tok-global",
+		},
+		{
+			name:  "Global without its credential",
+			toml:  toml(apiAI, "file", keyGlobal, oauthAI),
+			creds: map[string]string{fileAICom: "tok-decoy"},
+		},
+		{
+			name:  "Global matching keyring must not read stale file",
+			toml:  toml(apiAI, "keyring", keyGlobal, oauthAI),
+			creds: map[string]string{fileAIAI: "tok-stale-file"},
+		},
+		{
+			name:     "mismatch ref uses derived file",
+			toml:     toml(apiAI, "keyring", "oauth/wrong", ""),
+			creds:    map[string]string{fileAICom: "tok-derived", "wrong.json": "tok-wrong"},
+			endpoint: apiAI, token: "tok-derived",
+		},
+		{
+			name:  "mismatch without derived file must not read configured key",
+			toml:  toml(apiAI, "keyring", "oauth/wrong", ""),
+			creds: map[string]string{"wrong.json": "tok-wrong"},
+		},
+		{
+			name:     "host-only override uses configured API and official .ai host even with keyring",
+			toml:     toml(apiAI, "keyring", keyGlobal, oauthAI),
+			env:      map[string]string{"KIMI_CODE_OAUTH_HOST": oauthAI},
+			creds:    map[string]string{fileAIAI: "tok-ai-host"},
+			endpoint: apiAI, token: "tok-ai-host",
+		},
+		{
+			name:  "configured custom OAuth host",
+			toml:  toml(apiAI, "file", keyGlobal, "https://oauth.example"),
+			creds: map[string]string{fileAICom: "tok-decoy", fileAIAI: "tok-official"},
+		},
+		{
+			name: "Code alias must win",
+			toml: toml(apiAI, "", "", ""),
+			env: map[string]string{
+				"KIMI_CODE_OAUTH_HOST": oauthAI,
+				"KIMI_OAUTH_HOST":      "https://auth.kimi.com",
+			},
+			creds:    map[string]string{fileAICom: "tok-com", fileAIAI: "tok-code-alias"},
+			endpoint: apiAI, token: "tok-code-alias",
+		},
+		{
+			name: "empty code oauth host masks oauth host and skips fetch",
+			toml: toml(apiAI, "file", keyGlobal, oauthAI),
+			env: map[string]string{
+				"KIMI_CODE_OAUTH_HOST": "",
+				"KIMI_OAUTH_HOST":      oauthAI,
+			},
+			creds: map[string]string{
+				fileDef:   "tok-decoy-default",
+				fileAICom: "tok-decoy-legacy",
+				fileAIAI:  "tok-decoy-global",
+			},
+		},
+		{
+			name:     "legacy alias alone",
+			toml:     toml(apiAI, "", "", ""),
+			env:      map[string]string{"KIMI_OAUTH_HOST": oauthAI},
+			creds:    map[string]string{fileAICom: "tok-com", fileAIAI: "tok-legacy-alias"},
+			endpoint: apiAI, token: "tok-legacy-alias",
+		},
+		{
+			name:     "base-only override ignores configured host",
+			toml:     toml(apiCom, "", "", oauthAI),
+			env:      map[string]string{"KIMI_CODE_BASE_URL": apiAI},
+			creds:    map[string]string{fileAIAI: "tok-configured-host", fileAICom: "tok-base-only"},
+			endpoint: apiAI, token: "tok-base-only",
+		},
+		{
+			name:  "OAuth custom rejected",
+			env:   map[string]string{"KIMI_CODE_OAUTH_HOST": "https://auth.evil.example"},
+			creds: map[string]string{fileDef: "tok-default"},
+		},
+		{
+			name:  "API custom rejected",
+			env:   map[string]string{"KIMI_CODE_BASE_URL": "https://api.evil.example/coding/v1"},
+			creds: map[string]string{fileDef: "tok-default"},
+		},
+		{
+			name:  "malformed config",
+			toml:  "[\n",
+			creds: map[string]string{fileDef: "tok-default"},
+		},
+		{
+			name:       "directory-unreadable config",
+			toml:       toml("", "", "", ""),
+			creds:      map[string]string{fileDef: "tok-default"},
+			unreadable: true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("KIMI_CODE_BASE_URL", "")
+			unsetKimiOAuthEnv(t)
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+			home := t.TempDir()
+			for rel, token := range c.creds {
+				path := filepath.Join(home, "credentials", rel)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				body := []byte(`{"access_token":"` + token + `","expires_at":4102444800000}`)
+				if err := os.WriteFile(path, body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := filepath.Join(home, "config.toml")
+			if c.unreadable {
+				if err := os.Mkdir(cfg, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if c.toml != "" {
+				if err := os.WriteFile(cfg, []byte(c.toml), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got []struct{ endpoint, token string }
+			limits := CollectKimiLimits(0, CollectKimiLimitsOptions{
+				Home: home,
+				Fetch: func(endpoint, token string) ([]byte, error) {
+					got = append(got, struct{ endpoint, token string }{endpoint, token})
+					return []byte(`{"usages":{}}`), nil
+				},
+			})
+			if c.endpoint == "" {
+				if len(got) != 0 {
+					t.Fatalf("fetch calls: %+v", got)
+				}
+				if limits.HasWindows() {
+					t.Fatal("expected HasWindows false")
+				}
+				return
+			}
+			if len(got) != 1 || got[0].endpoint != c.endpoint+"/usages" || got[0].token != c.token {
+				t.Fatalf("got %+v want endpoint %s token %s", got, c.endpoint+"/usages", c.token)
+			}
+		})
 	}
 }
 

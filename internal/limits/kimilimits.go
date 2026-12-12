@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,24 +33,12 @@ func CollectKimiLimits(nowMs int64, opts CollectKimiLimitsOptions) ProviderLimit
 	}
 	pl.Home = home
 	pl.Installed = dirExists(home)
-	base := opts.BaseURL
-	if base == "" {
-		base = os.Getenv("KIMI_CODE_BASE_URL")
-	}
-	if base == "" {
-		base = kimiConfiguredBaseURL(home)
-	}
-	if base == "" {
-		base = "https://api.kimi.com/coding/v1"
-	}
-	endpoint, ok := kimiUsageEndpoint(base)
-	if !ok {
-		pl.Note = strPtr("Kimi managed quota is unavailable for this endpoint")
+	endpoint, filename, err := kimiManagedCredential(home, opts.BaseURL)
+	if err != nil {
+		pl.Note = strPtr("Kimi managed quota is unavailable for this endpoint or login")
 		return pl
 	}
-	// Match the CLI's default and global managed OAuth keys. Never search the
-	// credential directory for a token from an unrelated/custom endpoint.
-	path := filepath.Join(home, "credentials", kimiCredentialName(base))
+	path := filepath.Join(home, "credentials", filename)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		pl.Action = "run /login in Kimi Code"
@@ -91,33 +78,88 @@ func CollectKimiLimits(nowMs int64, opts CollectKimiLimitsOptions) ProviderLimit
 	return pl
 }
 
-func kimiConfiguredBaseURL(home string) string {
-	var config struct {
+// kimiManagedCredential resolves the managed Kimi usage endpoint and the
+// credential filename. A missing or different provider key selects the derived
+// file credential. Storage is enforced only when no base or OAuth host
+// override is present and the configured key equals the derived key.
+func kimiManagedCredential(home, baseOverride string) (endpoint, filename string, err error) {
+	var doc struct {
 		Providers map[string]struct {
 			BaseURL string `toml:"base_url"`
+			OAuth   struct {
+				Storage   string `toml:"storage"`
+				Key       string `toml:"key"`
+				OAuthHost string `toml:"oauth_host"`
+			} `toml:"oauth"`
 		} `toml:"providers"`
 	}
-	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &config); err != nil {
-		return ""
+	_, err = toml.DecodeFile(filepath.Join(home, "config.toml"), &doc)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", "", err
 	}
-	return config.Providers["managed:kimi-code"].BaseURL
-}
 
-func kimiCredentialName(base string) string {
-	if strings.TrimRight(base, "/") == "https://api.kimi.com/coding/v1" {
-		return "kimi-code.json"
+	p := doc.Providers["managed:kimi-code"]
+	envBase := os.Getenv("KIMI_CODE_BASE_URL")
+	oauthEnv, oauthSet := "", false
+	if v, ok := os.LookupEnv("KIMI_CODE_OAUTH_HOST"); ok {
+		oauthEnv, oauthSet = v, true
+	} else if v, ok := os.LookupEnv("KIMI_OAUTH_HOST"); ok {
+		oauthEnv, oauthSet = v, true
 	}
-	key := fmt.Sprintf(`{"oauthHost":"https://auth.kimi.com","baseUrl":"%s"}`, strings.TrimRight(base, "/"))
-	digest := sha256.Sum256([]byte(key))
-	return fmt.Sprintf("kimi-code-env-%x.json", digest[:8])
+
+	base := baseOverride
+	if base == "" {
+		base = envBase
+	}
+	if base == "" {
+		base = p.BaseURL
+	}
+	if base == "" {
+		base = "https://api.kimi.com/coding/v1"
+	}
+	base = strings.TrimRight(base, "/")
+
+	oauth := oauthEnv
+	if !oauthSet && oauth == "" && baseOverride == "" && envBase == "" {
+		oauth = p.OAuth.OAuthHost
+	}
+	if !oauthSet && oauth == "" {
+		oauth = "https://auth.kimi.com"
+	}
+	oauth = strings.TrimRight(strings.TrimSpace(oauth), "/")
+
+	endpoint, ok := kimiUsageEndpoint(base)
+	if !ok || (oauth != "https://auth.kimi.com" && oauth != "https://auth.kimi.ai") {
+		return "", "", fmt.Errorf("kimi endpoint not allowed")
+	}
+
+	key := "oauth/kimi-code"
+	if oauth != "https://auth.kimi.com" || base != "https://api.kimi.com/coding/v1" {
+		sum := sha256.Sum256([]byte(fmt.Sprintf(`{"oauthHost":%q,"baseUrl":%q}`, oauth, base)))
+		key = "oauth/kimi-code-env-" + fmt.Sprintf("%x", sum[:8])
+	}
+
+	if baseOverride == "" && envBase == "" && !oauthSet && p.OAuth.Key == key {
+		if s := p.OAuth.Storage; s != "" && s != "file" {
+			return "", "", fmt.Errorf("kimi oauth storage %q", s)
+		}
+	}
+	return endpoint, strings.TrimPrefix(key, "oauth/") + ".json", nil
 }
 
 func kimiUsageEndpoint(base string) (string, bool) {
-	u, err := url.Parse(base)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" || (u.Hostname() != "api.kimi.com" && u.Hostname() != "api.kimi.ai") || strings.TrimRight(u.Path, "/") != "/coding/v1" {
+	scheme, rest, found := strings.Cut(strings.TrimRight(base, "/"), "://")
+	if !found || strings.ToLower(scheme) != "https" {
 		return "", false
 	}
-	return "https://" + u.Hostname() + "/coding/v1/usages", true
+	switch rest {
+	case "api.kimi.com/coding/v1":
+		return "https://api.kimi.com/coding/v1/usages", true
+	case "api.kimi.ai/coding/v1":
+		return "https://api.kimi.ai/coding/v1/usages", true
+	default:
+		return "", false
+	}
 }
 
 func fetchKimiUsage(endpoint, token string) ([]byte, error) {
@@ -184,10 +226,14 @@ func kimiWindow(raw json.RawMessage, minutes int, nowMs int64, response kimiUsag
 		return nil
 	}
 	var entry struct {
-		Ratio     *float64 `json:"used_ratio"`
-		ResetTime string   `json:"reset_time"`
+		Ratio     *json.Number `json:"used_ratio"`
+		ResetTime string       `json:"reset_time"`
 	}
-	if json.Unmarshal(raw, &entry) != nil || entry.Ratio == nil || math.IsNaN(*entry.Ratio) || math.IsInf(*entry.Ratio, 0) || *entry.Ratio < 0 || *entry.Ratio > 1 {
+	if json.Unmarshal(raw, &entry) != nil || entry.Ratio == nil {
+		return nil
+	}
+	ratio, err := entry.Ratio.Float64()
+	if err != nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 || ratio > 1 {
 		return nil
 	}
 	instant, err := time.Parse(time.RFC3339Nano, entry.ResetTime)
@@ -204,16 +250,27 @@ func kimiWindow(raw json.RawMessage, minutes int, nowMs int64, response kimiUsag
 			continue
 		}
 		usedRatio, valid := kimiCounterRatio(counter)
-		if !valid || math.Abs(*entry.Ratio-usedRatio) > .01 {
+		if ratio == 0 {
+			if !valid || usedRatio != 0 {
+				return nil
+			}
+			if counter.Remaining != "" {
+				rem, _ := counter.Remaining.Float64()
+				lim, _ := counter.Limit.Float64()
+				if rem != lim {
+					return nil
+				}
+			}
+		} else if !valid || math.Abs(ratio-usedRatio) > .01 {
 			return nil
 		}
 		corroborated = true
 	}
-	if *entry.Ratio == 0 && !corroborated {
+	if ratio == 0 && !corroborated {
 		return nil
 	}
 	seconds := instant.Unix()
-	return &LimitWindow{UsedPercentage: *entry.Ratio * 100, ResetsAt: &seconds, WindowMinutes: &minutes}
+	return &LimitWindow{UsedPercentage: ratio * 100, ResetsAt: &seconds, WindowMinutes: &minutes}
 }
 
 func kimiWindowCounters(response kimiUsageResponse, minutes int) []kimiCounters {

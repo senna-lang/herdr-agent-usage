@@ -575,19 +575,21 @@ func RunUpdateForPane(paneID string, force bool) {
 	if quotaDenied {
 		retainedContext, staleQuotaContext = contextWithoutQuota(pane.Tokens)
 	}
+	explicitlyInvalidated := usage != nil && usage.ContextInvalidated
+	retainContextOnly := retainExistingOnEmpty && !explicitlyInvalidated
 	contextText := func(statusText string) string {
-		if statusText == "" && retainExistingOnEmpty && staleQuotaContext {
+		if statusText == "" && retainContextOnly && staleQuotaContext {
 			statusText = retainedContext
 		}
 		return combineLimitAndContext(contextPrefix, statusText)
 	}
 
-	if usage == nil {
-		writeMetadataToken(pane.Tokens, paneID, "context", contextText(""), force, retainExistingOnEmpty && !staleQuotaContext)
+	if usage == nil || explicitlyInvalidated {
+		writeMetadataToken(pane.Tokens, paneID, "context", contextText(""), force, retainContextOnly && !staleQuotaContext)
 		// No meter this pass: keep the internal token's policy aligned with
 		// $context so the periodic publisher never rebuilds on a stale meter.
-		writeMetadataToken(pane.Tokens, paneID, "context_meter", "", force, retainExistingOnEmpty)
-		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, retainExistingOnEmpty)
+		writeMetadataToken(pane.Tokens, paneID, "context_meter", "", force, retainContextOnly)
+		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, retainContextOnly)
 		return
 	}
 

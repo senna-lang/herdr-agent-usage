@@ -108,6 +108,10 @@ func writePaneCacheToken(
 	usage *core.ContextUsage,
 	now time.Time,
 ) {
+	if usage != nil && usage.ContextInvalidated {
+		writeCacheHitTokensWith(writer, pane.Tokens, paneID, "", 0, false, false)
+		return
+	}
 	cacheText := ""
 	hit := 0.0
 	if usage != nil {

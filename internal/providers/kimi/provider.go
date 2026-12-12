@@ -21,7 +21,7 @@ func (usageProvider) ResolveUsage(input provider.UsageResolveInput) *core.Contex
 	if id == nil {
 		return nil
 	}
-	return ResolveUsageIn(ResolveHome(), *id, input.Cwd)
+	return resolveUsageIn(ResolveHome(), *id, input.Cwd)
 }
 
 // ResolveHome follows Kimi Code's data-root override and default location.

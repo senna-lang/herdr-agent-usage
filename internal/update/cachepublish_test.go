@@ -127,6 +127,44 @@ func TestPublishOpenPaneCachesWith_RetainsWorkingCacheWithoutUsage(t *testing.T)
 	}
 }
 
+func TestPublishOpenPaneCachesWith_ClearsInvalidatedWorkingCacheLow(t *testing.T) {
+	agent := "claude"
+	status := "working"
+	pane := herdrcli.PaneInfo{
+		Agent:       &agent,
+		AgentStatus: &status,
+		Tokens:      map[string]string{"cache_low": "cache hit 99.6% · ttl≈5m"},
+	}
+	var cleared []string
+	setCalled := false
+	writer := metadataTokenWriter{
+		set: func(_, _, _, _ string) bool { setCalled = true; return true },
+		clear: func(_, _, key string) bool {
+			cleared = append(cleared, key)
+			return true
+		},
+	}
+
+	publishOpenPaneCachesWith(
+		writer,
+		func() ([]limits.OpenPaneSnapshot, bool) {
+			return []limits.OpenPaneSnapshot{{PaneID: "p1", Agent: agent}}, true
+		},
+		func(string) herdrcli.PaneInfo { return pane },
+		func(limits.OpenPaneSnapshot) (string, bool) { return "claude", true },
+		func(string, herdrcli.PaneInfo, string) *core.ContextUsage {
+			return &core.ContextUsage{ContextInvalidated: true}
+		},
+		time.Unix(0, 0),
+	)
+	if setCalled {
+		t.Fatal("invalidated context must not set cache tokens")
+	}
+	if len(cleared) != 1 || cleared[0] != "cache_low" {
+		t.Fatalf("invalidated context must clear cache_low only, got %v", cleared)
+	}
+}
+
 func TestPublishOpenPaneCachesWith_UsesSessionHitRate(t *testing.T) {
 	agent := "omp"
 	status := "idle"

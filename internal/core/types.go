@@ -39,6 +39,10 @@ type ContextUsage struct {
 	// ContextUnavailable distinguishes an unresolved measurement from a measured
 	// zero while allowing providers to keep publishing cache and billing facts.
 	ContextUnavailable bool
+	// ContextInvalidated means an observed journal boundary invalidates an
+	// already-rendered measurement and its cache. A nil *ContextUsage stays
+	// the ordinary transient miss that callers may retain.
+	ContextInvalidated bool
 	// WindowTokens is the context window size if known. When nil, only the absolute token count is shown.
 	WindowTokens *int
 	// Compacted marks a post-compaction estimate (no real usage row yet):

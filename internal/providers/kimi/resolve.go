@@ -34,6 +34,14 @@ type wireRecord struct {
 // ResolveUsageIn uses an exact index entry. A cwd is only a consistency check;
 // it never selects among sessions because multiple panes can share one cwd.
 func ResolveUsageIn(home, sessionID string, cwd *string) *core.ContextUsage {
+	usage := resolveUsageIn(home, sessionID, cwd)
+	if usage != nil && usage.ContextInvalidated {
+		return nil
+	}
+	return usage
+}
+
+func resolveUsageIn(home, sessionID string, cwd *string) *core.ContextUsage {
 	path := sessionWirePath(home, sessionID, cwd)
 	if path == "" {
 		return nil
@@ -51,6 +59,12 @@ func ResolveUsageIn(home, sessionID string, cwd *string) *core.ContextUsage {
 		}
 		if record.Type == "context.clear" || record.Type == "context.apply_compaction" {
 			return nil
+		}
+		// Undo persists agent.switched, then context.undo, then context.undone.
+		// Any of those invalidates an older main-turn measurement, so it must not be revived.
+		if record.Type == "agent.switched" || record.Type == "context.undo" ||
+			record.Type == "context.undone" {
+			return &core.ContextUsage{ContextInvalidated: true}
 		}
 		if record.Type != "usage.record" || record.UsageScope != "turn" {
 			continue

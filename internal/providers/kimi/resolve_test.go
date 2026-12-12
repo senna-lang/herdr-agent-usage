@@ -65,6 +65,36 @@ func TestResolveUsageIn_ClearAndCompactionInvalidateOldTurn(t *testing.T) {
 	}
 }
 
+func TestResolveUsageIn_MainAgentUndoSwitchHidesRetractedTurn(t *testing.T) {
+	const prior = `{"type":"usage.record","agentId":"main","usageScope":"turn","usage":{"inputOther":42,"inputCacheRead":0,"inputCacheCreation":0}}`
+	const retracted = `{"type":"usage.record","agentId":"main","usageScope":"turn","usage":{"inputOther":90000,"inputCacheRead":0,"inputCacheCreation":0}}`
+	const switched = `{"type":"agent.switched","agentId":"main","branch":"b1","reason":"undo","base":{"branch":"main","line":1},"turns":1,"legacyUndoLine":4,"time":3}`
+	const undo = `{"type":"context.undo","agentId":"main","count":1,"time":3}`
+	const undone = `{"type":"context.undone","agentId":"main","turns":1,"time":3}`
+	triple := prior + "\n" + retracted + "\n" + switched + "\n" + undo + "\n" + undone + "\n"
+
+	home, id := fixture(t, triple)
+	if got := ResolveUsageIn(home, id, nil); got != nil {
+		t.Fatalf("undone turn shown: %+v", got)
+	}
+
+	home, id = fixture(t, triple+`{"type":"usage.record","agentId":"main","usageScope":"turn","usage":{"inputOther":7,"inputCacheRead":1,"inputCacheCreation":0}}`+"\n")
+	if got := ResolveUsageIn(home, id, nil); got == nil || got.ContextTokens != 8 {
+		t.Fatalf("usage after undo = %+v", got)
+	}
+
+	for _, event := range []string{"agent.switched", "context.undo", "context.undone"} {
+		home, id = fixture(t, prior+"\n"+retracted+"\n"+`{"type":"`+event+`","agentId":"main"}`+"\n")
+		if got := ResolveUsageIn(home, id, nil); got != nil {
+			t.Fatalf("%s left retracted usage: %+v", event, got)
+		}
+		home, id = fixture(t, prior+"\n"+`{"type":"`+event+`","agentId":"agent-0"}`+"\n")
+		if got := ResolveUsageIn(home, id, nil); got == nil || got.ContextTokens != 42 {
+			t.Fatalf("subagent %s hid main usage: %+v", event, got)
+		}
+	}
+}
+
 func TestResolveUsageIn_RejectsIndexEscape(t *testing.T) {
 	home, id := fixture(t, `{"type":"usage.record","agentId":"main","usageScope":"turn","usage":{"inputOther":10,"inputCacheRead":0,"inputCacheCreation":0}}`+"\n")
 	bad := `{"sessionId":"` + id + `","sessionDir":"/tmp/elsewhere/` + id + `","workDir":"/work/project"}` + "\n"
