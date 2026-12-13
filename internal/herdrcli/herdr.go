@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -57,13 +59,35 @@ func herdrBin() string {
 }
 
 // isRunnableFile reports whether path names an existing regular file with an
-// executable bit set.
+// executable bit set. Windows has no executable bit (Go reports 0666 or 0444
+// for every file), so there a regular file is enough.
 func isRunnableFile(path string) bool {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	return info.Mode().Perm()&0o111 != 0
+	return runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0
+}
+
+// OpenLimitsPane opens this plugin's limits pane as a right split without
+// taking focus, through the same herdr binary as every other callback, and
+// returns herdr's exit code. It replaces bin/open-limits-pane.sh for the
+// open-limits action, which must run one command on every platform.
+func OpenLimitsPane() int {
+	cmd := exec.Command(herdrBin(), "plugin", "pane", "open",
+		"--plugin", "usagebar", "--entrypoint", "limits",
+		"--placement", "split", "--direction", "right", "--no-focus")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
+			return exitErr.ExitCode()
+		}
+		fmt.Fprintf(os.Stderr, "usagebar: herdr plugin pane open failed: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func spawnHerdr(args ...string) (stdout string, ok bool) {

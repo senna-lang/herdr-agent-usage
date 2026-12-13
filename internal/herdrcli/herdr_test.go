@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -256,6 +257,9 @@ func TestHerdrBin_FallsBackToPATHWhenHERDRBinPathIsStale(t *testing.T) {
 }
 
 func TestHerdrBin_FallsBackToPATHWhenHERDRBinPathIsNotExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no executable bit; see TestIsRunnableFile_WindowsAcceptsRegularFile")
+	}
 	path := filepath.Join(t.TempDir(), "herdr")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -357,5 +361,24 @@ func TestHerdrBin_ReportsFallbackOncePerProcess(t *testing.T) {
 	})
 	if got := strings.Count(out, "is not runnable"); got != 1 {
 		t.Fatalf("fallback notices = %d, want 1; stderr = %q", got, out)
+	}
+}
+
+// Windows reports no executable bit (0666 or 0444), so a regular file named by
+// HERDR_BIN_PATH is runnable there; a directory or missing path never is.
+func TestIsRunnableFile_WindowsAcceptsRegularFile(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only rule")
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "herdr.exe")
+	if err := os.WriteFile(file, []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !isRunnableFile(file) {
+		t.Fatalf("isRunnableFile(%q) = false, want true", file)
+	}
+	if isRunnableFile(dir) || isRunnableFile(filepath.Join(dir, "missing.exe")) {
+		t.Fatal("a directory or missing path must not be runnable")
 	}
 }

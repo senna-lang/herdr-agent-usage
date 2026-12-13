@@ -1,6 +1,8 @@
 # Built plugin binary (shell entrypoints under bin/ are tracked)
 /bin/usagebar
 *.exe
+# Where go build and bin\ensure-binary.ps1 move a running bin\usagebar.exe
+*.exe~
 *.test
 .DS_Store
 .shell-cwd

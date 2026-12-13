@@ -19,4 +19,6 @@ type TranscriptUsage struct {
 	// compact boundary. Nil when compacted or when the session recorded none.
 	// Latest-turn counters live on the row fields themselves.
 	SessionCache *core.CacheUsage
+
+	observedWindowTokens int
 }

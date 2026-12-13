@@ -9,12 +9,22 @@
  */
 package setup
 
+import "strings"
+
 // CursorStatusLineSnippet is the cli-config.json entry enabling Cursor context
-// usage, given the plugin root.
+// usage, given the plugin root. On Windows the saved command does not use the
+// plugin root; it resolves the installed checkout on every invocation and
+// passes the current plugin config directory to usagebar.
 func CursorStatusLineSnippet(pluginRoot string) string {
+	env := envFromOS()
+	return cursorStatusLineSnippet(pluginRoot, ResolvePluginConfigDir(env), captureHerdrExecutable(env))
+}
+
+func cursorStatusLineSnippet(pluginRoot, configDir, capturedHerdr string) string {
+	command := renderBridgeCommand(pluginRoot, "run-cursor-statusline.sh", "cursor-statusline", configDir, capturedHerdr)
 	return `  "statusLine": {
     "type": "command",
-    "command": "bash ` + pluginRoot + `/bin/run-cursor-statusline.sh"
+    "command": "` + jsonString(command) + `"
   }`
 }
 
@@ -24,7 +34,8 @@ func CursorStatusLineSnippet(pluginRoot string) string {
 // documents both CURSOR_CONFIG_DIR and, on Linux/BSD, XDG_CONFIG_HOME/cursor,
 // but not their precedence, so the guidance names them and leaves the choice to
 // the reader instead of asserting an order this plugin cannot verify.
-func cursorSetupLines(pluginRoot string) []string {
+func cursorSetupLines(pluginRoot, configDir, capturedHerdr string) []string {
+	command := renderBridgeCommand(pluginRoot, "run-cursor-statusline.sh", "cursor-statusline", configDir, capturedHerdr)
 	return []string{
 		"Cursor statusLine (optional, for Cursor context usage):",
 		"  Add to Cursor's cli-config.json — this plugin never edits that file.",
@@ -34,11 +45,11 @@ func cursorSetupLines(pluginRoot string) []string {
 		"    $CURSOR_CONFIG_DIR/cli-config.json            when that variable is set",
 		"    $XDG_CONFIG_HOME/cursor/cli-config.json       Linux/BSD, when that variable is set",
 		"",
-		CursorStatusLineSnippet(pluginRoot),
+		cursorStatusLineSnippet(pluginRoot, configDir, capturedHerdr),
 		"",
 		"  If a statusLine command is already configured, keep it and chain:",
 		"  have your existing script pass its stdin through to",
-		"  " + pluginRoot + "/bin/run-cursor-statusline.sh and print both outputs.",
+		"  " + strings.TrimPrefix(command, "bash ") + " and print both outputs.",
 		"",
 	}
 }
