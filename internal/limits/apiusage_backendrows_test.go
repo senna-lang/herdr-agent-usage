@@ -1,10 +1,5 @@
 /**
- * The windowed pay-as-you-go reader against the full-scan reader it replaced.
- *
- * decodeBackendRows gained a rowid pre-filter so a refresh reads the narrow
- * (session_id, time_created, id) index instead of parsing every message
- * blob. The pre-filter must not change a single returned row, nor its order,
- * and it must keep reading through the index.
+ * OpenCode's shared backend scan against the legacy per-backend reader.
  */
 package limits
 
@@ -12,14 +7,12 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// legacyBackendRowsSQL is the query decodeBackendRows ran before the rowid
-// pre-filter, verbatim: json_extract predicates only, so SQLite scans the
-// message table and parses the JSON of every row.
+// legacyBackendRowsSQL is the original per-backend full-scan query, verbatim.
 const legacyBackendRowsSQL = `SELECT data, CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) AS created
 		 FROM message
 		 WHERE json_valid(data)
@@ -27,8 +20,8 @@ const legacyBackendRowsSQL = `SELECT data, CAST(COALESCE(json_extract(data, '$.t
 		   AND json_extract(data, '$.providerID') = ?
 		   AND CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) BETWEEN ? AND ?`
 
-// legacyDecodeBackendRows is decodeBackendRows before the pre-filter,
-// verbatim apart from its name and the query living in a const.
+// legacyDecodeBackendRows is the original decoder, verbatim apart from its
+// name and the query living in a const.
 func legacyDecodeBackendRows(db *sql.DB, backendID string, startMs, nowMs int64) []apiUsageRow {
 	rows, err := db.Query(legacyBackendRowsSQL, backendID, startMs, nowMs)
 	if err != nil {
@@ -56,23 +49,30 @@ var backendRowsSchema = []string{
 	`CREATE INDEX message_session_time_created_id_idx ON message (session_id, time_created, id)`,
 }
 
-func newBackendRowsDB(t *testing.T) *sql.DB {
+func newBackendRowsDB(t *testing.T) (*sql.DB, string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "opencode.db"))
+	dbPath := filepath.Join(t.TempDir(), "opencode.db")
+	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatalf("open fixture opencode.db: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
 	for _, stmt := range backendRowsSchema {
-		if _, err := db.Exec(stmt); err != nil {
-			t.Fatalf("create fixture schema: %v", err)
-		}
+		execBackendRowsFixture(t, db, stmt)
 	}
-	return db
+	return db, dbPath
+}
+
+func execBackendRowsFixture(t *testing.T, db *sql.DB, stmt string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(stmt, args...); err != nil {
+		t.Fatalf("execute fixture SQL: %v", err)
+	}
 }
 
 // backendRowsNowMs is the fixed "now" of the equivalence fixture.
 const backendRowsNowMs int64 = 1_800_000_000_000
+const secondaryFixtureBackend = `custom-"gateway"`
 
 // seedBackendRows inserts the fixture rows in an order that differs from the
 // (session_id, time_created) index order: the two sessions alternate and
@@ -98,12 +98,14 @@ func seedBackendRows(t *testing.T, db *sql.DB) {
 	rows := []seed{
 		{"ses_a", assistant("deepseek", "chat", now-hour, 100.7, 0.0123), now - hour},
 		{"ses_b", assistant("deepseek", "reasoner", now-5*hour, 40.3, 0.0456), now - 5*hour},
+		{"ses_b", assistant(secondaryFixtureBackend, "small", now-6*hour, 32, 0.008), now - 6*hour},
 		{"ses_a", assistant("deepseek", "chat", now-3*hour, 71.1, 0.0099), now - 3*hour},
 		{"ses_b", assistant("deepseek", "chat", now-2*hour, 12.9, 0.0001), now - 2*hour},
 		// Window edges. The 30-day edge is inclusive; one millisecond earlier
 		// is out. The 24-hour edge is the same pair for the short window.
 		{"ses_a", assistant("deepseek", "chat", start30, 9.5, 0.001), start30},
 		{"ses_b", assistant("deepseek", "chat", start30-1, 9.5, 0.001), start30 - 1},
+		{"ses_a", assistant(secondaryFixtureBackend, "large", now-2*hour, 26, 0.016), now - 2*hour},
 		{"ses_a", assistant("deepseek", "reasoner", start24, 8.25, 0.002), start24},
 		{"ses_b", assistant("deepseek", "reasoner", start24-1, 8.25, 0.002), start24 - 1},
 		{"ses_a", assistant("deepseek", "chat", now, 7.75, 0.003), now},
@@ -117,6 +119,7 @@ func seedBackendRows(t *testing.T, db *sql.DB) {
 		// the window for the first row and before it for the second.
 		{"ses_a", `{"role":"assistant","providerID":"deepseek","modelID":"chat","tokens":{"input":5}}`, now - 4*hour},
 		{"ses_b", `{"role":"assistant","providerID":"deepseek","modelID":"chat","tokens":{"input":6}}`, start30 - hour},
+		{"ses_b", `{"role":"assistant","providerID":"deepseek","time":{"created":"not-a-time"}}`, now - hour},
 		{"ses_a", assistant("deepseek", "chat", now-10*hour, 33.3, 0.0007), now - 10*hour},
 		{"ses_b", assistant("deepseek", "reasoner", now-30*hour, 21.1, 0.0005), now - 30*hour},
 	}
@@ -124,17 +127,17 @@ func seedBackendRows(t *testing.T, db *sql.DB) {
 		// Ids sort against insertion order, so neither the rowid order nor
 		// the id tiebreak of the index agrees with the other.
 		id := fmt.Sprintf("msg_%03d", len(rows)-i)
-		if _, err := db.Exec(
+		execBackendRowsFixture(t, db,
 			`INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)`,
-			id, r.session, r.column, r.column, r.data); err != nil {
-			t.Fatalf("insert fixture message %d: %v", i, err)
-		}
+			id, r.session, r.column, r.column, r.data)
 	}
 }
 
-func TestDecodeBackendRows_MatchesFullScanReader(t *testing.T) {
-	db := newBackendRowsDB(t)
+func TestDecodeBackendRows_MatchesPerBackendFullScanReader(t *testing.T) {
+	db, _ := newBackendRowsDB(t)
 	seedBackendRows(t, db)
+	backendIDs := []string{secondaryFixtureBackend, "deepseek"}
+	shareStart := WindowStartMs(backendRowsNowMs, APIShareWindowMinutes)
 
 	for _, window := range []struct {
 		name    string
@@ -145,25 +148,38 @@ func TestDecodeBackendRows_MatchesFullScanReader(t *testing.T) {
 	} {
 		t.Run(window.name, func(t *testing.T) {
 			start := WindowStartMs(backendRowsNowMs, window.minutes)
-			want := legacyDecodeBackendRows(db, "deepseek", start, backendRowsNowMs)
-			got := decodeBackendRows(db, "deepseek", start, backendRowsNowMs)
-			if len(want) == 0 {
-				t.Fatal("fixture yields no rows for the full-scan reader; the comparison proves nothing")
+			got := decodeBackendRows(db, backendIDs, start, backendRowsNowMs)
+			if len(got) != len(backendIDs) {
+				t.Fatalf("decoded backends = %v; want only %q", got, backendIDs)
 			}
-			// Exact sequence, no sorting: summing floats is order-sensitive.
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("windowed reader differs from the full-scan reader\n got: %+v\nwant: %+v", got, want)
+			for _, backendID := range backendIDs {
+				want := legacyDecodeBackendRows(db, backendID, start, backendRowsNowMs)
+				if len(want) == 0 {
+					t.Fatalf("legacy reader found no fixture rows for %q", backendID)
+				}
+				// Compare rowid sequence exactly: summing floats is order-sensitive.
+				usage := got[backendID]
+				if !slices.Equal(usage.rows, want) {
+					t.Errorf("%s rows = %+v; want %+v", backendID, usage.rows, want)
+				}
+				var wantShareTokens float64
+				for _, r := range legacyDecodeBackendRows(db, backendID, shareStart, backendRowsNowMs) {
+					wantShareTokens += r.Tokens
+				}
+				if usage.shareTokens != wantShareTokens {
+					t.Errorf("%s share tokens = %v; want %v", backendID, usage.shareTokens, wantShareTokens)
+				}
 			}
 		})
 	}
 }
 
 func TestDecodeBackendRows_WindowEdgesAreInclusive(t *testing.T) {
-	db := newBackendRowsDB(t)
+	db, _ := newBackendRowsDB(t)
 	seedBackendRows(t, db)
 
 	start := WindowStartMs(backendRowsNowMs, APIUsageWindowMinutes[2])
-	got := decodeBackendRows(db, "deepseek", start, backendRowsNowMs)
+	got := decodeBackendRows(db, []string{"deepseek"}, start, backendRowsNowMs)["deepseek"].rows
 	var atStart, beforeStart, atNow, afterNow int
 	for _, r := range got {
 		switch r.CreatedMs {
@@ -181,6 +197,142 @@ func TestDecodeBackendRows_WindowEdgesAreInclusive(t *testing.T) {
 		t.Fatalf("edge rows at start/start-1/now/now+1 = %d/%d/%d/%d, want 1/0/1/0",
 			atStart, beforeStart, atNow, afterNow)
 	}
+}
+
+func newOpenCodePayAsYouGoFixture(t *testing.T) (*sql.DB, OpenPaneSnapshot) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", home)
+	db, dbPath := newBackendRowsDB(t)
+	t.Setenv("OPENCODE_DB", dbPath)
+	const sessionID = "ses_open"
+	writeOpenCodeSession(t, filepath.Dir(dbPath), sessionID, "/project")
+	return db, OpenPaneSnapshot{Agent: "opencode", PaneID: "open", Label: "OpenCode", SessionID: new(sessionID)}
+}
+
+func assertBackendRowsPaneShares(t *testing.T, activity *ProviderPaneActivity, pane OpenPaneSnapshot) {
+	t.Helper()
+	want := []PaneActivityShare{
+		{PaneID: pane.PaneID, Label: pane.Label, Tokens: 30, SharePercent: 75},
+		{PaneID: OtherPaneID, Label: OtherLabel, Tokens: 10, SharePercent: 25},
+	}
+	if activity == nil || activity.WindowMinutes != APIShareWindowMinutes ||
+		activity.TotalTokens != 40 || !slices.Equal(activity.Panes, want) {
+		t.Fatalf("24h pane activity = %+v; want 40 tokens and shares %+v", activity, want)
+	}
+}
+
+func TestOpenCodePayAsYouGo_UsesBodyTimeAfterWriterUpsert(t *testing.T) {
+	db, pane := newOpenCodePayAsYouGoFixture(t)
+	const insertMessage = `INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)`
+	now := backendRowsNowMs
+	recent := now - 60_000
+	stale := now - 31*24*3_600_000
+	assistant := func(created, tokens int64, cost float64) string {
+		return fmt.Sprintf(`{"role":"assistant","providerID":"deepseek","modelID":"chat","time":{"created":%d},"tokens":{"input":%d},"cost":%v}`, created, tokens, cost)
+	}
+	execBackendRowsFixture(t, db, insertMessage,
+		"msg_open", *pane.SessionID, recent, recent, assistant(recent, 30, 0.125))
+	execBackendRowsFixture(t, db, insertMessage,
+		"msg_closed", "ses_closed", stale, stale, assistant(stale, 10, 0.25))
+	// The writer's conflict update replaces the body, not the column time.
+	execBackendRowsFixture(t, db, insertMessage+` ON CONFLICT (id) DO UPDATE SET data = excluded.data`,
+		"msg_closed", "ses_closed", recent, recent, assistant(recent, 10, 0.25))
+
+	const secondSession = "ses_second"
+	second := OpenPaneSnapshot{Agent: "opencode", PaneID: "second", Label: "Second", SessionID: new(secondSession)}
+	execBackendRowsFixture(t, db, `INSERT INTO session (id, directory, time_updated) VALUES (?, ?, ?)`,
+		secondSession, "/second", now)
+	execBackendRowsFixture(t, db, insertMessage, "msg_second", secondSession, recent, recent,
+		fmt.Sprintf(`{"role":"assistant","providerID":"openai","modelID":"gpt","time":{"created":%d},"tokens":{"input":12},"cost":0.125}`, recent))
+	execBackendRowsFixture(t, db, insertMessage, "msg_second_closed", "ses_second_closed", recent, recent,
+		fmt.Sprintf(`{"role":"assistant","providerID":"openai","modelID":"gpt","time":{"created":%d},"tokens":{"input":8},"cost":0.125}`, recent))
+
+	blocks := CollectAPIProviderUsage([]OpenPaneSnapshot{pane, second}, now)
+	if len(blocks) != 2 || blocks[0].BackendID != "deepseek" || blocks[1].BackendID != "openai" {
+		t.Fatalf("OpenCode Usage blocks = %+v; want deepseek then openai", blocks)
+	}
+	block := blocks[0]
+	wantWindows := []APIUsageWindow{
+		{WindowMinutes: 24 * 60, Tokens: 40, CostUSD: 0.375},
+		{WindowMinutes: 7 * 24 * 60, Tokens: 40, CostUSD: 0.375},
+		{WindowMinutes: 30 * 24 * 60, Tokens: 40, CostUSD: 0.375},
+	}
+	wantModels := []APIModelUsage{{ModelID: "chat", Tokens: 40, CostUSD: 0.375}}
+	if !slices.Equal(block.Windows, wantWindows) || !block.HasCost {
+		t.Errorf("windows = %+v (HasCost=%v); want %+v with cost", block.Windows, block.HasCost, wantWindows)
+	}
+	if !slices.Equal(block.Models, wantModels) {
+		t.Errorf("models = %+v; want %+v", block.Models, wantModels)
+	}
+	assertBackendRowsPaneShares(t, block.PaneActivity, pane)
+
+	block = blocks[1]
+	for i := range wantWindows {
+		wantWindows[i].Tokens = 20
+		wantWindows[i].CostUSD = 0.25
+	}
+	if !slices.Equal(block.Windows, wantWindows) || !slices.Equal(block.Models, []APIModelUsage{{ModelID: "gpt", Tokens: 20, CostUSD: 0.25}}) {
+		t.Errorf("second backend reports windows %+v and models %+v; want 20 tokens / $0.25 for GPT", block.Windows, block.Models)
+	}
+	wantShares := []PaneActivityShare{
+		{PaneID: second.PaneID, Label: second.Label, Tokens: 12, SharePercent: 60},
+		{PaneID: OtherPaneID, Label: OtherLabel, Tokens: 8, SharePercent: 40},
+	}
+	if activity := block.PaneActivity; activity == nil || activity.TotalTokens != 20 || !slices.Equal(activity.Panes, wantShares) {
+		t.Errorf("second backend pane activity = %+v; want 20 tokens and shares %+v", activity, wantShares)
+	}
+}
+
+func TestOpenCodePayAsYouGo_SharesUseSingleSnapshot(t *testing.T) {
+	db, pane := newOpenCodePayAsYouGoFixture(t)
+	execBackendRowsFixture(t, db, `PRAGMA journal_mode = WAL`)
+	now := backendRowsNowMs
+	execBackendRowsFixture(t, db, `INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES
+		('msg_open', ?, ?, ?, '{"role":"assistant","providerID":"deepseek","tokens":{"input":30}}'),
+		('msg_closed', 'ses_closed', ?, ?, '{"role":"assistant","providerID":"deepseek","tokens":{"input":10}}')`,
+		*pane.SessionID, now, now, now, now)
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	usage := decodeBackendRows(tx, []string{"deepseek"}, WindowStartMs(now, 30*24*60), now)["deepseek"]
+	execBackendRowsFixture(t, db, `UPDATE message SET data=json_set(data, '$.tokens.input', 40) WHERE id='msg_open'`)
+	block := buildAPIProviderUsage(tx, "deepseek", []OpenPaneSnapshot{pane}, usage, now)
+	if block == nil {
+		t.Fatal("missing OpenCode Usage block")
+	}
+	assertBackendRowsPaneShares(t, block.PaneActivity, pane)
+}
+
+func TestOpenCodePayAsYouGo_DuplicateBodyTimesUseSQLForShareDenominator(t *testing.T) {
+	db, pane := newOpenCodePayAsYouGoFixture(t)
+	now := backendRowsNowMs
+	start := WindowStartMs(now, APIShareWindowMinutes)
+	insert := func(id, session string, first, last, tokens int64) {
+		t.Helper()
+		data := fmt.Sprintf(`{"role":"assistant","providerID":"deepseek","modelID":"chat","time":{"created":%d,"created":%d},"tokens":{"input":%d}}`, first, last, tokens)
+		execBackendRowsFixture(t, db, `INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)`,
+			id, session, first, first, data)
+	}
+	insert("msg_open", *pane.SessionID, now, now, 30)
+	// SQLite uses the first key; encoding/json uses the last. Exercise both
+	// directions across the inclusive share-window boundary.
+	insert("msg_sql_only", "ses_closed", start, start-1, 10)
+	insert("msg_go_only", "ses_closed", start-1, start, 20)
+
+	blocks := CollectAPIProviderUsage([]OpenPaneSnapshot{pane}, now)
+	if len(blocks) != 1 {
+		t.Fatalf("OpenCode Usage blocks = %+v; want one backend", blocks)
+	}
+	if got := blocks[0].Windows[0].Tokens; got != 50 {
+		t.Errorf("24h spend tokens = %v; want 50 using decoded timestamps", got)
+	}
+	assertBackendRowsPaneShares(t, blocks[0].PaneActivity, pane)
 }
 
 // planDetails runs EXPLAIN QUERY PLAN for query and returns the detail column
@@ -207,46 +359,62 @@ func planDetails(t *testing.T, db *sql.DB, query string, args ...any) []string {
 	return details
 }
 
-// unexpectedBackendRowsPlanLines returns every plan line that is not part of
-// the indexed shape: rows fetched by rowid, fed by a list subquery that reads
-// the covering index. An allow-list, so an alias or a new full scan cannot
-// slip through the way it would past a "SCAN message" prefix check.
-func unexpectedBackendRowsPlanLines(details []string) []string {
-	var bad []string
-	for _, d := range details {
-		switch {
-		case d == "SEARCH message USING INTEGER PRIMARY KEY (rowid=?)",
-			strings.HasPrefix(d, "LIST SUBQUERY "),
-			d == "SCAN message USING COVERING INDEX message_session_time_created_id_idx":
-		default:
-			bad = append(bad, d)
-		}
-	}
-	return bad
-}
-
-func TestOpenCodeBackendRowsSQL_ReadsThroughIndex(t *testing.T) {
-	db := newBackendRowsDB(t)
-	details := planDetails(t, db, openCodeBackendRowsSQL, "deepseek", int64(0), int64(1))
-	if bad := unexpectedBackendRowsPlanLines(details); len(bad) > 0 {
-		t.Fatalf("unexpected plan lines %q in:\n%s", bad, strings.Join(details, "\n"))
-	}
-	// The allow-list alone would pass a plan without the rowid lookup.
-	plan := strings.Join(details, "\n")
-	for _, want := range []string{
-		"SEARCH message USING INTEGER PRIMARY KEY (rowid=?)",
-		"SCAN message USING COVERING INDEX message_session_time_created_id_idx",
+func TestOpenCodeBackendRowsSQL_ScansMessageOnceWithoutSorting(t *testing.T) {
+	for _, fixture := range []struct {
+		name       string
+		staleStats bool
+		noIndex    bool
+	}{
+		{name: "no statistics"},
+		{name: "stale statistics", staleStats: true},
+		{name: "no secondary index", noIndex: true},
 	} {
-		if !strings.Contains(plan, want) {
-			t.Fatalf("plan lacks %q:\n%s", want, plan)
-		}
-	}
-}
+		t.Run(fixture.name, func(t *testing.T) {
+			db, _ := newBackendRowsDB(t)
+			if fixture.noIndex {
+				execBackendRowsFixture(t, db, `DROP INDEX message_session_time_created_id_idx`)
+			}
 
-func TestBackendRowsPlanAllowList_RejectsFullScanReader(t *testing.T) {
-	db := newBackendRowsDB(t)
-	details := planDetails(t, db, legacyBackendRowsSQL, "deepseek", int64(0), int64(1))
-	if bad := unexpectedBackendRowsPlanLines(details); len(bad) == 0 {
-		t.Fatalf("the full-scan reader passed the plan allow-list:\n%s", strings.Join(details, "\n"))
+			insertMessages := func(from, through int) {
+				t.Helper()
+				execBackendRowsFixture(t, db, `WITH RECURSIVE n(i) AS (
+				    VALUES (?) UNION ALL SELECT i+1 FROM n WHERE i < ?
+				)
+				INSERT INTO message (id, session_id, time_created, time_updated, data)
+				SELECT 'msg_' || i, 'ses_' || (i % 2), ?, ?,
+				       '{"role":"assistant","providerID":"deepseek","tokens":{"input":1}}'
+				FROM n`, from, through, backendRowsNowMs, backendRowsNowMs)
+			}
+			first := 1
+			if fixture.staleStats {
+				insertMessages(1, 3)
+				execBackendRowsFixture(t, db, `ANALYZE`)
+				first = 4
+			}
+			insertMessages(first, 777)
+
+			start := WindowStartMs(backendRowsNowMs, APIUsageWindowMinutes[2])
+			details := planDetails(t, db, openCodeBackendRowsSQL, `["deepseek","openai"]`, start, backendRowsNowMs)
+			accesses := 0
+			for _, detail := range details {
+				words := strings.Fields(detail)
+				// Count both scan and seek operations, including secondary
+				// indexes. The bound JSON list is not a message-tree access.
+				if len(words) >= 2 && (words[0] == "SCAN" || words[0] == "SEARCH") && words[1] != "json_each" {
+					accesses++
+				}
+				if strings.Contains(detail, "CORRELATED") ||
+					(strings.Contains(detail, "TEMP B-TREE") && strings.Contains(detail, "ORDER BY")) {
+					t.Fatalf("plan repeats work or sorts rows:\n%s", strings.Join(details, "\n"))
+				}
+			}
+			if accesses != 1 {
+				t.Fatalf("plan has %d message-tree accesses; want 1:\n%s", accesses, strings.Join(details, "\n"))
+			}
+			usage := decodeBackendRows(db, []string{"deepseek", "openai"}, start, backendRowsNowMs)["deepseek"]
+			if got := len(usage.rows); got != 777 {
+				t.Errorf("rows returned with this schema and statistics = %d; want 777", got)
+			}
+		})
 	}
 }

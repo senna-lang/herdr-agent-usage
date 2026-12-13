@@ -2,14 +2,14 @@
  * I/O for pay-as-you-go backend blocks: discovers which backends the open
  * OpenCode panes are actually running, then aggregates their spend.
  *
- * One 30d fetch per backend feeds every window, the model breakdown, and the
- * pane shares — the panel refreshes on a 15s ticker against a large DB, so
- * re-scanning per window would be wasteful.
+ * One 30d scan for all active backends feeds every window, the model
+ * breakdown, and the denominator for pane shares.
  */
 package limits
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"sort"
 	"strings"
@@ -67,8 +67,7 @@ func CollectAPIProviderUsage(openPanes []OpenPaneSnapshot, nowMs int64) []APIPro
 	return out
 }
 
-// collectOpenCodeAPIUsage builds blocks from the OpenCode SQLite store, the
-// only source that carries cost.
+// collectOpenCodeAPIUsage builds blocks from the OpenCode SQLite store.
 func collectOpenCodeAPIUsage(openPanes []OpenPaneSnapshot, nowMs int64) []APIProviderUsage {
 	active := activeAPIPaneBackends(openPanes, "opencode")
 	if len(active) == 0 {
@@ -100,9 +99,18 @@ func collectOpenCodeAPIUsage(openPanes []OpenPaneSnapshot, nowMs int64) []APIPro
 		panesByBackend[ab.BackendID] = append(panesByBackend[ab.BackendID], ab.Pane)
 	}
 
+	// Keep pane numerators and backend denominators on the same snapshot
+	// even when OpenCode is writing messages during a refresh.
+	tx, err := db.Begin()
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rowsByBackend := decodeBackendRows(tx, backendIDs, startMs, nowMs)
 	var out []APIProviderUsage
 	for _, backendID := range backendIDs {
-		block := buildAPIProviderUsage(db, backendID, panesByBackend[backendID], startMs, nowMs)
+		block := buildAPIProviderUsage(tx, backendID, panesByBackend[backendID], rowsByBackend[backendID], nowMs)
 		if block == nil {
 			continue
 		}
@@ -111,8 +119,13 @@ func collectOpenCodeAPIUsage(openPanes []OpenPaneSnapshot, nowMs int64) []APIPro
 	return out
 }
 
-func buildAPIProviderUsage(db *sql.DB, backendID string, panes []OpenPaneSnapshot, startMs, nowMs int64) *APIProviderUsage {
-	rows := decodeBackendRows(db, backendID, startMs, nowMs)
+type openCodeUsageQuery interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func buildAPIProviderUsage(db openCodeUsageQuery, backendID string, panes []OpenPaneSnapshot, usage backendUsageRows, nowMs int64) *APIProviderUsage {
+	rows := usage.rows
 	if len(rows) == 0 {
 		return nil
 	}
@@ -130,60 +143,68 @@ func buildAPIProviderUsage(db *sql.DB, backendID string, panes []OpenPaneSnapsho
 		Models:    SumAPIModels(rows, nowMs, APIShareWindowMinutes),
 		HasCost:   AnyAPICost(windows),
 	}
-	if activity := apiPaneActivity(db, backendID, panes, nowMs); activity != nil {
+	if activity := apiPaneActivity(db, backendID, panes, nowMs, usage.shareTokens); activity != nil {
 		block.PaneActivity = activity
 	}
 	return &block
 }
 
-// openCodeBackendRowsSQL selects one backend's assistant messages inside a
-// window. Parameters: ?1 backend providerID, ?2 window start ms, ?3 window end
-// ms.
-//
-// The rowid pre-filter exists because message has no index that can seek on
-// the window: its only indexes are the rowid primary key and
-// (session_id, time_created, id), where time_created is the second column. On
-// the json_extract predicates alone SQLite scans the table and parses the JSON
-// of every row, which on a store with tens of thousands of messages costs
-// seconds per refresh. The subquery instead walks the narrow covering index,
-// never touching the data blobs, and only the rows it names are fetched by
-// rowid and decoded.
-//
-// The pre-filter assumes OpenCode stores a message's time.created in the
-// time_created column. A row whose column were earlier than its JSON time
-// would be skipped here; the BETWEEN below stays the authoritative window rule.
-const openCodeBackendRowsSQL = `SELECT data, CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) AS created
+// OpenCode can update data without changing time_created. Only the effective
+// timestamp can bound the scan. Keep rowid order for float accumulation.
+const openCodeBackendRowsSQL = `SELECT data,
+		    CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER),
+		    json_extract(data, '$.providerID')
 		 FROM message
-		 WHERE rowid IN (SELECT rowid FROM message WHERE time_created >= ?2)
-		   AND json_valid(data)
+		 WHERE json_valid(data)
 		   AND json_extract(data, '$.role') = 'assistant'
-		   AND json_extract(data, '$.providerID') = ?1
-		   AND CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) BETWEEN ?2 AND ?3`
+		   AND json_extract(data, '$.providerID') IN (SELECT value FROM json_each(?1))
+		   AND CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) BETWEEN ?2 AND ?3
+		 ORDER BY message.rowid`
 
-// decodeBackendRows loads one backend's assistant messages over the longest
-// window. Filtering by providerID in SQL keeps the decode set small.
-func decodeBackendRows(db *sql.DB, backendID string, startMs, nowMs int64) []apiUsageRow {
-	rows, err := db.Query(openCodeBackendRowsSQL, backendID, startMs, nowMs)
+type backendUsageRows struct {
+	rows        []apiUsageRow
+	shareTokens float64
+}
+
+// decodeBackendRows loads the longest window for all active backends and
+// accumulates their pane-share denominators from the same scan.
+func decodeBackendRows(db openCodeUsageQuery, backendIDs []string, startMs, nowMs int64) map[string]backendUsageRows {
+	wanted, _ := json.Marshal(backendIDs) // A slice of strings always marshals.
+	rows, err := db.Query(openCodeBackendRowsSQL, string(wanted), startMs, nowMs)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
-	var list []OpenCodeTokenRow
+
+	shareStartMs := WindowStartMs(nowMs, APIShareWindowMinutes)
+	byBackend := make(map[string]backendUsageRows, len(backendIDs))
+	var data sql.RawBytes
+	var created int64
+	var backendID string
 	for rows.Next() {
-		var data string
-		var created int64
-		if err := rows.Scan(&data, &created); err != nil {
+		if err := rows.Scan(&data, &created, &backendID); err != nil {
 			continue
 		}
-		list = append(list, OpenCodeTokenRow{Data: data, TimeCreated: created})
+		entry, ok := decodeAPIUsageRow(data, created, backendID)
+		if !ok {
+			continue
+		}
+		usage := byBackend[backendID]
+		usage.rows = append(usage.rows, entry)
+		// Match the SQL window used by the pane queries: SQLite and Go
+		// can pick different values from duplicate JSON timestamp keys.
+		if created >= shareStartMs {
+			usage.shareTokens += entry.Tokens
+		}
+		byBackend[backendID] = usage
 	}
-	return DecodeAPIUsageRows(list, backendID)
+	return byBackend
 }
 
 // apiPaneActivity computes the 24h per-pane token share for one backend,
 // scaled against the backend's total so closed sessions land in "other" —
 // matching how subscription blocks compute their share rows.
-func apiPaneActivity(db *sql.DB, backendID string, panes []OpenPaneSnapshot, nowMs int64) *ProviderPaneActivity {
+func apiPaneActivity(db openCodeUsageQuery, backendID string, panes []OpenPaneSnapshot, nowMs int64, backendTotal float64) *ProviderPaneActivity {
 	startMs := WindowStartMs(nowMs, APIShareWindowMinutes)
 
 	rawRows := make([]PaneTokenRow, 0, len(panes))
@@ -199,7 +220,6 @@ func apiPaneActivity(db *sql.DB, backendID string, panes []OpenPaneSnapshot, now
 		return nil
 	}
 
-	backendTotal := backendTokensTotal(db, backendID, startMs, nowMs)
 	totalTokens, shares := ComputeSharesWithOther(DisambiguateLabels(rawRows), backendTotal)
 	if len(shares) == 0 {
 		return nil
@@ -211,7 +231,7 @@ func apiPaneActivity(db *sql.DB, backendID string, panes []OpenPaneSnapshot, now
 	}
 }
 
-func resolvePaneSessionID(db *sql.DB, pane OpenPaneSnapshot) string {
+func resolvePaneSessionID(db openCodeUsageQuery, pane OpenPaneSnapshot) string {
 	if sid := sessionIDStr(pane); sid != "" {
 		return sid
 	}
@@ -227,7 +247,7 @@ func resolvePaneSessionID(db *sql.DB, pane OpenPaneSnapshot) string {
 	return sessionID
 }
 
-func backendTokensForSession(db *sql.DB, sessionID, backendID string, startMs, nowMs int64) float64 {
+func backendTokensForSession(db openCodeUsageQuery, sessionID, backendID string, startMs, nowMs int64) float64 {
 	rows, err := db.Query(
 		`SELECT data, CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER)
 		 FROM message
@@ -252,14 +272,6 @@ func backendTokensForSession(db *sql.DB, sessionID, backendID string, startMs, n
 		for _, r := range DecodeAPIUsageRows([]OpenCodeTokenRow{{Data: data, TimeCreated: created}}, backendID) {
 			sum += r.Tokens
 		}
-	}
-	return sum
-}
-
-func backendTokensTotal(db *sql.DB, backendID string, startMs, nowMs int64) float64 {
-	var sum float64
-	for _, r := range decodeBackendRows(db, backendID, startMs, nowMs) {
-		sum += r.Tokens
 	}
 	return sum
 }
