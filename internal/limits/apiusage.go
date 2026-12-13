@@ -75,51 +75,56 @@ type apiUsageRow struct {
 func DecodeAPIUsageRows(rows []OpenCodeTokenRow, backendID string) []apiUsageRow {
 	out := make([]apiUsageRow, 0, len(rows))
 	for _, row := range rows {
-		var parsed struct {
-			Role       string   `json:"role"`
-			ProviderID string   `json:"providerID"`
-			ModelID    string   `json:"modelID"`
-			Cost       *float64 `json:"cost"`
-			Tokens     *struct {
-				Input     *float64 `json:"input"`
-				Output    *float64 `json:"output"`
-				Reasoning *float64 `json:"reasoning"`
-				Cache     *struct {
-					Read  *float64 `json:"read"`
-					Write *float64 `json:"write"`
-				} `json:"cache"`
-			} `json:"tokens"`
-			Time *struct {
-				Created *float64 `json:"created"`
-			} `json:"time"`
+		if entry, ok := decodeAPIUsageRow([]byte(row.Data), row.TimeCreated, backendID); ok {
+			out = append(out, entry)
 		}
-		if err := json.Unmarshal([]byte(row.Data), &parsed); err != nil {
-			continue
-		}
-		if parsed.Role != "assistant" {
-			continue
-		}
-		if backendID != "" && parsed.ProviderID != backendID {
-			continue
-		}
-		created := row.TimeCreated
-		if parsed.Time != nil && parsed.Time.Created != nil && isFinite(*parsed.Time.Created) {
-			created = int64(*parsed.Time.Created)
-		}
-		entry := apiUsageRow{
-			CreatedMs: created,
-			ModelID:   parsed.ModelID,
-			CostUSD:   nonNeg(parsed.Cost),
-		}
-		if t := parsed.Tokens; t != nil {
-			entry.Tokens = nonNeg(t.Input) + nonNeg(t.Output) + nonNeg(t.Reasoning)
-			if t.Cache != nil {
-				entry.Tokens += nonNeg(t.Cache.Read) + nonNeg(t.Cache.Write)
-			}
-		}
-		out = append(out, entry)
 	}
 	return out
+}
+
+func decodeAPIUsageRow(data []byte, created int64, backendID string) (apiUsageRow, bool) {
+	var parsed struct {
+		Role       string   `json:"role"`
+		ProviderID string   `json:"providerID"`
+		ModelID    string   `json:"modelID"`
+		Cost       *float64 `json:"cost"`
+		Tokens     *struct {
+			Input     *float64 `json:"input"`
+			Output    *float64 `json:"output"`
+			Reasoning *float64 `json:"reasoning"`
+			Cache     *struct {
+				Read  *float64 `json:"read"`
+				Write *float64 `json:"write"`
+			} `json:"cache"`
+		} `json:"tokens"`
+		Time *struct {
+			Created *float64 `json:"created"`
+		} `json:"time"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return apiUsageRow{}, false
+	}
+	if parsed.Role != "assistant" {
+		return apiUsageRow{}, false
+	}
+	if backendID != "" && parsed.ProviderID != backendID {
+		return apiUsageRow{}, false
+	}
+	if parsed.Time != nil && parsed.Time.Created != nil && isFinite(*parsed.Time.Created) {
+		created = int64(*parsed.Time.Created)
+	}
+	entry := apiUsageRow{
+		CreatedMs: created,
+		ModelID:   parsed.ModelID,
+		CostUSD:   nonNeg(parsed.Cost),
+	}
+	if t := parsed.Tokens; t != nil {
+		entry.Tokens = nonNeg(t.Input) + nonNeg(t.Output) + nonNeg(t.Reasoning)
+		if t.Cache != nil {
+			entry.Tokens += nonNeg(t.Cache.Read) + nonNeg(t.Cache.Write)
+		}
+	}
+	return entry, true
 }
 
 // SumAPIWindows totals each window from a single decoded row set, so one
