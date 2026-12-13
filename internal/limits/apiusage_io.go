@@ -136,18 +136,34 @@ func buildAPIProviderUsage(db *sql.DB, backendID string, panes []OpenPaneSnapsho
 	return &block
 }
 
+// openCodeBackendRowsSQL selects one backend's assistant messages inside a
+// window. Parameters: ?1 backend providerID, ?2 window start ms, ?3 window end
+// ms.
+//
+// The rowid pre-filter exists because message has no index that can seek on
+// the window: its only indexes are the rowid primary key and
+// (session_id, time_created, id), where time_created is the second column. On
+// the json_extract predicates alone SQLite scans the table and parses the JSON
+// of every row, which on a store with tens of thousands of messages costs
+// seconds per refresh. The subquery instead walks the narrow covering index,
+// never touching the data blobs, and only the rows it names are fetched by
+// rowid and decoded.
+//
+// The pre-filter assumes OpenCode stores a message's time.created in the
+// time_created column. A row whose column were earlier than its JSON time
+// would be skipped here; the BETWEEN below stays the authoritative window rule.
+const openCodeBackendRowsSQL = `SELECT data, CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) AS created
+		 FROM message
+		 WHERE rowid IN (SELECT rowid FROM message WHERE time_created >= ?2)
+		   AND json_valid(data)
+		   AND json_extract(data, '$.role') = 'assistant'
+		   AND json_extract(data, '$.providerID') = ?1
+		   AND CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) BETWEEN ?2 AND ?3`
+
 // decodeBackendRows loads one backend's assistant messages over the longest
 // window. Filtering by providerID in SQL keeps the decode set small.
 func decodeBackendRows(db *sql.DB, backendID string, startMs, nowMs int64) []apiUsageRow {
-	rows, err := db.Query(
-		`SELECT data, CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) AS created
-		 FROM message
-		 WHERE json_valid(data)
-		   AND json_extract(data, '$.role') = 'assistant'
-		   AND json_extract(data, '$.providerID') = ?
-		   AND CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) BETWEEN ? AND ?`,
-		backendID, startMs, nowMs,
-	)
+	rows, err := db.Query(openCodeBackendRowsSQL, backendID, startMs, nowMs)
 	if err != nil {
 		return nil
 	}
