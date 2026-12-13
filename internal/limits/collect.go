@@ -14,6 +14,7 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/devin"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/grok"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/kilo"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/kimi"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/opencode"
 	"github.com/senna-lang/herdr-agent-usage/internal/setup"
 )
@@ -61,6 +62,7 @@ type CollectOptions struct {
 	// Devin likewise keeps one login per machine (credentials.toml), so it is
 	// a single injectable collector too.
 	Devin LimitsCollector
+	Kimi  LimitsCollector
 	// Attach activity after collection (injectable for tests).
 	Attach func(providers []ProviderLimits, nowMs int64) []ProviderLimits
 	// Families restricts collection to these provider families (nil = all):
@@ -213,6 +215,9 @@ func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginC
 			pl.Installed = dirExists(pl.Home)
 			return pl
 		},
+		Kimi: func(_ *string, nowMs int64) ProviderLimits {
+			return CollectKimiLimits(nowMs, CollectKimiLimitsOptions{})
+		},
 		Devin: func(_ *string, nowMs int64) ProviderLimits {
 			pl := CollectDevinLimits(nowMs, CollectDevinLimitsOptions{})
 			pl.Home = devin.ResolveDevinDataDir()
@@ -266,6 +271,11 @@ var singleCollectorQuotaSpecs = []struct {
 		id:    kilo.Provider.AgentID(),
 		label: "Kilo",
 		field: func(o CollectOptions) LimitsCollector { return o.Kilo },
+	},
+	{
+		id:    kimi.Provider.AgentID(),
+		label: "Kimi",
+		field: func(o CollectOptions) LimitsCollector { return o.Kimi },
 	},
 	{
 		id:    devin.Provider.AgentID(),

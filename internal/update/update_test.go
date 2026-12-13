@@ -5,6 +5,7 @@ package update
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,6 +77,75 @@ fi
 	}
 	if !strings.Contains(string(data), "--token title=review-pane") {
 		t.Fatalf("metadata calls = %q", data)
+	}
+}
+
+func TestKimi_RunUpdate_RefreshesWorkingPane_UndoClearsAndMissingRetains(t *testing.T) {
+	const (
+		paneID    = "pane-1"
+		sessionID = "session-example"
+		usage90k  = `{"type":"usage.record","agentId":"main","usageScope":"turn","usage":{"inputOther":90000,"inputCacheRead":0,"inputCacheCreation":0}}`
+		undo      = `{"type":"context.undo","agentId":"main","count":1,"time":3}`
+	)
+	cases := []struct {
+		name      string
+		wire      string
+		context   string
+		wantClear bool
+	}{
+		{
+			name:      "undo",
+			wire:      usage90k + "\n" + undo + "\n",
+			context:   "5h 88% · ⛁ 90k",
+			wantClear: true,
+		},
+		{
+			name:    "missing",
+			context: "⛁ 90k",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, "sessions", "wd_project_123", sessionID)
+			if err := os.MkdirAll(filepath.Join(dir, "agents", "main"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wire != "" {
+				wirePath := filepath.Join(dir, "agents", "main", "wire.jsonl")
+				if err := os.WriteFile(wirePath, []byte(tc.wire), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entry, err := json.Marshal(struct {
+				SessionID  string `json:"sessionId"`
+				SessionDir string `json:"sessionDir"`
+				WorkDir    string `json:"workDir"`
+			}{sessionID, dir, "/tmp"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "session_index.jsonl"), append(entry, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pane := `{"result":{"pane":{"agent":"kimi","agent_status":"working","label":"review-pane","cwd":"/tmp","agent_session":{"kind":"id","value":"` + sessionID + `"},"tokens":{"context":"` + tc.context + `","context_meter":"⛁ 90k","cache_mid":"36%"}}}}`
+			root := useSidebarQuotaConfig(t, "[ui]\nproviders = []\n")
+			t.Setenv("KIMI_CODE_HOME", home)
+			log := useQuotaHerdr(t, root, "", pane)
+			RunUpdateForPane(paneID, false)
+			data, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatalf("working pane produced no metadata refresh: %v", err)
+			}
+			text := string(data)
+			for _, name := range []string{"context", "context_meter", "cache_mid"} {
+				cleared := strings.Contains(text, "--clear-token "+name+"\n")
+				changed := strings.Contains(text, "--token "+name+"=")
+				if cleared != tc.wantClear || changed {
+					t.Fatalf("%s metadata = %q", name, text)
+				}
+			}
+		})
 	}
 }
 
