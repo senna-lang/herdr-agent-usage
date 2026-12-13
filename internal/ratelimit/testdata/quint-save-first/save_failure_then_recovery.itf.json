@@ -1,0 +1,13 @@
+{
+  "#meta": {"format":"ITF","format-description":"https://apalache-mc.org/docs/adr/015adr-trace.html","source":"quint-specs/rate_limit_toast_save_first.qnt","status":"ok"},
+  "vars": ["state","mbt::actionTaken","mbt::nondetPicks"],
+  "states": [
+    {"#meta":{"index":0},"mbt::actionTaken":"replayInit","mbt::nondetPicks":{"who":{"tag":"None","value":{"#tup":[]}}},"state":{"phases":{"#map":[[{"#bigint":"0"},{"tag":"Pending","value":{"#tup":[]}}],[{"#bigint":"1"},{"tag":"Pending","value":{"#tup":[]}}]]},"recorded":false,"toastCount":{"#bigint":"0"}}},
+    {"#meta":{"index":1},"mbt::actionTaken":"acquire","mbt::nondetPicks":{"who":{"tag":"Some","value":{"#bigint":"1"}}},"state":{"phases":{"#map":[[{"#bigint":"0"},{"tag":"Pending","value":{"#tup":[]}}],[{"#bigint":"1"},{"tag":"Locked","value":{"#tup":[]}}]]},"recorded":false,"toastCount":{"#bigint":"0"}}},
+    {"#meta":{"index":2},"mbt::actionTaken":"saveFailed","mbt::nondetPicks":{"who":{"tag":"Some","value":{"#bigint":"1"}}},"state":{"phases":{"#map":[[{"#bigint":"0"},{"tag":"Pending","value":{"#tup":[]}}],[{"#bigint":"1"},{"tag":"Finished","value":{"#tup":[]}}]]},"recorded":false,"toastCount":{"#bigint":"0"}}},
+    {"#meta":{"index":3},"mbt::actionTaken":"acquire","mbt::nondetPicks":{"who":{"tag":"Some","value":{"#bigint":"0"}}},"state":{"phases":{"#map":[[{"#bigint":"0"},{"tag":"Locked","value":{"#tup":[]}}],[{"#bigint":"1"},{"tag":"Finished","value":{"#tup":[]}}]]},"recorded":false,"toastCount":{"#bigint":"0"}}},
+    {"#meta":{"index":4},"mbt::actionTaken":"save","mbt::nondetPicks":{"who":{"tag":"Some","value":{"#bigint":"0"}}},"state":{"phases":{"#map":[[{"#bigint":"0"},{"tag":"Reserved","value":{"#tup":[]}}],[{"#bigint":"1"},{"tag":"Finished","value":{"#tup":[]}}]]},"recorded":true,"toastCount":{"#bigint":"0"}}},
+    {"#meta":{"index":5},"mbt::actionTaken":"showToast","mbt::nondetPicks":{"who":{"tag":"Some","value":{"#bigint":"0"}}},"state":{"phases":{"#map":[[{"#bigint":"0"},{"tag":"Shown","value":{"#tup":[]}}],[{"#bigint":"1"},{"tag":"Finished","value":{"#tup":[]}}]]},"recorded":true,"toastCount":{"#bigint":"1"}}},
+    {"#meta":{"index":6},"mbt::actionTaken":"release","mbt::nondetPicks":{"who":{"tag":"Some","value":{"#bigint":"0"}}},"state":{"phases":{"#map":[[{"#bigint":"0"},{"tag":"Finished","value":{"#tup":[]}}],[{"#bigint":"1"},{"tag":"Finished","value":{"#tup":[]}}]]},"recorded":true,"toastCount":{"#bigint":"1"}}}
+  ]
+}

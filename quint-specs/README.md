@@ -8,31 +8,18 @@ Review the [save-first specification](rate_limit_toast_save_first.qnt) as the in
 
 ## Rerun locally
 
-From the repository root, with Quint 0.34.0, Java, `jq`, Go and `make` on PATH (runtime versions in [CI](../.github/workflows/ci.yml)):
+From the repository root, with Quint 0.34.0, Java, Node.js 22+, npm, Go and `make`:
 
 ```sh
 make verify-rate-limit-toast
 ```
 
 - `make toast-scenarios` typechecks and runs both scenario suites. `make toast-invariants` uses TLC to explore the intended finite instance.
-- `make toast-traces` uses the TypeScript evaluator and a fixed seed to check that every required [Go replay case](../internal/ratelimit/testdata/quint_save_first_traces.json) matches an actual trace generated from the current specification. Use this same target and the CI-pinned Quint and Node.js versions to reproduce the corpus locally; the seed alone does not pin the evaluator or its options.
-- `make toast-replay` runs the [Go adapter](../internal/ratelimit/quint_mbt_test.go) on those cases. It compares persisted state and notification requests at callback and invocation boundaries, not at every internal filesystem step. CI already runs this test in its Go matrix.
+- `make toast-mbt` uses the [pinned corpus](../quint-mbt-kit.json) and quint-mbt-kit 0.2.0. Quint rechecks the saved ITF traces against the current model; the Kit also generates and supplies 32 fresh traces. The test reports completion for each trace, and the target fails if any saved trace was not rechecked. CI runs the same target.
+- `make toast-replay` runs the four [checked-in ITF cases](../internal/ratelimit/testdata/quint-save-first) with quint-connect-go v0.2.0, without Node or Quint. The normal Go test job also runs these cases: deduplication, recovery after a failed save, two failed saves, and a crash after saving.
 
-### Generated implementation replay
+Both commands use the same [Go adapter](../internal/ratelimit/quint_mbt_test.go) and real statusLine entry point. The adapter checks the on-disk bucket and the number of notification requests after each trace step. It probes the native lock at acquisition, callback entry, and completion; it does not reproduce concurrent lock contention. The replay's `crashAfterSave` exits a real child at callback entry before issuing a request. Other crash timings remain covered by the canonical TLC model, not by Go replay.
 
-On macOS or Linux with Node.js 22+, npm, and Go, run `make toast-mbt`. The
-[corpus](../quint-mbt-kit.json) pins Quint, the seed, and the trace budget;
-the target pins quint-mbt-kit. This runs the same Go driver against fresh
-traces rather than the four checked-in cases. Each trace starts with a clean
-state directory and uses the real statusLine notification entry point.
+The checked-in scenarios come from traces 0 (deduplication), 12 (recovery), 25 (two failed saves), and 14 (post-save crash) with the [corpus's exact Quint version, seed, and options](../quint-mbt-kit.json). Only the unstable ITF description and timestamp are omitted from those files; the actions, picks, and states are unmodified.
 
-The model's [`replayStep`](rate_limit_toast_save_first.qnt) uses the canonical
-actions and only generates a crash after the save, at the callback boundary
-where the Go driver can stop a real child. Other crash placements remain
-covered by the canonical model check, not the generated Go replay. The replay
-checks toast requests, not Herdr delivery confirmations.
-
-The Kit saves reproducible failures under `quint-specs/regressions/rate-limit-toast/`
-and replays them on later runs, including uncommitted files. Keep a trace that
-reproduces a bug in the implementation with its fix; discard traces caused by
-an incorrect model or replay driver.
+Use `make toast-mbt TOAST_MBT_ARGS='--report /tmp/toast-mbt.json'` for a JSON report, or pass `--seed` in `TOAST_MBT_ARGS` to explore a different corpus. The Kit saves confirmed failures alongside the existing ITF fixtures, with the first failing comparison and trace step in the run log. Inspect the trace before deciding whether to commit it with a fix.

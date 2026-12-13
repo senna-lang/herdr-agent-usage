@@ -1,97 +1,37 @@
 package ratelimit
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
+	quintconnect "github.com/senna-lang/quint-connect-go"
 )
 
 const (
-	quintReplayInput            = `{"rate_limits":{"five_hour":{"used_percentage":78,"resets_at":1800000000}}}`
-	quintReplayNow              = 1_700_000_000_000
-	quintReplayReset            = 1_800_000_000
-	quintReplayBucket           = 30
-	quintReplayExitCode         = 42
-	quintReplayMismatchExitCode = 43
+	quintReplayInput  = `{"rate_limits":{"five_hour":{"used_percentage":78,"resets_at":1800000000}}}`
+	quintReplayNow    = 1_700_000_000_000
+	quintReplayReset  = 1_800_000_000
+	quintReplayBucket = 30
 )
 
-type quintReplayStep struct {
-	Action     string `json:"action"`
-	Actor      *int   `json:"actor"`
-	Recorded   *bool  `json:"recorded"`
-	ToastCount *int   `json:"toastCount"`
+var quintReplayFixtures = map[string][]string{
+	"both_saves_fail.itf.json":            {"replayInit", "acquire", "saveFailed", "acquire", "saveFailed"},
+	"crash_after_save.itf.json":           {"replayInit", "acquire", "save", "crashAfterSave", "acquire", "skipRecorded"},
+	"deduplicates.itf.json":               {"replayInit", "acquire", "save", "showToast", "release", "acquire", "skipRecorded"},
+	"save_failure_then_recovery.itf.json": {"replayInit", "acquire", "saveFailed", "acquire", "save", "showToast", "release"},
 }
 
-type quintReplayOracle struct {
-	*testing.T
-	onMismatch func(string, ...any)
-}
-
-func (o quintReplayOracle) mismatchf(format string, args ...any) {
-	o.Helper()
-	if o.onMismatch != nil {
-		o.onMismatch(format, args...)
-	}
-	o.Errorf(format, args...)
-}
-
-func (o quintReplayOracle) fatalMismatchf(format string, args ...any) {
-	o.Helper()
-	o.mismatchf(format, args...)
-	o.FailNow()
-}
-
-type quintReplayInvocationKind int
-
-const (
-	quintReplayAcquireOnly quintReplayInvocationKind = iota
-	quintReplaySaveOnly
-	quintReplayToast
-	quintReplayCrash
-	quintReplaySaveFailed
-	quintReplaySkipRecorded
-)
-
-type quintReplayInvocation struct {
-	start, end int
-	kind       quintReplayInvocationKind
-}
-
-// The fixture records Quint's seed and generator options. Replay observes the
-// callback-entry and invocation-end boundaries, not arbitrary crash timing.
 func TestQuintSaveFirstReplay(t *testing.T) {
-	raw, err := os.ReadFile("testdata/quint_save_first_traces.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixture struct {
-		Traces []struct {
-			Name  string            `json:"name"`
-			Steps []quintReplayStep `json:"steps"`
-		} `json:"traces"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatalf("decode Quint replay fixture: %v", err)
-	}
-	if len(fixture.Traces) == 0 {
-		t.Fatal("Quint replay fixture has no traces")
-	}
-	for i, trace := range fixture.Traces {
-		if trace.Name == "" {
-			t.Fatalf("Quint trace %d has no name", i)
-		}
-		t.Run(trace.Name, func(t *testing.T) {
-			replayQuintTrace(quintReplayOracle{T: t}, trace.Steps)
-		})
-	}
+	replayQuintCorpus(t, "testdata/quint-save-first", true, quintReplayReports{})
 }
 
 func TestQuintSaveFirstKitReplay(t *testing.T) {
@@ -102,373 +42,411 @@ func TestQuintSaveFirstKitReplay(t *testing.T) {
 	if dir == "" {
 		t.Fatal("QUINT_MBT_KIT_TRACES is empty")
 	}
+	replayQuintCorpus(t, dir, false, quintReplayReports{
+		failures:  os.Getenv("QUINT_MBT_KIT_FAILURES"),
+		completed: os.Getenv("QUINT_MBT_KIT_COMPLETED"),
+	})
+}
+
+type quintReplayReports struct {
+	failures  string
+	completed string
+}
+
+type quintReplayFailure struct {
+	Trace string `json:"trace"`
+	Check string `json:"check"`
+	Step  int    `json:"step"`
+}
+
+func replayQuintCorpus(t *testing.T, dir string, offline bool, reports quintReplayReports) {
+	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("read Kit corpus %q: %v", dir, err)
+		t.Fatalf("read replay corpus %q: %v", dir, err)
 	}
-	failedPath := os.Getenv("QUINT_MBT_KIT_FAILED")
-	found := false
+	var names []string
 	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".itf.json") {
-			continue
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".itf.json") {
+			names = append(names, entry.Name())
 		}
-		found = true
+	}
+	if len(names) == 0 {
+		t.Fatalf("replay corpus %q has no *.itf.json traces", dir)
+	}
+	if offline || reports.completed != "" {
+		for name := range quintReplayFixtures {
+			if !offline {
+				name = "regression_" + name
+			}
+			if !slices.Contains(names, name) {
+				t.Errorf("replay corpus %q is missing %q", dir, name)
+			}
+		}
+	}
+	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(dir, name)
-			steps, err := readQuintKitTrace(path)
+			raw, err := os.ReadFile(path)
 			if err != nil {
-				t.Fatalf("read Kit trace %q: %v", path, err)
+				t.Fatalf("read replay trace %q: %v", path, err)
 			}
-			mismatch := false
-			if failedPath != "" {
-				t.Cleanup(func() {
-					if mismatch {
-						if err := appendQuintKitFailure(failedPath, name); err != nil {
-							t.Errorf("append Kit failure %q to %q: %v", name, failedPath, err)
-						}
+			var requiredActions []string
+			switch {
+			case offline:
+				requiredActions = quintReplayFixtures[name]
+			case reports.completed != "":
+				// Kit singleton diagnostics may replay prefixes of these fixtures.
+				if basename, ok := strings.CutPrefix(name, "regression_"); ok {
+					requiredActions = quintReplayFixtures[basename]
+				}
+			}
+			driver, err := replayQuintTrace(t, raw, requiredActions)
+			if err != nil {
+				failure, err := quintReplayOutcome(name, driver, err)
+				if reports.failures != "" && failure != nil {
+					if reportErr := appendQuintReplayFailure(reports.failures, *failure); reportErr != nil {
+						t.Errorf("report replay failure for %q: %v", name, reportErr)
 					}
-				})
+				}
+				t.Fatalf("replay trace %q: %v", path, err)
 			}
-			replayQuintTrace(quintReplayOracle{T: t, onMismatch: func(string, ...any) { mismatch = true }}, steps)
+			if reports.completed != "" {
+				if err := appendQuintReplayLine(reports.completed, []byte(name+"\n")); err != nil {
+					t.Fatalf("report completed replay for %q: %v", name, err)
+				}
+			}
 		})
-	}
-	if !found {
-		t.Fatalf("Kit corpus %q has no *.itf.json traces", dir)
 	}
 }
 
-func appendQuintKitFailure(path, name string) error {
+func replayQuintTrace(t *testing.T, raw []byte, requiredActions []string) (*quintReplayDriver, error) {
+	var driver *quintReplayDriver
+	defer func() {
+		if driver != nil && driver.child != nil {
+			driver.child.stop()
+		}
+	}()
+	err := quintconnect.Replay([][]byte{raw}, func() quintconnect.Driver {
+		driver = &quintReplayDriver{ctx: t.Context(), dir: t.TempDir(), step: -1, requiredActions: requiredActions}
+		return driver
+	}, quintconnect.Config{
+		StatePath: []string{"state"},
+		Observe:   []string{"recorded", "toastCount"},
+	})
+	if err == nil {
+		next := driver.step + 1
+		if next < len(requiredActions) {
+			err = fmt.Errorf("missing required action %q at step %d", requiredActions[next], next)
+		}
+	}
+	return driver, err
+}
+
+func quintReplayOutcome(name string, driver *quintReplayDriver, err error) (*quintReplayFailure, error) {
+	var model *quintconnect.MismatchError
+	var native *quintNativeMismatch
+	switch {
+	case errors.As(err, &model):
+		return &quintReplayFailure{Trace: name, Check: driver.action + "." + model.Field, Step: model.Step}, fmt.Errorf("%s: %w", driver.action, err)
+	case errors.As(err, &native):
+		return &quintReplayFailure{Trace: name, Check: driver.action + "." + native.field, Step: driver.step}, err
+	default:
+		return nil, err
+	}
+}
+
+func appendQuintReplayFailure(path string, failure quintReplayFailure) error {
+	raw, err := json.Marshal(failure)
+	if err != nil {
+		return err
+	}
+	return appendQuintReplayLine(path, append(raw, '\n'))
+}
+
+func appendQuintReplayLine(path string, line []byte) error {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(file, name)
+	_, err = file.Write(line)
 	return errors.Join(err, file.Close())
 }
 
-func readQuintKitTrace(path string) ([]quintReplayStep, error) {
-	type bigint struct {
-		Value string `json:"#bigint"`
+type quintNativeMismatch struct {
+	field    string
+	actual   any
+	expected any
+}
+
+func (m *quintNativeMismatch) Error() string {
+	return fmt.Sprintf("%s = %v, want %v", m.field, m.actual, m.expected)
+}
+
+type quintReplayPhase string
+
+const (
+	quintReplayIdle   quintReplayPhase = "idle"
+	quintReplayLocked quintReplayPhase = "locked"
+	quintReplaySaved  quintReplayPhase = "saved"
+	quintReplayShown  quintReplayPhase = "shown"
+)
+
+type quintReplayDriver struct {
+	ctx             context.Context
+	dir             string
+	step            int
+	action          string
+	requiredActions []string
+	active          int64
+	used            [2]bool
+	phase           quintReplayPhase
+	child           *quintReplayChild
+	toastCount      int64
+}
+
+func (d *quintReplayDriver) Step(action string, picks map[string]quintconnect.Value) error {
+	d.step++
+	d.action = action
+	if len(d.requiredActions) > 0 {
+		if d.step >= len(d.requiredActions) {
+			return fmt.Errorf("unexpected fixture action %q after final required action", action)
+		}
+		if want := d.requiredActions[d.step]; action != want {
+			return fmt.Errorf("fixture action %q, want %q", action, want)
+		}
 	}
-	var trace struct {
-		States []struct {
-			Action string `json:"mbt::actionTaken"`
-			Picks  struct {
-				Who struct {
-					Tag   string `json:"tag"`
-					Value bigint `json:"value"`
-				} `json:"who"`
-			} `json:"mbt::nondetPicks"`
-			State struct {
-				Recorded   *bool  `json:"recorded"`
-				ToastCount bigint `json:"toastCount"`
-			} `json:"state"`
-		} `json:"states"`
+	if err := d.apply(action, picks); err != nil {
+		return fmt.Errorf("%s: %w", action, err)
 	}
-	raw, err := os.ReadFile(path)
+	return nil
+}
+
+func (d *quintReplayDriver) apply(action string, picks map[string]quintconnect.Value) error {
+	if d.step == 0 {
+		if action != "replayInit" || len(picks) != 0 {
+			return fmt.Errorf("expected replayInit with no picks, got %s with %v", action, picks)
+		}
+		d.phase = quintReplayIdle
+		return nil
+	}
+	pick, ok := picks["who"]
+	if !ok || len(picks) != 1 {
+		return fmt.Errorf("expected only the recorded who pick, got %v", picks)
+	}
+	who, err := pick.AsInt64()
+	if err != nil || who < 0 || who >= int64(len(d.used)) {
+		return fmt.Errorf("expected who to be 0 or 1, got %s", pick)
+	}
+
+	var before, after quintReplayPhase
+	var run func() error
+	switch action {
+	case "acquire":
+		before, after, run = quintReplayIdle, quintReplayLocked, d.acquire
+	case "save":
+		before, after, run = quintReplayLocked, quintReplaySaved, d.save
+	case "saveFailed":
+		before, after, run = quintReplayLocked, quintReplayIdle, d.saveFailed
+	case "skipRecorded":
+		before, after, run = quintReplayLocked, quintReplayIdle, d.skipRecorded
+	case "showToast":
+		before, after, run = quintReplaySaved, quintReplayShown, d.showToast
+	case "release":
+		before, after, run = quintReplayShown, quintReplayIdle, d.release
+	case "crashAfterSave":
+		before, after, run = quintReplaySaved, quintReplayIdle, d.crashAfterSave
+	default:
+		return fmt.Errorf("unsupported replay action %q", action)
+	}
+	if d.phase != before {
+		return fmt.Errorf("expected invocation phase %s, got %s", before, d.phase)
+	}
+	if action == "acquire" {
+		if d.used[who] {
+			return fmt.Errorf("actor %d has already acquired", who)
+		}
+		d.active, d.used[who] = who, true
+	} else if who != d.active {
+		return fmt.Errorf("expected active actor %d, got %d", d.active, who)
+	}
+	if err := run(); err != nil {
+		return err
+	}
+	d.phase = after
+	return nil
+}
+
+func (d *quintReplayDriver) Observe() (map[string]quintconnect.Value, error) {
+	recorded, err := d.recorded()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", d.action, err)
 	}
-	if err := json.Unmarshal(raw, &trace); err != nil {
-		return nil, fmt.Errorf("decode ITF: %w", err)
-	}
-	steps := make([]quintReplayStep, len(trace.States))
-	for i, state := range trace.States {
-		step := &steps[i]
-		step.Action = state.Action
-		switch step.Action {
-		case "replayInit":
-			step.Action = "init"
-		case "crashAfterSave":
-			step.Action = "crash"
-		}
-		who := state.Picks.Who
-		switch who.Tag {
-		case "None":
-			if i != 0 {
-				return nil, fmt.Errorf("step %d (%s): expected Some actor, got None", i, step.Action)
-			}
-		case "Some":
-			actor, err := strconv.Atoi(who.Value.Value)
-			if err != nil {
-				return nil, fmt.Errorf("step %d (%s): decode actor #bigint: %w", i, step.Action, err)
-			}
-			step.Actor = &actor
-		default:
-			return nil, fmt.Errorf("step %d (%s): invalid actor tag %q", i, step.Action, who.Tag)
-		}
-		count, err := strconv.Atoi(state.State.ToastCount.Value)
-		if err != nil {
-			return nil, fmt.Errorf("step %d (%s): decode toastCount #bigint: %w", i, step.Action, err)
-		}
-		step.Recorded = state.State.Recorded
-		step.ToastCount = &count
-	}
-	return steps, nil
+	return map[string]quintconnect.Value{
+		"recorded":   quintconnect.Bool(recorded),
+		"toastCount": quintconnect.Int64(d.toastCount),
+	}, nil
 }
 
-func replayQuintTrace(o quintReplayOracle, steps []quintReplayStep) {
-	o.Helper()
-	// Validate the entire trace before any native assertions can report a mismatch.
-	invocations, err := planQuintReplay(steps)
+func (d *quintReplayDriver) recorded() (bool, error) {
+	raw, err := os.ReadFile(stateFilePathIn(d.dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		o.Fatalf("invalid replay trace: %v", err)
+		return false, fmt.Errorf("read persisted state: %w", err)
 	}
-	dir := o.TempDir()
-	count := 0
-	assertQuintReplaySnapshot(o, dir, 0, steps[0], count)
-	for _, invocation := range invocations {
-		replayQuintInvocation(o, dir, invocation.start, steps[invocation.start:invocation.end], invocation.kind, &count)
+	var state struct {
+		FiveHour *struct {
+			ResetsAt       int64  `json:"resetsAt"`
+			NotifiedBucket string `json:"notifiedBucket"`
+		} `json:"fiveHour"`
 	}
+	decodeErr := json.Unmarshal(raw, &state)
+	if decodeErr != nil || state.FiveHour == nil || state.FiveHour.ResetsAt != quintReplayReset || state.FiveHour.NotifiedBucket != strconv.Itoa(quintReplayBucket) {
+		actual := fmt.Sprintf("%q", raw)
+		if decodeErr != nil {
+			actual += fmt.Sprintf(" (%v)", decodeErr)
+		}
+		return false, &quintNativeMismatch{
+			field:    "persistedState",
+			actual:   actual,
+			expected: fmt.Sprintf("fiveHour with resetsAt %d and notifiedBucket %q", quintReplayReset, strconv.Itoa(quintReplayBucket)),
+		}
+	}
+	return true, nil
 }
 
-func planQuintReplay(steps []quintReplayStep) ([]quintReplayInvocation, error) {
-	if len(steps) == 0 || steps[0].Action != "init" || steps[0].Actor != nil {
-		return nil, errors.New("step 0: expected init with no actor")
-	}
-	for i, step := range steps {
-		if step.Recorded == nil || step.ToastCount == nil {
-			return nil, fmt.Errorf("step %d (%s): missing recorded or toastCount snapshot", i, step.Action)
-		}
-	}
-	var invocations []quintReplayInvocation
-	for start := 1; start < len(steps); {
-		end := start + 1
-		for end < len(steps) && steps[end].Action != "acquire" {
-			end++
-		}
-		first := steps[start]
-		if first.Action != "acquire" || first.Actor == nil {
-			return nil, fmt.Errorf("step %d (%s): expected acquire with an actor", start, first.Action)
-		}
-		for i, step := range steps[start+1 : end] {
-			if step.Actor == nil || *step.Actor != *first.Actor {
-				return nil, fmt.Errorf("step %d (%s): expected actor %d from step %d (acquire)", start+i+1, step.Action, *first.Actor, start)
-			}
-		}
-		kind, ok := quintReplayKind(steps[start:end], end == len(steps))
-		if !ok {
-			actions := make([]string, 0, end-start)
-			for _, step := range steps[start:end] {
-				actions = append(actions, step.Action)
-			}
-			return nil, fmt.Errorf("steps %d–%d: unsupported invocation %q", start, end-1, actions)
-		}
-		invocations = append(invocations, quintReplayInvocation{start: start, end: end, kind: kind})
-		start = end
-	}
-	return invocations, nil
-}
-
-func quintReplayKind(steps []quintReplayStep, final bool) (quintReplayInvocationKind, bool) {
-	switch len(steps) {
-	case 1:
-		return quintReplayAcquireOnly, final
-	case 2:
-		switch steps[1].Action {
-		case "saveFailed":
-			return quintReplaySaveFailed, true
-		case "skipRecorded":
-			return quintReplaySkipRecorded, true
-		case "save":
-			return quintReplaySaveOnly, final
-		}
-	case 3:
-		if steps[1].Action == "save" {
-			switch steps[2].Action {
-			case "crash":
-				return quintReplayCrash, true
-			case "showToast":
-				return quintReplayToast, final
-			}
-		}
-	case 4:
-		if steps[1].Action == "save" && steps[2].Action == "showToast" && steps[3].Action == "release" {
-			return quintReplayToast, true
-		}
-	}
-	return 0, false
-}
-
-func replayQuintInvocation(o quintReplayOracle, dir string, start int, steps []quintReplayStep, kind quintReplayInvocationKind, count *int) {
-	o.Helper()
-	last := steps[len(steps)-1]
-	lastIndex := start + len(steps) - 1
-	switch kind {
-	case quintReplayAcquireOnly:
-		probeQuintAcquirePrefix(o, dir, start, last, *count)
-		return
-	case quintReplaySaveOnly:
-		// Observe the save without requiring or counting a later notification.
-		observedSave := false
-		runQuintReplay(dir, func(_, _ string) bool {
-			assertQuintReplaySnapshot(o, dir, lastIndex, last, *count)
-			observedSave = true
-			return true
-		})
-		if !observedSave {
-			assertQuintReplaySnapshot(o, dir, lastIndex, last, *count)
-		}
-		return
-	case quintReplayCrash:
-		runQuintCrashChild(o, dir, lastIndex, last.Action)
-		assertQuintReplaySnapshot(o, dir, lastIndex, last, *count)
-		assertQuintReplayLock(o, dir, lastIndex, false)
-		return
-	}
-
-	path := stateFilePathIn(dir)
-	if kind == quintReplaySaveFailed {
-		if err := os.Mkdir(path, 0o700); err != nil {
-			o.Fatalf("step %d (%s): block state save: %v", lastIndex, last.Action, err)
-		}
-	}
-	toastPrefix := kind == quintReplayToast && last.Action == "showToast"
-	runQuintReplay(dir, func(_, _ string) bool {
-		if kind == quintReplayToast {
-			assertQuintReplaySnapshot(o, dir, start+1, steps[1], *count)
-			assertQuintReplayLock(o, dir, start+2, true)
-			(*count)++
-			assertQuintReplayCount(o, start+2, steps[2], *count)
-		} else {
-			(*count)++
-			if kind == quintReplaySaveFailed {
-				o.mismatchf("step %d (%s): unexpected notification before successful save: toastCount = %d, want %d", lastIndex, last.Action, *count, *last.ToastCount)
-			} else {
-				o.mismatchf("step %d (%s): unexpected notification: toastCount = %d, want %d", lastIndex, last.Action, *count, *last.ToastCount)
-			}
-		}
-		return true
-	})
-	if toastPrefix {
-		// Check the count even if the callback never ran. Release is not modeled here.
-		assertQuintReplayCount(o, lastIndex, last, *count)
-		return
-	}
-	if kind == quintReplaySaveFailed {
-		// Only remove the blocker directory; do not erase a file written by Go.
-		info, err := os.Stat(path)
-		if os.IsNotExist(err) || (err == nil && !info.IsDir()) {
-			o.fatalMismatchf("step %d (%s): state save blocker = %v (stat error: %v), want directory", lastIndex, last.Action, info, err)
-		}
-		if err != nil {
-			o.Fatalf("step %d (%s): stat state save blocker: %v", lastIndex, last.Action, err)
-		}
-		if err := os.Remove(path); err != nil {
-			o.Fatalf("step %d (%s): remove state save blocker: %v", lastIndex, last.Action, err)
-		}
-	}
-	assertQuintReplaySnapshot(o, dir, lastIndex, last, *count)
-	assertQuintReplayLock(o, dir, lastIndex, false)
-}
-
-func probeQuintAcquirePrefix(o quintReplayOracle, dir string, index int, step quintReplayStep, count int) {
-	o.Helper()
-	release, ok := acquireLock(dir)
+func (d *quintReplayDriver) acquire() error {
+	// Probe the actual acquire/release pair, without transferring the lock to
+	// the later native invocation or claiming to interleave native runs.
+	release, ok := acquireLock(d.dir)
 	if !ok {
-		o.fatalMismatchf("step %d (%s): acquireLock = false, want true", index, step.Action)
+		return &quintNativeMismatch{field: "acquireLock", actual: false, expected: true}
 	}
 	defer release()
-	assertQuintReplayLock(o, dir, index, true)
-	assertQuintReplaySnapshot(o, dir, index, step, count)
+	return d.checkLock(true)
+}
+
+func (d *quintReplayDriver) save() error {
+	child, err := startQuintReplayChild(d.ctx, d.dir)
+	if err != nil {
+		return err
+	}
+	d.child = child
+	paused, err := child.awaitCallback()
+	if !paused && err == nil {
+		// A clean run without a callback still has a persisted-state comparison
+		// now. Only showToast can require a notification request.
+		d.child = nil
+	}
+	return err
+}
+
+func (d *quintReplayDriver) showToast() error {
+	if d.child == nil {
+		return nil
+	}
+	if err := d.checkLock(true); err != nil {
+		return err
+	}
+	count, err := d.child.show()
+	d.toastCount += count
+	return err
+}
+
+func (d *quintReplayDriver) crashAfterSave() error {
+	if d.child == nil {
+		return &quintNativeMismatch{field: "callbackPaused", actual: false, expected: true}
+	}
+	if err := d.checkLock(true); err != nil {
+		return err
+	}
+	err := d.child.crash()
+	d.child = nil
+	if err != nil {
+		return err
+	}
+	return d.checkLock(false)
+}
+
+func (d *quintReplayDriver) saveFailed() error {
+	path := stateFilePathIn(d.dir)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		return fmt.Errorf("block state save: %w", err)
+	}
+	blocker, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open original state blocker: %w", err)
+	}
+	// Stat the open handle to capture its identity even on Windows, then
+	// close it so the handle cannot affect the native save attempt.
+	before, statErr := blocker.Stat()
+	if err := errors.Join(statErr, blocker.Close()); err != nil {
+		return fmt.Errorf("read original state blocker identity: %w", err)
+	}
+	d.runCountingNotifications()
+	after, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return &quintNativeMismatch{field: "stateBlocker", actual: "missing", expected: "original directory"}
+	case err != nil:
+		return fmt.Errorf("stat state blocker after save: %w", err)
+	case !after.IsDir() || !os.SameFile(before, after):
+		return &quintNativeMismatch{field: "stateBlocker", actual: "replaced", expected: "original directory"}
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("remove state blocker: %w", err)
+	}
+	return d.checkLock(false)
+}
+
+func (d *quintReplayDriver) skipRecorded() error {
+	d.runCountingNotifications()
+	return d.checkLock(false)
+}
+
+func (d *quintReplayDriver) runCountingNotifications() {
+	runQuintReplay(d.dir, func(_, _ string) bool {
+		d.toastCount++
+		return true
+	})
 }
 
 func runQuintReplay(dir string, notify ShowNotificationFn) {
 	RunRateLimitCheckWithThresholdsIn(dir, quintReplayInput, quintReplayNow, []int{quintReplayBucket}, notify, "")
 }
 
-func assertQuintReplaySnapshot(o quintReplayOracle, dir string, index int, step quintReplayStep, count int) {
-	o.Helper()
-	raw, err := os.ReadFile(stateFilePathIn(dir))
-	if err != nil && !os.IsNotExist(err) {
-		o.Fatalf("step %d (%s): read persisted state: %v", index, step.Action, err)
+func (d *quintReplayDriver) release() error {
+	if err := d.checkLock(false); err != nil {
+		return err
 	}
-	recorded := err == nil
-	if recorded {
-		var state struct {
-			FiveHour *struct {
-				ResetsAt       int64  `json:"resetsAt"`
-				NotifiedBucket string `json:"notifiedBucket"`
-			} `json:"fiveHour"`
-		}
-		if err := json.Unmarshal(raw, &state); err != nil {
-			o.fatalMismatchf("step %d (%s): decode persisted state: %v", index, step.Action, err)
-		}
-		if state.FiveHour == nil || state.FiveHour.ResetsAt != quintReplayReset || state.FiveHour.NotifiedBucket != "30" {
-			o.fatalMismatchf("step %d (%s): persisted fiveHour = %+v, want reset %d and bucket %d", index, step.Action, state.FiveHour, quintReplayReset, quintReplayBucket)
-		}
+	if d.child == nil {
+		return nil
 	}
-	if recorded != *step.Recorded {
-		o.fatalMismatchf("step %d (%s): recorded = %t, want %t", index, step.Action, recorded, *step.Recorded)
-	}
-	assertQuintReplayCount(o, index, step, count)
+	err := d.child.finish()
+	d.child = nil
+	return err
 }
 
-func assertQuintReplayCount(o quintReplayOracle, index int, step quintReplayStep, count int) {
-	o.Helper()
-	if count != *step.ToastCount {
-		o.fatalMismatchf("step %d (%s): toastCount = %d, want %d", index, step.Action, count, *step.ToastCount)
-	}
-}
-
-func runQuintCrashChild(o quintReplayOracle, dir string, index int, action string) {
-	o.Helper()
-	binary, err := os.Executable()
-	if err != nil {
-		o.Fatalf("step %d (%s): locate test binary: %v", index, action, err)
-	}
-	cmd := exec.CommandContext(o.Context(), binary, "-test.run=^TestQuintSaveFirstReplayCrashChild$", "--", dir, strconv.Itoa(index))
-	output, err := cmd.CombinedOutput()
-	if exit, ok := err.(*exec.ExitError); ok {
-		switch exit.ExitCode() {
-		case quintReplayExitCode:
-			return
-		case quintReplayMismatchExitCode:
-			o.fatalMismatchf("step %d (%s): post-save child mismatch: %s", index, action, output)
-		}
-	}
-	o.Fatalf("step %d (%s): got child result %v, want exit code %d; output: %s", index, action, err, quintReplayExitCode, output)
-}
-
-func TestQuintSaveFirstReplayCrashChild(t *testing.T) {
-	args := os.Args
-	if len(args) != 5 || args[1] != "-test.run=^TestQuintSaveFirstReplayCrashChild$" || args[2] != "--" || args[3] == "" {
-		t.Skip("child test needs an explicit replay state directory")
-	}
-	index, err := strconv.Atoi(args[4])
-	if err != nil {
-		t.Fatalf("parse child replay step: %v", err)
-	}
-	o := quintReplayOracle{T: t, onMismatch: func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, format+"\n", args...)
-		os.Exit(quintReplayMismatchExitCode)
-	}}
-	runQuintReplay(args[3], func(_, _ string) bool {
-		assertQuintReplayLock(o, args[3], index, true)
-		os.Exit(quintReplayExitCode)
-		return false // os.Exit does not return.
-	})
-	o.fatalMismatchf("step %d: child reached no notification callback, want post-save callback before the request", index)
-}
-
-func assertQuintReplayLock(o quintReplayOracle, dir string, index int, wantHeld bool) {
-	o.Helper()
-	lock, err := os.OpenFile(lockFilePathIn(dir), os.O_RDWR, 0)
-	if os.IsNotExist(err) {
-		o.fatalMismatchf("step %d: replay lock is missing, want lock file with held = %t", index, wantHeld)
+func (d *quintReplayDriver) checkLock(wantHeld bool) error {
+	lock, err := os.OpenFile(lockFilePathIn(d.dir), os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return &quintNativeMismatch{field: "lockHeld", actual: "lock file missing", expected: wantHeld}
 	}
 	if err != nil {
-		o.Fatalf("step %d: open replay lock: %v", index, err)
+		return fmt.Errorf("open replay lock: %w", err)
 	}
 	probeErr := fsutil.LockExclusive(lock, false)
 	if err := lock.Close(); err != nil {
-		o.Fatalf("step %d: close replay lock: %v", index, errors.Join(probeErr, err))
+		return fmt.Errorf("close replay lock: %w", errors.Join(probeErr, err))
 	}
-	if probeErr != nil && !errors.Is(probeErr, fsutil.ErrLockBusy) {
-		o.Fatalf("step %d: probe replay lock: %v", index, probeErr)
+	held := errors.Is(probeErr, fsutil.ErrLockBusy)
+	if probeErr != nil && !held {
+		return fmt.Errorf("probe replay lock: %w", probeErr)
 	}
-	if held := errors.Is(probeErr, fsutil.ErrLockBusy); held != wantHeld {
-		o.fatalMismatchf("step %d: flock probe = %v, want held = %t", index, probeErr, wantHeld)
+	if held != wantHeld {
+		return &quintNativeMismatch{field: "lockHeld", actual: held, expected: wantHeld}
 	}
+	return nil
 }
