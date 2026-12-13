@@ -151,6 +151,133 @@ func TestRunSetup_StatuslineCommandRoot(t *testing.T) {
 	}
 }
 
+func TestRunSetup_WindowsWritesAPPDATAConfig(t *testing.T) {
+	withBridgeOS(t, "windows")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	appdata := t.TempDir()
+	posix := filepath.Join(home, ".config", "herdr", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(posix), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const posixBody = "posix-must-stay\n"
+	if err := os.WriteFile(posix, []byte(posixBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	herdrBin := filepath.Join(t.TempDir(), "herdr.exe")
+	if err := os.WriteFile(herdrBin, []byte("not-run"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report := RunSetup(SetupOptions{
+		WriteToast: true,
+		Env: map[string]string{
+			"APPDATA":        appdata,
+			"HOME":           home,
+			"HERDR_BIN_PATH": herdrBin,
+		},
+	})
+	wantConfig := filepath.Join(appdata, "herdr", "config.toml")
+	wantPlugin := filepath.Join(appdata, "herdr", "plugins", "config", "usagebar")
+	if !report.ToastWrote {
+		t.Fatalf("toast was not written: %s", strings.Join(report.Lines, "\n"))
+	}
+	text, err := os.ReadFile(wantConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(text), "[ui.toast]") || !strings.Contains(string(text), `delivery = "herdr"`) {
+		t.Fatalf("windows config = %s", text)
+	}
+	if got, err := os.ReadFile(posix); err != nil || string(got) != posixBody {
+		t.Fatalf("POSIX config was touched: %q %v", got, err)
+	}
+	joined := strings.Join(report.Lines, "\n")
+	if !strings.Contains(joined, wantConfig) {
+		t.Fatalf("setup report does not name %s\n%s", wantConfig, joined)
+	}
+	if _, err := os.Stat(PluginConfigPath(wantPlugin)); err != nil {
+		t.Fatalf("plugin config not seeded at Windows default: %v", err)
+	}
+
+	explicit := filepath.Join(t.TempDir(), "custom.toml")
+	explicitReport := RunSetup(SetupOptions{
+		WriteToast: true,
+		Env: map[string]string{
+			"APPDATA":                 appdata,
+			"HERDR_CONFIG_PATH":       explicit,
+			"HERDR_PLUGIN_CONFIG_DIR": wantPlugin,
+			"HERDR_BIN_PATH":          herdrBin,
+		},
+	})
+	if !explicitReport.ToastWrote {
+		t.Fatal("expected toast write to HERDR_CONFIG_PATH")
+	}
+	if _, err := os.Stat(explicit); err != nil {
+		t.Fatal(err)
+	}
+	appdataConfig, err := os.ReadFile(wantConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(appdataConfig) != string(text) {
+		t.Fatal("HERDR_CONFIG_PATH write also changed the APPDATA config")
+	}
+}
+
+func TestRunSetup_PluginActionRejectsRelativeNativeConfigPath(t *testing.T) {
+	checkout := t.TempDir()
+	t.Chdir(checkout)
+	pluginDir := t.TempDir()
+	report := RunSetup(SetupOptions{
+		WriteToast: true,
+		Env: map[string]string{
+			"HERDR_PLUGIN_ACTION_ID":  "enable-toast",
+			"HERDR_CONFIG_PATH":       "custom.toml",
+			"HERDR_PLUGIN_CONFIG_DIR": pluginDir,
+			"HERDR_PLUGIN_ROOT":       "/tmp/plugin-root",
+		},
+	})
+	if report.ToastWrote {
+		t.Fatal("ToastWrote")
+	}
+	if !report.PluginConfigSeeded {
+		t.Fatal("plugin config was not seeded")
+	}
+	if _, err := os.Stat(filepath.Join(checkout, "custom.toml")); !os.IsNotExist(err) {
+		t.Fatalf("checkout custom.toml err=%v", err)
+	}
+	text := strings.Join(report.Lines, "\n")
+	if strings.Contains(text, "appended toast config") || strings.Contains(text, "Paste into custom.toml") || strings.Contains(text, "Herdr config: custom.toml") {
+		t.Fatalf("relative path presented as a target:\n%s", text)
+	}
+	if !strings.Contains(text, "Set an absolute HERDR_CONFIG_PATH on the Herdr server") {
+		t.Fatalf("missing diagnostic:\n%s", text)
+	}
+	if !strings.Contains(text, "statusLine") {
+		t.Fatalf("missing statusLine report:\n%s", text)
+	}
+
+	absConfig := filepath.Join(t.TempDir(), "custom.toml")
+	absReport := RunSetup(SetupOptions{
+		WriteToast: true,
+		Env: map[string]string{
+			"HERDR_PLUGIN_ACTION_ID":  "enable-toast",
+			"HERDR_CONFIG_PATH":       absConfig,
+			"HERDR_PLUGIN_CONFIG_DIR": t.TempDir(),
+		},
+	})
+	if !absReport.ToastWrote {
+		t.Fatalf("absolute native override was not written:\n%s", strings.Join(absReport.Lines, "\n"))
+	}
+	if _, err := os.Stat(absConfig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(checkout, "custom.toml")); !os.IsNotExist(err) {
+		t.Fatalf("absolute write created checkout custom.toml: %v", err)
+	}
+}
+
 func TestEnvFromOS_SplitsOnFirstEquals(t *testing.T) {
 	t.Setenv("USAGEBAR_SETUP_TEST_KV", "a=b=c")
 	if got := envFromOS()["USAGEBAR_SETUP_TEST_KV"]; got != "a=b=c" {
