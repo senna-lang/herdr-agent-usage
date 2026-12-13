@@ -37,19 +37,26 @@ func openCodeGoStatePath(dbPath string) string {
 	return filepath.Join(dir, "opencode-go-db-"+hex.EncodeToString(sum[:8])+".json")
 }
 
-// statOpenCodeDBFingerprint stats the database and its -wal file. A missing
-// -wal file (rollback journal, or removed at the last connection's close)
-// counts as size and time zero.
+// statOpenCodeDBFingerprint stats the main database once, then its -wal file.
+// ENOENT of the main file is returned. A missing -wal file is HasWAL false.
+// Any other WAL error is returned so the caller skips the cache and still
+// tries SQLite.
 func statOpenCodeDBFingerprint(dbPath string) (openCodeDBFingerprint, error) {
 	db, err := os.Stat(dbPath)
 	if err != nil {
 		return openCodeDBFingerprint{}, err
 	}
 	fingerprint := openCodeDBFingerprint{DBSize: db.Size(), DBModNs: db.ModTime().UnixNano()}
-	if wal, err := os.Stat(dbPath + "-wal"); err == nil {
-		fingerprint.WALSize = wal.Size()
-		fingerprint.WALModNs = wal.ModTime().UnixNano()
+	wal, err := os.Stat(dbPath + "-wal")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fingerprint, nil
+		}
+		return openCodeDBFingerprint{}, err
 	}
+	fingerprint.HasWAL = true
+	fingerprint.WALSize = wal.Size()
+	fingerprint.WALModNs = wal.ModTime().UnixNano()
 	return fingerprint, nil
 }
 
@@ -63,8 +70,13 @@ func loadOpenCodeGoState(dbPath string) (state openCodeGoState, ok bool) {
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return openCodeGoState{}, false
 	}
-	if state.DBPath != openCodeGoStateKey(dbPath) {
+	if state.Version != openCodeGoStateVersion || state.DBPath != openCodeGoStateKey(dbPath) || state.Events == nil || !filepath.IsAbs(state.DBPath) {
 		return openCodeGoState{}, false
+	}
+	for _, event := range state.Events {
+		if !isFiniteF(event.CostUSD) || event.CostUSD < 0 {
+			return openCodeGoState{}, false
+		}
 	}
 	return state, true
 }
@@ -72,6 +84,7 @@ func loadOpenCodeGoState(dbPath string) (state openCodeGoState, ok bool) {
 // saveOpenCodeGoState records the state of dbPath (best-effort: a failed
 // write only means the next refresh reads the database again).
 func saveOpenCodeGoState(dbPath string, state openCodeGoState) {
+	state.Version = openCodeGoStateVersion
 	state.DBPath = openCodeGoStateKey(dbPath)
 	raw, err := json.Marshal(state)
 	if err != nil {

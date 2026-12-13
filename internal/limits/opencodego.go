@@ -193,35 +193,22 @@ func resetsAtFromResetInSec(nowMs int64, resetInSec int64) *int64 {
 	return &v
 }
 
-// ProviderLimitsFromGoCostEvents builds limits from local cost events, with
-// the month anchored at the earliest of them.
+// ProviderLimitsFromGoCostEvents builds limits from local cost events.
 func ProviderLimitsFromGoCostEvents(events []CostEvent, nowMs int64) ProviderLimits {
-	return providerLimitsFromAnchoredGoCostEvents(events, earliestCostEventMs(events), nowMs)
-}
-
-// earliestCostEventMs is the creation time of the oldest event, nil for none.
-func earliestCostEventMs(events []CostEvent) *int64 {
-	if len(events) == 0 {
-		return nil
-	}
-	min := events[0].CreatedMs
-	for _, e := range events {
-		if e.CreatedMs < min {
-			min = e.CreatedMs
-		}
-	}
-	return &min
-}
-
-// providerLimitsFromAnchoredGoCostEvents builds limits from local cost events
-// with the month anchored at anchorMs, the earliest opencode-go event the
-// database ever held. events only needs to cover the windows at nowMs, so it
-// may lack the anchor event itself.
-func providerLimitsFromAnchoredGoCostEvents(events []CostEvent, anchorMs *int64, nowMs int64) ProviderLimits {
 	fiveStart := nowMs - fiveHourMs
 	weekStart := StartOfUTCWeekMs(nowMs)
 	weekEnd := weekStart + weekMs
-	monthStart, monthEnd := MonthBoundsMs(nowMs, anchorMs)
+	var earliest *int64
+	if len(events) > 0 {
+		min := events[0].CreatedMs
+		for _, e := range events {
+			if e.CreatedMs < min {
+				min = e.CreatedMs
+			}
+		}
+		earliest = &min
+	}
+	monthStart, monthEnd := MonthBoundsMs(nowMs, earliest)
 
 	fiveH := SumCostInWindow(events, fiveStart, nowMs)
 	week := SumCostInWindow(events, weekStart, minI64(weekEnd, nowMs+1))
@@ -347,20 +334,18 @@ func CollectOpenCodeLimits(nowMs int64, dbPath string) ProviderLimits {
 	if dbPath == "" {
 		dbPath = ResolveOpenCodeLimitsDBPath()
 	}
-	if _, err := os.Stat(dbPath); err != nil {
-		note := "db not found: " + dbPath
-		return ProviderLimits{ProviderID: "opencode", Label: "OpenCode", Source: "none", FetchedAtMs: nowMs, Note: &note}
-	}
-	events, anchorMs, err := loadOpenCodeGoCosts(dbPath, nowMs)
+	events, err := loadOpenCodeGoCosts(dbPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			note := "db not found: " + dbPath
+			return ProviderLimits{ProviderID: "opencode", Label: "OpenCode", Source: "none", FetchedAtMs: nowMs, Note: &note}
+		}
 		note := "db read failed: " + err.Error()
 		return ProviderLimits{ProviderID: "opencode", Label: "OpenCode", Source: dbPath, FetchedAtMs: nowMs, Note: &note}
 	}
-	// The anchor is the earliest cost the database ever held, so a nil
-	// anchor means it holds none; recent events may legitimately be empty.
-	if anchorMs == nil {
+	if len(events) == 0 {
 		note := "no opencode-go assistant costs in local db"
 		return ProviderLimits{ProviderID: "opencode", Label: "OpenCode", Source: dbPath, FetchedAtMs: nowMs, Note: &note}
 	}
-	return providerLimitsFromAnchoredGoCostEvents(events, anchorMs, nowMs)
+	return ProviderLimitsFromGoCostEvents(events, nowMs)
 }

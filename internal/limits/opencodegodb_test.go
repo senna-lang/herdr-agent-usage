@@ -1,9 +1,12 @@
 /**
- * The bounded opencode-go scan against the unbounded reader it replaced.
+ * The opencode-go collector against the legacy reader it must agree with.
  *
  * Every scenario polls CollectOpenCodeLimits at several moments, in order and
  * with one state directory, and compares each result field by field with what
- * the unbounded reader computes from the same database at the same moment.
+ * the legacy reader computes from the same database at the same moment.
+ * Saved history is reused only when it is the complete event history of the
+ * current database; an idle main database and WAL must not hide a stale or
+ * partial read.
  */
 package limits
 
@@ -15,14 +18,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 )
 
 // openCodeGoSchema is the message and part schema of a current opencode.db
-// (foreign keys and the session table left out), with the indexes the
-// bounded scan relies on.
+// (foreign keys and the session table left out), including its indexes.
 var openCodeGoSchema = []string{
 	`CREATE TABLE message (
 		id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL,
@@ -235,18 +236,18 @@ func assertMatchesLegacy(t *testing.T, dbPath string, nowMs int64) ProviderLimit
 	return got
 }
 
-func TestCollectOpenCodeLimits_BoundedScanMatchesUnboundedReader(t *testing.T) {
+func TestCollectOpenCodeLimits_FullHistoryParityAgainstLegacyReader(t *testing.T) {
 	scenarios := []struct {
 		name  string
 		build func(t *testing.T) string
 		polls []int64
 	}{
 		{
-			// The anchor lies months before the scan bound, on day 31 so that
-			// shorter months clamp it, and the windows at the July poll
+			// The anchor lies months before the current windows, on day 31 so
+			// that shorter months clamp it, and the windows at the July poll
 			// straddle the anchored month start, the UTC week start and the
 			// 5h start by one millisecond each.
-			name: "anchor long before the scan bound",
+			name: "anchor long before the current windows",
 			build: func(t *testing.T) string {
 				f := newOpenCodeGoFixture(t, openCodeGoSchema, "a")
 				f.message("user", "opencode-go", utcMs(2026, 3, 1, 0, 0, 0, 0), nil)
@@ -274,9 +275,8 @@ func TestCollectOpenCodeLimits_BoundedScanMatchesUnboundedReader(t *testing.T) {
 			// Messages without their own cost are billed through their
 			// step-finish parts; a message with a cost ignores its parts.
 			// The month is anchored at 10:01 on the 2nd. The overnight
-			// message starts before that month and more than 31 days before
-			// the 10:00 poll on Aug 2, yet finishes a billed step inside the
-			// month: only the scan margin keeps it in the bounded scan.
+			// message starts before that month and finishes a billed step
+			// inside it. A database with no part table is covered below.
 			name: "costs carried by step-finish parts",
 			build: func(t *testing.T) string {
 				f := newOpenCodeGoFixture(t, openCodeGoSchema, "p")
@@ -315,9 +315,9 @@ func TestCollectOpenCodeLimits_BoundedScanMatchesUnboundedReader(t *testing.T) {
 			polls: []int64{utcMs(2026, 7, 15, 12, 0, 0, 0), utcMs(2026, 9, 15, 12, 0, 0, 0)},
 		},
 		{
-			// Costs exist, but none in any window: the windows read zero
-			// instead of the "no costs" note.
-			name: "costs only before the scan window",
+			// Costs exist, but none in any current window: the windows read
+			// zero instead of the "no costs" note.
+			name: "costs only outside the current windows",
 			build: func(t *testing.T) string {
 				f := newOpenCodeGoFixture(t, openCodeGoSchema, "o")
 				f.goCost(utcMs(2026, 1, 20, 18, 0, 0, 0), 3)
@@ -354,9 +354,9 @@ func TestCollectOpenCodeLimits_BoundedScanMatchesUnboundedReader(t *testing.T) {
 			polls: []int64{utcMs(2026, 7, 15, 12, 0, 0, 0)},
 		},
 	}
-	// An unchanged database is answered from the stored read after the first
-	// poll; a database written before every poll is read through the bounded
-	// query each time. Both must reproduce the unbounded reader.
+	// An unchanged database is answered from the stored complete history after
+	// the first poll; a database written before every poll is read in full
+	// each time. Both must reproduce the legacy reader.
 	modes := []struct {
 		name  string
 		write bool
@@ -397,7 +397,7 @@ func touchOpenCodeDB(t *testing.T, path string) {
 
 // An unchanged database is not opened again: replaced by bytes of the same
 // size and modification time, it can only still be answered from the stored
-// read.
+// complete event history.
 func TestCollectOpenCodeLimits_UnchangedDatabaseIsNotReopened(t *testing.T) {
 	isolateOpenCodeGoLocal(t)
 	f := newOpenCodeGoFixture(t, openCodeGoSchema, "u")
@@ -452,15 +452,17 @@ func TestCollectOpenCodeLimits_WriteToTheWALIsDetected(t *testing.T) {
 		t.Skip("the write reached opencode.db itself; this test needs it confined to the WAL")
 	}
 
-	got := assertMatchesLegacy(t, f.path, nowMs+openCodeGoRereadIntervalMs)
+	// Thirty seconds later is still inside a minute. The next poll must see
+	// the cost that landed in the WAL while the main database stayed put.
+	got := assertMatchesLegacy(t, f.path, nowMs+30_000)
 	if got.Primary == nil || got.Primary.UsedPercentage != 75 {
 		t.Fatalf("the cost written to the WAL ($9 of $12) must count, got %+v", got.Primary)
 	}
 }
 
-// While OpenCode keeps writing, the stored read answers for up to
-// openCodeGoRereadIntervalMs; after that the change is read.
-func TestCollectOpenCodeLimits_ChangingDatabaseIsReadOncePerInterval(t *testing.T) {
+// A change to the main database is visible on the next poll. That poll is
+// thirty seconds after the write, on the synthetic clock, inside a minute.
+func TestCollectOpenCodeLimits_ChangedDatabaseIsReadOnNextPoll(t *testing.T) {
 	isolateOpenCodeGoLocal(t)
 	f := newOpenCodeGoFixture(t, openCodeGoSchema, "c")
 	f.goCost(utcMs(2026, 7, 15, 9, 0, 0, 0), 3)
@@ -470,19 +472,15 @@ func TestCollectOpenCodeLimits_ChangingDatabaseIsReadOncePerInterval(t *testing.
 	f.goCost(nowMs-60_000, 6)
 	touchOpenCodeDB(t, f.path)
 
-	within := CollectOpenCodeLimits(nowMs+openCodeGoRereadIntervalMs-1, f.path)
-	if within.Primary == nil || within.Primary.UsedPercentage != 25 {
-		t.Fatalf("within the interval the stored read ($3 of $12) answers, got %+v", within.Primary)
-	}
-	after := assertMatchesLegacy(t, f.path, nowMs+openCodeGoRereadIntervalMs)
+	after := assertMatchesLegacy(t, f.path, nowMs+30_000)
 	if after.Primary == nil || after.Primary.UsedPercentage != 75 {
-		t.Fatalf("after the interval the new cost ($9 of $12) counts, got %+v", after.Primary)
+		t.Fatalf("on the next poll the new cost ($9 of $12) counts, got %+v", after.Primary)
 	}
 }
 
 // A database that never held an opencode-go cost takes its anchor from the
-// first cost a recent scan finds, and keeps it once that cost has aged out of
-// the scan window.
+// first cost, and keeps it once that cost has aged out of the monthly window.
+// The later poll is the cost-reset parity check against the legacy reader.
 func TestCollectOpenCodeLimits_FirstCostAnchorsALaterMonth(t *testing.T) {
 	isolateOpenCodeGoLocal(t)
 	f := newOpenCodeGoFixture(t, openCodeGoSchema, "f")
@@ -499,7 +497,7 @@ func TestCollectOpenCodeLimits_FirstCostAnchorsALaterMonth(t *testing.T) {
 	}
 }
 
-// A stored anchor belongs to the database it was established on.
+// Re-derive the anchor when the database is replaced or the oldest cost is deleted.
 func TestCollectOpenCodeLimits_AnchorFollowsTheDatabase(t *testing.T) {
 	nowMs := utcMs(2026, 7, 15, 12, 0, 0, 0)
 	laterMs := utcMs(2026, 7, 16, 12, 0, 0, 0)
@@ -523,8 +521,6 @@ func TestCollectOpenCodeLimits_AnchorFollowsTheDatabase(t *testing.T) {
 		assertMatchesLegacy(t, dbPath, laterMs)
 	})
 
-	// Without any cost there is no anchor message whose absence would give
-	// the replacement away; only the oldest message row tells them apart.
 	t.Run("replaced database that held no cost", func(t *testing.T) {
 		isolateOpenCodeGoLocal(t)
 		first := newOpenCodeGoFixture(t, openCodeGoSchema, "e1")
@@ -566,66 +562,66 @@ func renameOver(t *testing.T, from, to string) {
 	}
 }
 
-// queryPlanDetails returns the EXPLAIN QUERY PLAN lines of query.
-func queryPlanDetails(t *testing.T, db *sql.DB, query string, args ...any) []string {
-	t.Helper()
-	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
-	if err != nil {
-		t.Fatalf("explain: %v", err)
-	}
-	defer rows.Close()
-	var details []string
-	for rows.Next() {
-		var id, parent, notUsed int
-		var detail string
-		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
-			t.Fatalf("scan plan row: %v", err)
-		}
-		details = append(details, detail)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read plan: %v", err)
-	}
-	return details
-}
+// The unversioned cache from the previous bounded read stores a partial scan
+// (readAtMs, sinceMs, and events) under the same path key. A matching
+// fingerprint and an idle database must not revive those events when they
+// disagree with the database.
+func TestCollectOpenCodeLimits_OldUnversionedCacheIsIgnored(t *testing.T) {
+	isolateOpenCodeGoLocal(t)
+	f := newOpenCodeGoFixture(t, openCodeGoSchema, "old")
+	oldest := f.message("user", "opencode-go", utcMs(2026, 3, 1, 0, 0, 0, 0), nil)
+	anchor := f.goCost(utcMs(2026, 3, 31, 8, 30, 0, 0), 1)
+	f.goCost(utcMs(2026, 7, 15, 9, 0, 0, 0), 3)
+	f.db.Close()
 
-// The regression this file exists for: the unbounded reader scanned the whole
-// part table. Both bounded queries may only touch message through its
-// time index and rowid, and part through its message index.
-func TestOpenCodeGoCostQueries_ReadThroughIndexes(t *testing.T) {
-	cases := []struct {
-		name          string
-		schema        []string
-		query         string
-		wantPartIndex bool
-	}{
-		{"message and part", openCodeGoSchema, openCodeGoMessageAndPartCostsSQL, true},
-		{"message only", openCodeGoMessageOnlySchema, openCodeGoMessageCostsSQL, false},
+	fp, err := statOpenCodeDBFingerprint(f.path)
+	if err != nil {
+		t.Fatalf("stat fingerprint: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newOpenCodeGoFixture(t, tc.schema, "q")
-			details := queryPlanDetails(t, f.db, tc.query, int64(0))
-			plan := strings.Join(details, "\n")
-			// Allow-list, so an alias cannot hide a full scan: the unbounded
-			// reader's plan read "SCAN message" and "SCAN p".
-			allowedScans := map[string]bool{
-				"SCAN message USING COVERING INDEX message_session_time_created_id_idx": true,
-				"SCAN go_message": true,
-			}
-			for _, d := range details {
-				if strings.HasPrefix(d, "SCAN ") && !allowedScans[d] {
-					t.Fatalf("unexpected full scan %q:\n%s", d, plan)
-				}
-			}
-			// Exactly one rowid lookup: an inlined CTE would fetch and decode
-			// every recent message once per UNION ALL branch.
-			if n := strings.Count(plan, "SEARCH message USING INTEGER PRIMARY KEY"); n != 1 {
-				t.Fatalf("message rows must be fetched by rowid exactly once, got %d:\n%s", n, plan)
-			}
-			if tc.wantPartIndex && !strings.Contains(plan, "SEARCH part USING INDEX part_message_id_id_idx") {
-				t.Fatalf("parts must be looked up by message id:\n%s", plan)
-			}
-		})
+	nowMs := utcMs(2026, 7, 15, 12, 0, 0, 0)
+	// sinceMs is the old partial bound, not the start of the history. The
+	// events are a full stand-in (9 and 100) that omits the real 1 and 3.
+	payload := map[string]any{
+		"dbPath": f.path,
+		"anchor": map[string]any{
+			"dbIdentity": oldest,
+			"messageID":  anchor,
+			"createdMs":  utcMs(2026, 3, 31, 8, 30, 0, 0),
+		},
+		"scan": map[string]any{
+			"fingerprint": map[string]any{
+				"dbSize":   fp.DBSize,
+				"dbModNs":  fp.DBModNs,
+				"walSize":  fp.WALSize,
+				"walModNs": fp.WALModNs,
+			},
+			"readAtMs": nowMs,
+			"sinceMs":  utcMs(2026, 6, 13, 12, 0, 0, 0),
+			"events": []map[string]any{
+				{"createdMs": utcMs(2026, 7, 15, 9, 0, 0, 0), "costUSD": 9.0},
+				{"createdMs": utcMs(2026, 7, 15, 10, 0, 0, 0), "costUSD": 100.0},
+			},
+		},
 	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("encode old cache: %v", err)
+	}
+	statePath := openCodeGoStatePath(f.path)
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o755); err != nil {
+		t.Fatalf("create state directory: %v", err)
+	}
+	if err := os.WriteFile(statePath, raw, 0o600); err != nil {
+		t.Fatalf("write old cache: %v", err)
+	}
+	current, err := statOpenCodeDBFingerprint(f.path)
+	if err != nil {
+		t.Fatalf("restat fingerprint: %v", err)
+	}
+	if current != fp {
+		t.Fatal("fingerprint changed before the idle poll")
+	}
+
+	assertMatchesLegacy(t, f.path, nowMs)
+	assertMatchesLegacy(t, f.path, nowMs+30_000)
 }
