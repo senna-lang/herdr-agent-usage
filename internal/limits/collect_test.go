@@ -600,3 +600,36 @@ func TestCollectReportKeepsCodexProfileSnapshot(t *testing.T) {
 		})
 	}
 }
+
+// An extra window expires exactly like a slot, and the collector's own Extra
+// slice keeps the reading it returned.
+func TestCollectAllProviderLimitsExpiresElapsedExtraWindows(t *testing.T) {
+	nowMs := int64(1_000_000_000_000)
+	past := nowMs/1000 - 60
+	future := nowMs/1000 + 3600
+	win := 10080
+	collected := []NamedWindow{
+		{ID: "weekly-scoped-a", Label: "A 7d", Window: LimitWindow{UsedPercentage: 96, ResetsAt: &past, WindowMinutes: &win}},
+		{ID: "weekly-scoped-b", Label: "B 7d", Window: LimitWindow{UsedPercentage: 18, ResetsAt: &future}},
+	}
+	opts := CollectOptions{
+		Codex: []CodexProfileCollector{{ID: "codex", Label: "Codex", Collector: func(_ *string, _ int64) ProviderLimits {
+			return ProviderLimits{ProviderID: "codex", Extra: collected, FetchedAtMs: nowMs - 5*60*60_000}
+		}}},
+		Only: map[string]bool{"codex": true},
+	}
+	got := CollectAllProviderLimits(nil, nowMs, opts)
+	if len(got) != 1 || len(got[0].Extra) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+	elapsed := got[0].Extra[0]
+	if elapsed.ID != "weekly-scoped-a" || elapsed.Label != "A 7d" || elapsed.Window.UsedPercentage != 0 || elapsed.Window.ResetsAt != nil || elapsed.Window.WindowMinutes == nil || *elapsed.Window.WindowMinutes != win {
+		t.Errorf("elapsed extra not reset: %+v", elapsed)
+	}
+	if live := got[0].Extra[1].Window; live.UsedPercentage != 18 || live.ResetsAt == nil {
+		t.Errorf("live extra changed: %+v", live)
+	}
+	if collected[0].Window.UsedPercentage != 96 {
+		t.Errorf("collector's Extra slice was modified: %+v", collected[0])
+	}
+}

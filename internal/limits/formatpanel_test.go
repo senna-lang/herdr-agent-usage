@@ -384,3 +384,49 @@ func codexProfileSample(accountLabel string, usedPct float64) ProviderLimits {
 		FetchedAtMs:  1_700_000_000_000,
 	}
 }
+
+func providerWithExtra() ProviderLimits {
+	p := sampleProvider()
+	wm := 10080
+	p.Extra = []NamedWindow{{ID: "weekly-scoped-fable", Label: "Fable 7d", Window: LimitWindow{UsedPercentage: 25, WindowMinutes: &wm}}}
+	return p
+}
+
+func TestFormatProviderBlock_ListsExtraWindowsAfterTheSlots(t *testing.T) {
+	text := FormatProviderBlock(providerWithExtra(), wide, 1_700_000_000_000)
+	lines := strings.Split(text, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("want header + 3 windows, got:\n%s", text)
+	}
+	if !strings.Contains(lines[3], "Fable 7d") || !strings.Contains(lines[3], "75% left") {
+		t.Fatalf("extra window line = %q", lines[3])
+	}
+}
+
+func TestFormatProviderBlock_ExtraWindowAloneIsNotEmpty(t *testing.T) {
+	p := providerWithExtra()
+	p.Primary, p.Secondary = nil, nil
+	text := FormatProviderBlock(p, wide, 1_700_000_000_000)
+	if !strings.Contains(text, "Fable 7d") || strings.Contains(text, "—") {
+		t.Fatalf("an entry with only an extra window renders it, not the empty placeholder:\n%s", text)
+	}
+}
+
+func TestFormatProviderBlock_ClipsALongExtraLabelToThePane(t *testing.T) {
+	p := providerWithExtra()
+	p.Extra[0].Label = "Very long scoped weekly allotment label"
+	layout := PanelLayout{Columns: 40, Rows: 9999, Color: false}
+	for _, line := range strings.Split(FormatProviderBlock(p, layout, 1_700_000_000_000), "\n") {
+		if utf8.RuneCountInString(line) > layout.Columns-1 {
+			t.Errorf("line wider than the pane: %q", line)
+		}
+	}
+}
+
+func TestFormatLimitsPanel_CompactListsExtraWindows(t *testing.T) {
+	one := providerWithExtra()
+	compact := FormatLimitsPanel([]ProviderLimits{one, one, one}, 1_700_000_000_000, PanelLayout{Columns: 80, Rows: 9, Color: false})
+	if !strings.Contains(compact, "Fable 7d") {
+		t.Fatalf("compact output lacks the extra window:\n%s", compact)
+	}
+}

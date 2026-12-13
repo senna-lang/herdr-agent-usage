@@ -22,6 +22,8 @@ func TestProviderLimitsStatus_DerivesFromStructuredFields(t *testing.T) {
 		{"no reading yet is no-data", ProviderLimits{Note: &note, NoReadingYet: true}, StatusNoData},
 		{"a reading outranks no-reading-yet", ProviderLimits{Primary: window, NoReadingYet: true}, StatusOK},
 		{"a tertiary window alone counts", ProviderLimits{Tertiary: window}, StatusOK},
+		{"an extra window alone counts", ProviderLimits{Extra: []NamedWindow{{ID: "weekly-scoped", Label: "Scoped 7d", Window: *window}}}, StatusOK},
+		{"an extra window outranks no-reading-yet", ProviderLimits{Extra: []NamedWindow{{ID: "weekly-scoped", Window: *window}}, NoReadingYet: true}, StatusOK},
 	}
 	seen := map[Status]bool{}
 	for _, tc := range cases {
@@ -36,5 +38,18 @@ func TestProviderLimitsStatus_DerivesFromStructuredFields(t *testing.T) {
 		if !seen[s] {
 			t.Errorf("status %q has no derivation case", s)
 		}
+	}
+}
+
+// An extra window is a window: HasWindows is what hosts hide empty entries by.
+func TestProviderLimitsHasWindows_CountsExtraWindows(t *testing.T) {
+	if (ProviderLimits{}).HasWindows() {
+		t.Fatal("an empty entry has no windows")
+	}
+	if (ProviderLimits{Extra: []NamedWindow{}}).HasWindows() {
+		t.Fatal("an empty Extra slice is not a window")
+	}
+	if !(ProviderLimits{Extra: []NamedWindow{{ID: "a", Label: "A"}}}).HasWindows() {
+		t.Fatal("an entry with only an extra window has windows")
 	}
 }

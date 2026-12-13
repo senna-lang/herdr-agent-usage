@@ -224,7 +224,7 @@ function texts(tree) {
   return tree?.elements?.flatMap(texts) ?? [];
 }
 
-async function renderCodex(overrides = {}) {
+async function renderCodex(overrides = {}, { compact = false } = {}) {
   const home = `${HOME}/.codex`;
   const codex = {
     providerId: "codex", family: "codex", label: "Codex", home, identity: home,
@@ -235,6 +235,7 @@ async function renderCodex(overrides = {}) {
   const { view, collect } = await startOpenCollect();
   collect.settle(jsonResult({ ...report("open-panes"), providers: [codex] }));
   await flush();
+  view.compact = compact;
   return texts(view.render(host.cx));
 }
 
@@ -258,4 +259,24 @@ test("the Full panel omits the login note when the report has no login email", a
   assert.ok(rendered.includes("~/.codex"));
   assert.ok(rendered.includes("73% left"));
   assert.ok(!rendered.some((text) => text.includes("Current login:")));
+});
+
+const labelledWindows = [
+  { tag: "5h", band: "high", barFill: 0.73, displayPercent: 73, resetIn: "2h 14m" },
+  { slot: "extra", id: "weekly-scoped-fable", label: "Fable 7d", tag: "7d", band: "mid", barFill: 0.4, displayPercent: 40, resetIn: "3d" },
+];
+
+test("the Full panel names an extra window by its label and a slot by its tag", async () => {
+  const rendered = await renderCodex({ windows: labelledWindows });
+  assert.ok(rendered.includes("Fable 7d"));
+  assert.ok(rendered.includes("5h"));
+  assert.ok(!rendered.includes("7d"), "the label replaces the tag instead of joining it");
+  assert.ok(rendered.includes("40% left"));
+});
+
+test("the Compact panel lists an extra window under its label", async () => {
+  const rendered = await renderCodex({ windows: labelledWindows }, { compact: true });
+  assert.ok(rendered.includes("Fable 7d"));
+  assert.ok(rendered.includes("5h"));
+  assert.ok(!rendered.includes("7d"));
 });

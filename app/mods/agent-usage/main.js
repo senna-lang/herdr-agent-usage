@@ -16,7 +16,7 @@ import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, 
 import {
   FAMILIES, bandColors, fillWidth, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
   shareLine, noDataText, metaText, calloutParts, compactName, compactPlaceholder, lowCacheText, emptyStateTitle,
-  footerText, errorText,
+  footerText, errorText, windowTag, tagColumnWidth, LABEL_MAX_PX,
   usagebarCommand,
 } from "./model.js";
 
@@ -270,10 +270,13 @@ export default class AgentUsage extends View {
         .child(div().flex_1())
         .child(div().text_size(11).text_color(t.dim).max_w(240).truncate().child(hint(p, home()))));
     }
+    const tagWidth = tagColumnWidth(p.windows);
     for (const w of p.windows) {
       const band = bands[w.band] ?? t.muted;
       rows.push(h_flex().h(22).gap(8).items_center().when(stale, (el) => el.opacity(0.45))
-        .child(div().w(24).flex_none().font_family(monoFont()).text_size(11.5).text_color(t.muted).child(w.tag))
+        // A label can outgrow the column: cut it there, the bar keeps its room.
+        .child(div().w(tagWidth).flex_none().font_family(monoFont()).text_size(11.5).text_color(t.muted)
+          .when(Boolean(w.label), (el) => el.truncate()).child(windowTag(w)))
         .child(div().flex_1().min_w(0).h(6).rounded(3).bg(band + "26")
           .child(div().h_full().rounded(3).bg(band).w(fillWidth(w))))
         .child(div().w(62).flex_none().text_right().text_size(12).text_color(band).child(`${w.displayPercent}% ${word}`))
@@ -323,7 +326,8 @@ export default class AgentUsage extends View {
       .child(this.icon(g.family, t))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(name))
       .children(p.windows.map((w) => h_flex().gap(4).items_center().flex_none()
-        .child(div().font_family(mono).text_size(11.5).text_color(t.dim).child(w.tag))
+        .child(div().font_family(mono).text_size(11.5).text_color(t.dim)
+          .when(Boolean(w.label), (el) => el.max_w(LABEL_MAX_PX).truncate()).child(windowTag(w)))
         .child(div().w(18).h(6).rounded(3).bg(bands[w.band] + "26").child(div().h_full().rounded(3).bg(bands[w.band]).w(fillWidth(w))))
         .child(div().w(34).text_right().text_size(12).text_color(bands[w.band]).child(`${w.displayPercent}%`))))
       .when(p.windows.some((w) => w.runOut?.text), (el) => el.child(div().text_size(12).text_color(t.ansi1).child("⚠")))
