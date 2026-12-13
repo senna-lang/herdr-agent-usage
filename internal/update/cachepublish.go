@@ -105,6 +105,10 @@ func writePaneCacheUsage(
 	nowUnix int64,
 	force, retainExistingOnEmpty bool,
 ) {
+	if usage != nil && usage.ContextInvalidated {
+		writeCacheHitTokensWith(writer, tokens, paneID, "", 0, force, false)
+		return
+	}
 	cacheText := ""
 	hit := 0.0
 	if usage != nil {

@@ -557,6 +557,13 @@ func RunUpdateForPane(paneID string, force bool) {
 		contextPrefix = limitText
 	}
 
+	if usage != nil && usage.ContextInvalidated {
+		writeMetadataToken(pane.Tokens, paneID, "context", contextPrefix, force, false)
+		writeMetadataToken(pane.Tokens, paneID, "context_meter", "", force, false)
+		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, false)
+		return
+	}
+
 	var retainedContext string
 	var staleQuotaContext bool
 	if quotaDenied {
