@@ -8,14 +8,67 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/planlabels"
 )
 
+const (
+	claudeSessionWindowMinutes = 300
+	claudeWeeklyWindowMinutes  = 10080
+)
+
 type utilizationWindow struct {
-	Utilization *float64 `json:"utilization"`
-	ResetsAt    *string  `json:"resets_at"`
+	Utilization        *float64 `json:"utilization"`
+	UtilizationPrecise *float64 `json:"utilization_precise"`
+	ResetsAt           *string  `json:"resets_at"`
+}
+
+func (u *utilizationWindow) usedPercent() *float64 {
+	if u == nil {
+		return nil
+	}
+	if u.Utilization != nil {
+		return u.Utilization
+	}
+	return u.UtilizationPrecise
+}
+
+type claudeLimitEntry struct {
+	Kind           string            `json:"kind"`
+	Group          string            `json:"group"`
+	Percent        *float64          `json:"percent"`
+	PercentPrecise *float64          `json:"percent_precise"`
+	ResetsAt       *string           `json:"resets_at"`
+	Scope          *claudeLimitScope `json:"scope"`
+}
+
+func (e claudeLimitEntry) usedPercent() *float64 {
+	if e.Percent != nil {
+		return e.Percent
+	}
+	return e.PercentPrecise
+}
+
+type claudeLimitScope struct {
+	Model *claudeLimitModelScope `json:"model"`
+}
+
+type claudeLimitModelScope struct {
+	ID          *string `json:"id"`
+	DisplayName *string `json:"display_name"`
+}
+
+// claudeUsagePayload is the JSON shape shared by Anthropic's /api/oauth/usage
+// response and ~/.claude.json's cachedUsageUtilization.utilization object.
+type claudeUsagePayload struct {
+	FiveHour       *utilizationWindow `json:"five_hour"`
+	SevenDay       *utilizationWindow `json:"seven_day"`
+	SevenDayFable  *utilizationWindow `json:"seven_day_fable"`
+	SevenDayOpus   *utilizationWindow `json:"seven_day_opus"`
+	SevenDaySonnet *utilizationWindow `json:"seven_day_sonnet"`
+	Limits         []claudeLimitEntry `json:"limits"`
 }
 
 // ResolveClaudeJSONPath returns CLAUDE_CONFIG_JSON or ~/.claude.json.
@@ -56,6 +109,124 @@ func WindowFromUtilization(utilization *float64, resetsAtISO *string, windowMinu
 	return w
 }
 
+func clampedLimitWindow(used *float64, resetsAtISO *string, windowMinutes int, label string) *LimitWindow {
+	if used == nil || math.IsNaN(*used) || math.IsInf(*used, 0) {
+		return nil
+	}
+	clamped := math.Max(0, math.Min(100, *used))
+	wm := windowMinutes
+	w := &LimitWindow{
+		UsedPercentage: clamped,
+		WindowMinutes:  &wm,
+		Label:          label,
+	}
+	if resetsAtISO != nil {
+		if sec := parseResetsAtEpochSeconds(*resetsAtISO); sec != nil {
+			w.ResetsAt = sec
+		}
+	}
+	return w
+}
+
+func claudeLimitWindowByKind(entries []claudeLimitEntry, kind string, windowMinutes int) *LimitWindow {
+	for _, entry := range entries {
+		if entry.Kind != kind {
+			continue
+		}
+		if w := clampedLimitWindow(entry.usedPercent(), entry.ResetsAt, windowMinutes, ""); w != nil {
+			return w
+		}
+	}
+	return nil
+}
+
+// scopedWeeklyWindowsFromClaudePayload extracts model-scoped 7-day windows
+// from limits[] ("weekly_scoped" entries with a model display_name), falling
+// back to the legacy top-level seven_day_* fields when limits[] yielded none.
+func scopedWeeklyWindowsFromClaudePayload(p *claudeUsagePayload) []*LimitWindow {
+	if p == nil {
+		return nil
+	}
+	var out []*LimitWindow
+	for _, entry := range p.Limits {
+		if entry.Kind != "weekly_scoped" {
+			continue
+		}
+		if entry.Scope == nil || entry.Scope.Model == nil || entry.Scope.Model.DisplayName == nil {
+			continue
+		}
+		name := strings.TrimSpace(*entry.Scope.Model.DisplayName)
+		if name == "" {
+			continue
+		}
+		if w := clampedLimitWindow(entry.usedPercent(), entry.ResetsAt, claudeWeeklyWindowMinutes, name+" 7d"); w != nil {
+			out = append(out, w)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	legacy := []struct {
+		win   *utilizationWindow
+		label string
+	}{
+		{p.SevenDayFable, "Fable 7d"},
+		{p.SevenDayOpus, "Opus 7d"},
+		{p.SevenDaySonnet, "Sonnet 7d"},
+	}
+	for _, item := range legacy {
+		if item.win == nil {
+			continue
+		}
+		if w := clampedLimitWindow(item.win.usedPercent(), item.win.ResetsAt, claudeWeeklyWindowMinutes, item.label); w != nil {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// claudeWindowsFromUsagePayload parses Anthropic's /api/oauth/usage (and
+// ~/.claude.json cachedUsageUtilization.utilization) JSON body into windows:
+// primary (5h session), secondary (7d overall), tertiary (first model-scoped
+// 7d bucket), and extra (any remaining model-scoped 7d buckets).
+func claudeWindowsFromUsagePayload(raw []byte) (primary, secondary, tertiary *LimitWindow, extra []*LimitWindow, ok bool) {
+	var payload claudeUsagePayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, nil, nil, nil, false
+	}
+	return claudeWindowsFromPayload(&payload)
+}
+
+func claudeWindowsFromPayload(p *claudeUsagePayload) (primary, secondary, tertiary *LimitWindow, extra []*LimitWindow, ok bool) {
+	if p == nil {
+		return nil, nil, nil, nil, false
+	}
+	if p.FiveHour != nil {
+		primary = clampedLimitWindow(p.FiveHour.usedPercent(), p.FiveHour.ResetsAt, claudeSessionWindowMinutes, "")
+	}
+	if primary == nil {
+		primary = claudeLimitWindowByKind(p.Limits, "session", claudeSessionWindowMinutes)
+	}
+	if p.SevenDay != nil {
+		secondary = clampedLimitWindow(p.SevenDay.usedPercent(), p.SevenDay.ResetsAt, claudeWeeklyWindowMinutes, "")
+	}
+	if secondary == nil {
+		secondary = claudeLimitWindowByKind(p.Limits, "weekly_all", claudeWeeklyWindowMinutes)
+	}
+
+	scoped := scopedWeeklyWindowsFromClaudePayload(p)
+	if len(scoped) > 0 {
+		tertiary = scoped[0]
+		if len(scoped) > 1 {
+			extra = scoped[1:]
+		}
+	}
+
+	ok = primary != nil || secondary != nil || tertiary != nil || len(extra) > 0
+	return primary, secondary, tertiary, extra, ok
+}
+
 // ProviderLimitsFromClaudeJSON builds ProviderLimits from a ~/.claude.json body.
 func ProviderLimitsFromClaudeJSON(rawJSON string, nowMs int64) *ProviderLimits {
 	limits, _ := limitsAndPlanFromClaudeJSON([]byte(rawJSON), nowMs)
@@ -72,11 +243,8 @@ func limitsAndPlanFromClaudeJSON(rawJSON []byte, nowMs int64) (*ProviderLimits, 
 	}
 	var parsed struct {
 		CachedUsageUtilization *struct {
-			FetchedAtMs *float64 `json:"fetchedAtMs"`
-			Utilization *struct {
-				FiveHour *utilizationWindow `json:"five_hour"`
-				SevenDay *utilizationWindow `json:"seven_day"`
-			} `json:"utilization"`
+			FetchedAtMs *float64            `json:"fetchedAtMs"`
+			Utilization *claudeUsagePayload `json:"utilization"`
 		} `json:"cachedUsageUtilization"`
 	}
 	if err := json.Unmarshal(rawJSON, &parsed); err != nil {
@@ -86,14 +254,8 @@ func limitsAndPlanFromClaudeJSON(rawJSON []byte, nowMs int64) (*ProviderLimits, 
 	if cache == nil || cache.Utilization == nil {
 		return nil, plan
 	}
-	var primary, secondary *LimitWindow
-	if cache.Utilization.FiveHour != nil {
-		primary = WindowFromUtilization(cache.Utilization.FiveHour.Utilization, cache.Utilization.FiveHour.ResetsAt, 300)
-	}
-	if cache.Utilization.SevenDay != nil {
-		secondary = WindowFromUtilization(cache.Utilization.SevenDay.Utilization, cache.Utilization.SevenDay.ResetsAt, 10080)
-	}
-	if primary == nil && secondary == nil {
+	primary, secondary, tertiary, extra, ok := claudeWindowsFromPayload(cache.Utilization)
+	if !ok {
 		return nil, plan
 	}
 
@@ -107,6 +269,8 @@ func limitsAndPlanFromClaudeJSON(rawJSON []byte, nowMs int64) (*ProviderLimits, 
 		Label:       "Claude",
 		Primary:     primary,
 		Secondary:   secondary,
+		Tertiary:    tertiary,
+		Extra:       extra,
 		PlanType:    plan,
 		Source:      "claude.json cachedUsageUtilization",
 		FetchedAtMs: fetchedAtMs,

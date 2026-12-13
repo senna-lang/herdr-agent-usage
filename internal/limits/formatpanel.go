@@ -82,6 +82,9 @@ func formatResetIn(ms int64) string {
 }
 
 func windowTag(w *LimitWindow, fallback string) string {
+	if w != nil && w.Label != "" {
+		return w.Label
+	}
 	if w == nil || w.WindowMinutes == nil {
 		return fallback
 	}
@@ -145,15 +148,19 @@ func padEnd(s string, n int) string {
 	return s
 }
 
-func windowLine(w *LimitWindow, tag string, layout PanelLayout, nowMs int64) string {
-	tagCol := padEnd(tag, 3)
+func windowLineWithTagWidth(w *LimitWindow, tag string, tagWidth int, layout PanelLayout, nowMs int64) string {
+	if tagWidth < 3 {
+		tagWidth = 3
+	}
+	tagCol := padEnd(tag, tagWidth)
+	cols := barWidth(layout.Columns - (tagWidth - 3))
 	if w == nil {
-		track := bar.Dim(strings.Repeat("░", barWidth(layout.Columns)), layout.Color)
+		track := bar.Dim(strings.Repeat("░", cols), layout.Color)
 		return "  " + tagCol + "  " + track + "   " + bar.Dim("—", layout.Color)
 	}
 	rem := remainingOf(w.UsedPercentage)
 	tone := bar.ToneForRemaining(float64(rem))
-	barStr := bar.Colorize(bar.RenderBar(layout.LimitPercent.BarFill(rem), barWidth(layout.Columns)), tone, layout.Color)
+	barStr := bar.Colorize(bar.RenderBar(layout.LimitPercent.BarFill(rem), cols), tone, layout.Color)
 	word := "left"
 	if layout.LimitPercent.Used() {
 		word = "used"
@@ -383,26 +390,46 @@ func richBlock(p ProviderLimits, layout PanelLayout, withExtras bool, nowMs int6
 	secondaryTag := windowTag(p.Secondary, "7d")
 	tertiaryTag := windowTag(p.Tertiary, "30d")
 
+	type windowEntry struct {
+		w   *LimitWindow
+		tag string
+	}
+	var entries []windowEntry
+	if p.Primary != nil {
+		entries = append(entries, windowEntry{p.Primary, primaryTag})
+	}
+	if p.Secondary != nil {
+		entries = append(entries, windowEntry{p.Secondary, secondaryTag})
+	}
+	if p.Tertiary != nil {
+		entries = append(entries, windowEntry{p.Tertiary, tertiaryTag})
+	}
+	for _, extra := range p.Extra {
+		if extra != nil {
+			entries = append(entries, windowEntry{extra, windowTag(extra, "")})
+		}
+	}
+
+	tagWidth := 3
+	for _, entry := range entries {
+		if n := utf8.RuneCountInString(entry.tag); n > tagWidth {
+			tagWidth = n
+		}
+	}
+
 	pushWindow := func(w *LimitWindow, tag string) {
-		lines = append(lines, windowLine(w, tag, layout, nowMs))
+		lines = append(lines, windowLineWithTagWidth(w, tag, tagWidth, layout, nowMs))
 		if warn := runOutLine(w, layout); warn != "" {
 			lines = append(lines, warn)
 		}
 	}
 
-	hasAny := p.Primary != nil || p.Secondary != nil || p.Tertiary != nil
-	if !hasAny {
+	if len(entries) == 0 {
 		pushWindow(nil, primaryTag)
 		pushWindow(nil, secondaryTag)
 	} else {
-		if p.Primary != nil {
-			pushWindow(p.Primary, primaryTag)
-		}
-		if p.Secondary != nil {
-			pushWindow(p.Secondary, secondaryTag)
-		}
-		if p.Tertiary != nil {
-			pushWindow(p.Tertiary, tertiaryTag)
+		for _, entry := range entries {
+			pushWindow(entry.w, entry.tag)
 		}
 	}
 	if withExtras && p.PaneActivity != nil {
@@ -429,6 +456,11 @@ func compactLine(p ProviderLimits, layout PanelLayout) string {
 	}
 	if p.Tertiary != nil {
 		windows = append(windows, inlineWindow(p.Tertiary, windowTag(p.Tertiary, "30d"), layout))
+	}
+	for _, extra := range p.Extra {
+		if extra != nil {
+			windows = append(windows, inlineWindow(extra, windowTag(extra, ""), layout))
+		}
 	}
 
 	line := name

@@ -161,3 +161,177 @@ func TestAccountEmailFromJSONPath_MissingFile(t *testing.T) {
 		t.Fatal("expected no email for missing file")
 	}
 }
+
+func TestProviderLimitsFromClaudeJSON_WeeklyScopedFable(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{
+		"cachedUsageUtilization": map[string]any{
+			"fetchedAtMs": 1_700_000_000_000,
+			"utilization": map[string]any{
+				"five_hour": map[string]any{
+					"utilization":         29.0,
+					"utilization_precise": 28.9,
+					"resets_at":           "2026-12-13T20:20:00.089782+00:00",
+				},
+				"seven_day": map[string]any{
+					"utilization":         50.0,
+					"utilization_precise": 49.8,
+					"resets_at":           "2026-12-18T12:00:00.000000+00:00",
+				},
+				"limits": []map[string]any{
+					{
+						"kind":            "weekly_scoped",
+						"group":           "weekly",
+						"percent":         86,
+						"percent_precise": 85.3,
+						"resets_at":       "2026-12-17T11:00:00.089977+00:00",
+						"scope": map[string]any{
+							"model":   map[string]any{"id": nil, "display_name": "Fable"},
+							"surface": nil,
+						},
+					},
+				},
+			},
+		},
+	})
+
+	result := ProviderLimitsFromClaudeJSON(string(raw), 1_700_000_000_000)
+	if result == nil || result.Tertiary == nil {
+		t.Fatalf("expected Tertiary window, got %+v", result)
+	}
+	if result.Tertiary.Label != "Fable 7d" {
+		t.Fatalf("Tertiary.Label=%q want %q", result.Tertiary.Label, "Fable 7d")
+	}
+	if result.Tertiary.WindowMinutes == nil || *result.Tertiary.WindowMinutes != 10080 {
+		t.Fatalf("Tertiary.WindowMinutes=%v want 10080", result.Tertiary.WindowMinutes)
+	}
+	if result.Tertiary.UsedPercentage != 86 {
+		t.Fatalf("Tertiary.UsedPercentage=%v want 86", result.Tertiary.UsedPercentage)
+	}
+	wantReset := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC).Unix()
+	if result.Tertiary.ResetsAt == nil || *result.Tertiary.ResetsAt != wantReset {
+		t.Fatalf("Tertiary.ResetsAt=%v want %d", result.Tertiary.ResetsAt, wantReset)
+	}
+	if len(result.Extra) != 0 {
+		t.Fatalf("expected no Extra windows, got %+v", result.Extra)
+	}
+}
+
+func TestProviderLimitsFromClaudeJSON_MultipleWeeklyScopedAndOnlyScoped(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{
+		"cachedUsageUtilization": map[string]any{
+			"fetchedAtMs": 1_700_000_000_000,
+			"utilization": map[string]any{
+				"seven_day_sonnet": map[string]any{"utilization": 99},
+				"limits": []map[string]any{
+					{
+						"kind":            "weekly_scoped",
+						"percent":         nil,
+						"percent_precise": 115.5, // clamps to 100
+						"resets_at":       "2026-12-17T11:00:00Z",
+						"scope":           map[string]any{"model": map[string]any{"display_name": "Fable"}},
+					},
+					{
+						"kind":    "weekly_scoped",
+						"percent": 40,
+						"scope":   map[string]any{"model": map[string]any{"display_name": "   "}}, // skipped
+					},
+					{
+						"kind":      "weekly_scoped",
+						"percent":   -5, // clamps to 0
+						"resets_at": "2026-12-18T11:00:00Z",
+						"scope":     map[string]any{"model": map[string]any{"display_name": "Opus"}},
+					},
+					{
+						"kind":      "weekly_scoped",
+						"percent":   32.5,
+						"resets_at": "2026-12-19T11:00:00Z",
+						"scope":     map[string]any{"model": map[string]any{"display_name": "Sonnet"}},
+					},
+				},
+			},
+		},
+	})
+
+	result := ProviderLimitsFromClaudeJSON(string(raw), 1_700_000_000_000)
+	if result == nil {
+		t.Fatal("expected valid ProviderLimits when only scoped weekly windows are present")
+	}
+	if result.Primary != nil || result.Secondary != nil {
+		t.Fatalf("expected nil primary/secondary, got %+v / %+v", result.Primary, result.Secondary)
+	}
+	if result.Tertiary == nil || result.Tertiary.Label != "Fable 7d" || result.Tertiary.UsedPercentage != 100 {
+		t.Fatalf("Tertiary=%+v want Fable 7d 100%%", result.Tertiary)
+	}
+	if len(result.Extra) != 2 {
+		t.Fatalf("len(Extra)=%d want 2 (%+v)", len(result.Extra), result.Extra)
+	}
+	if result.Extra[0].Label != "Opus 7d" || result.Extra[0].UsedPercentage != 0 {
+		t.Fatalf("Extra[0]=%+v want Opus 7d 0%%", result.Extra[0])
+	}
+	if result.Extra[1].Label != "Sonnet 7d" || result.Extra[1].UsedPercentage != 32.5 {
+		t.Fatalf("Extra[1]=%+v want Sonnet 7d 32.5%%", result.Extra[1])
+	}
+}
+
+func TestProviderLimitsFromClaudeJSON_LegacySevenDayFableFallback(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{
+		"cachedUsageUtilization": map[string]any{
+			"fetchedAtMs": 1_700_000_000_000,
+			"utilization": map[string]any{
+				"five_hour":       map[string]any{"utilization": 12, "resets_at": "2026-12-13T20:00:00Z"},
+				"seven_day_fable": map[string]any{"utilization": 73, "resets_at": "2026-12-17T11:00:00Z"},
+				"seven_day_opus":  map[string]any{"utilization_precise": 41.5, "resets_at": "2026-12-18T11:00:00Z"},
+			},
+		},
+	})
+
+	result := ProviderLimitsFromClaudeJSON(string(raw), 1_700_000_000_000)
+	if result == nil || result.Tertiary == nil {
+		t.Fatalf("expected Tertiary from seven_day_fable, got %+v", result)
+	}
+	if result.Tertiary.Label != "Fable 7d" || result.Tertiary.UsedPercentage != 73 {
+		t.Fatalf("Tertiary=%+v want Fable 7d 73%%", result.Tertiary)
+	}
+	if result.Tertiary.WindowMinutes == nil || *result.Tertiary.WindowMinutes != 10080 {
+		t.Fatalf("Tertiary.WindowMinutes=%v want 10080", result.Tertiary.WindowMinutes)
+	}
+	wantReset := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC).Unix()
+	if result.Tertiary.ResetsAt == nil || *result.Tertiary.ResetsAt != wantReset {
+		t.Fatalf("Tertiary.ResetsAt=%v want %d", result.Tertiary.ResetsAt, wantReset)
+	}
+	if len(result.Extra) != 1 || result.Extra[0].Label != "Opus 7d" || result.Extra[0].UsedPercentage != 41.5 {
+		t.Fatalf("Extra=%+v want [Opus 7d 41.5%%]", result.Extra)
+	}
+}
+
+func TestClaudeWindowsFromUsagePayload_LimitsFallbackForSessionAndWeeklyAll(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{
+		"limits": []map[string]any{
+			{"kind": "session", "percent": 25, "resets_at": "2026-12-13T20:00:00Z"},
+			{"kind": "weekly_all", "percent_precise": 61.2, "resets_at": "2026-12-19T11:00:00Z"},
+			{
+				"kind":      "weekly_scoped",
+				"percent":   80,
+				"resets_at": "2026-12-17T11:00:00Z",
+				"scope":     map[string]any{"model": map[string]any{"display_name": "Fable"}},
+			},
+		},
+	})
+
+	primary, secondary, tertiary, extra, ok := claudeWindowsFromUsagePayload(raw)
+	if !ok {
+		t.Fatal("expected ok=true")
+	}
+	if primary == nil || primary.UsedPercentage != 25 || primary.WindowMinutes == nil || *primary.WindowMinutes != 300 {
+		t.Fatalf("primary=%+v", primary)
+	}
+	if secondary == nil || secondary.UsedPercentage != 61.2 || secondary.WindowMinutes == nil || *secondary.WindowMinutes != 10080 {
+		t.Fatalf("secondary=%+v", secondary)
+	}
+	if tertiary == nil || tertiary.Label != "Fable 7d" || tertiary.UsedPercentage != 80 {
+		t.Fatalf("tertiary=%+v", tertiary)
+	}
+	if len(extra) != 0 {
+		t.Fatalf("extra=%+v", extra)
+	}
+}

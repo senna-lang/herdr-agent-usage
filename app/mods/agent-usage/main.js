@@ -14,7 +14,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, theme, settings } from "herdr";
 import {
-  FAMILIES, bandColors, fillWidth, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
+  FAMILIES, bandColors, fillWidth, windowTagWidth, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
   shareLine, noDataText, metaText, calloutParts, compactName, compactPlaceholder, lowCacheText, emptyStateTitle,
   footerText, errorText,
   usagebarCommand,
@@ -270,16 +270,17 @@ export default class AgentUsage extends View {
         .child(div().flex_1())
         .child(div().text_size(11).text_color(t.dim).max_w(240).truncate().child(hint(p, home()))));
     }
+    const tagW = windowTagWidth(p.windows);
     for (const w of p.windows) {
       const band = bands[w.band] ?? t.muted;
       rows.push(h_flex().h(22).gap(8).items_center().when(stale, (el) => el.opacity(0.45))
-        .child(div().w(24).flex_none().font_family(monoFont()).text_size(11.5).text_color(t.muted).child(w.tag))
+        .child(div().w(tagW).flex_none().font_family(monoFont()).text_size(11.5).text_color(t.muted).child(w.tag))
         .child(div().flex_1().min_w(0).h(6).rounded(3).bg(band + "26")
           .child(div().h_full().rounded(3).bg(band).w(fillWidth(w))))
         .child(div().w(62).flex_none().text_right().text_size(12).text_color(band).child(`${w.displayPercent}% ${word}`))
         .child(div().w(54).flex_none().text_right().text_size(11.5).text_color(t.dim).child(w.resetIn)));
       if (w.runOut?.text) {
-        rows.push(div().pl(32).h(20).flex().items_center().text_size(11.5).text_color(t.ansi1).child(`⚠ ${w.runOut.text}`));
+        rows.push(div().pl(tagW + 8).h(20).flex().items_center().text_size(11.5).text_color(t.ansi1).child(`⚠ ${w.runOut.text}`));
       }
     }
     // Hidden unless local.json sets "showPaneShare": true (the per-pane split is noisy).

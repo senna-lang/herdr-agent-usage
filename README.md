@@ -801,6 +801,20 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   row's identity: a saved rollout may predate an account switch. The email
   does not identify the quota's owner or affect account matching. TUI panels
   and notifications do not show the email.
+- **Claude model-scoped weekly limits (optional):** To show model-scoped weekly
+  quotas such as `Fable 7d`, `Opus 7d`, or `Sonnet 7d` alongside the `5h` and
+  `7d` bars, add this to your plugin `config.toml`:
+
+  ```toml
+  [claude]
+  show_model_limits = true
+  ```
+
+  The default is off. When enabled, `usagebar` queries Anthropic's
+  `/api/oauth/usage` endpoint using each profile's `.credentials.json` (cached
+  locally for 3 minutes, with a 10-minute backoff on failure) and merges any
+  model-scoped weekly limits returned by the account onto fresher `statusLine`
+  readings.
 - **Claude statusLine (optional, recommended):** it keeps the 5h window fresh.
   Use one command for every Claude config dir; it routes by
   `CLAUDE_CONFIG_DIR` and must see the same config:

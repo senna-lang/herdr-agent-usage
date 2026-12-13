@@ -246,6 +246,11 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 			out.Windows = append(out.Windows, windowReport(slot.name, windowTag(slot.window, slot.fallback), *slot.window, percent, nowMs))
 		}
 	}
+	for _, extra := range p.Extra {
+		if extra != nil {
+			out.Windows = append(out.Windows, windowReport("extra", windowTag(extra, ""), *extra, percent, nowMs))
+		}
+	}
 	if p.PaneActivity != nil {
 		out.PaneActivity = paneActivityReport(*p.PaneActivity)
 	}

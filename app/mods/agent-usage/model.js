@@ -36,6 +36,14 @@ export const bandColors = (t) => ({ high: t.ansi2, mid: t.ansi3, low: t.ansi1 })
 // A bar's fill as a width; the report's fraction is clamped to 0-100%.
 export const fillWidth = (w) => `${Math.round(Math.max(0, Math.min(1, w.barFill)) * 1000) / 10}%`;
 
+// Width of the monospace window-tag column for one account: 24 px fits
+// standard 2-3 char tags ("5h", "7d", "30d"); wider bucket tags ("Fable 7d")
+// widen the column so every bar in the account stays aligned.
+export function windowTagWidth(windows) {
+  const longest = Math.max(3, ...(windows ?? []).map((w) => String(w?.tag ?? "").length));
+  return longest <= 3 ? 24 : longest * 7 + 6;
+}
+
 // The report's empty-list wording ("(no agent panes open)") as a title.
 export const emptyTitle = (message) => message.replace(/^\((.*)\)$/, "$1").replace(/^./, (c) => c.toUpperCase());
 
