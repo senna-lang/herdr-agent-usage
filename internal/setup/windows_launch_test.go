@@ -507,8 +507,13 @@ func installFixtureExe(t *testing.T, dest string) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Link(src, dest); err == nil {
-		return
+	// A hardlink shares the running test image. Windows denies unlink of that
+	// image after the fixture process exits, so the root-swap cleanup cannot
+	// remove the old checkout. Copies are separate files. Unix may still link.
+	if runtime.GOOS != "windows" {
+		if err := os.Link(src, dest); err == nil {
+			return
+		}
 	}
 	in, err := os.Open(src)
 	if err != nil {
@@ -579,7 +584,10 @@ func runWindowsCommand(t *testing.T, shell string, layout windowsLaunchLayout, c
 		if runtime.GOOS != "windows" {
 			t.Fatal("cmd.exe smoke executes on Windows")
 		}
-		cmd = exec.CommandContext(ctx, filepath.Join(system32Dir(), "cmd.exe"), "/d", "/c", windowsCmdLine(t, command))
+		// No argv: Go would quote this for CommandLineToArgvW, and cmd.exe
+		// would treat the escaped quotes as part of the program name.
+		cmd = exec.CommandContext(ctx, filepath.Join(system32Dir(), "cmd.exe"))
+		setWindowsCmdLine(cmd, windowsCmdLine(t, command))
 	default:
 		t.Fatalf("unknown shell %s", shell)
 	}
