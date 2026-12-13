@@ -6,7 +6,7 @@ package providers
 import "testing"
 
 func TestFindProvider_Registered(t *testing.T) {
-	for _, id := range []string{"claude", "codex", "grok", "hermes", "omp", "pi", "opencode"} {
+	for _, id := range []string{"claude", "codex", "grok", "hermes", "kimi", "omp", "pi", "opencode"} {
 		p := FindProvider(id)
 		if p == nil || p.AgentID() != id {
 			t.Fatalf("%s: got %#v", id, p)

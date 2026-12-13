@@ -81,14 +81,98 @@ func TestToastConfigSnippet(t *testing.T) {
 func TestResolveHerdrConfigPath_Precedence(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	if got := ResolveHerdrConfigPath(map[string]string{"HERDR_CONFIG": "/explicit.toml", "XDG_CONFIG_HOME": "/xdg"}); got != "/explicit.toml" {
-		t.Fatalf("explicit override: got %q", got)
+	if got := ResolveHerdrConfigPath(map[string]string{
+		"HERDR_CONFIG":      "/explicit.toml",
+		"HERDR_CONFIG_PATH": "/herdr.toml",
+		"XDG_CONFIG_HOME":   "/xdg",
+	}); got != "/explicit.toml" {
+		t.Fatalf("legacy override: got %q", got)
+	}
+	if got := ResolveHerdrConfigPath(map[string]string{
+		"HERDR_CONFIG_PATH": "/herdr.toml",
+		"XDG_CONFIG_HOME":   "/xdg",
+	}); got != "/herdr.toml" {
+		t.Fatalf("HERDR_CONFIG_PATH: got %q", got)
 	}
 	if got := ResolveHerdrConfigPath(map[string]string{"XDG_CONFIG_HOME": "/xdg"}); got != filepath.Join("/xdg", "herdr", "config.toml") {
 		t.Fatalf("XDG: got %q", got)
 	}
 	if got := ResolveHerdrConfigPath(map[string]string{}); got != filepath.Join(home, ".config", "herdr", "config.toml") {
 		t.Fatalf("home default: got %q", got)
+	}
+}
+
+func TestResolveHerdrConfigPath_Windows(t *testing.T) {
+	withBridgeOS(t, "windows")
+	appdata := `C:\Users\me\AppData\Roaming`
+	profile := `C:\Users\me`
+	cases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "legacy HERDR_CONFIG outranks HERDR_CONFIG_PATH",
+			env: map[string]string{
+				"HERDR_CONFIG":      `D:\explicit.toml`,
+				"HERDR_CONFIG_PATH": `D:\herdr.toml`,
+				"XDG_CONFIG_HOME":   `D:\xdg`,
+				"APPDATA":           appdata,
+			},
+			want: `D:\explicit.toml`,
+		},
+		{
+			name: "HERDR_CONFIG_PATH outranks XDG and APPDATA",
+			env: map[string]string{
+				"HERDR_CONFIG_PATH": `D:\herdr.toml`,
+				"XDG_CONFIG_HOME":   `D:\xdg`,
+				"APPDATA":           appdata,
+			},
+			want: `D:\herdr.toml`,
+		},
+		{
+			name: "XDG outranks APPDATA",
+			env: map[string]string{
+				"XDG_CONFIG_HOME": `D:\xdg`,
+				"APPDATA":         appdata,
+			},
+			want: filepath.Join(`D:\xdg`, "herdr", "config.toml"),
+		},
+		{
+			name: "empty XDG falls through to APPDATA",
+			env: map[string]string{
+				"XDG_CONFIG_HOME": "",
+				"APPDATA":         appdata,
+			},
+			want: filepath.Join(appdata, "herdr", "config.toml"),
+		},
+		{
+			name: "APPDATA default",
+			env:  map[string]string{"APPDATA": appdata},
+			want: filepath.Join(appdata, "herdr", "config.toml"),
+		},
+		{
+			name: "USERPROFILE roaming fallback",
+			env:  map[string]string{"USERPROFILE": profile},
+			want: filepath.Join(profile, "AppData", "Roaming", "herdr", "config.toml"),
+		},
+		{
+			name: "HOME config fallback",
+			env:  map[string]string{"HOME": `D:\home`},
+			want: filepath.Join(`D:\home`, ".config", "herdr", "config.toml"),
+		},
+		{
+			name: "temp fallback",
+			env:  map[string]string{},
+			want: filepath.Join(os.TempDir(), "herdr", "config.toml"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolveHerdrConfigPath(tc.env); got != tc.want {
+				t.Fatalf("ResolveHerdrConfigPath = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

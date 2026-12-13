@@ -22,13 +22,7 @@ type OpenPaneSnapshot struct {
 }
 
 // agentToProvider maps a herdr pane agent id to ProviderLimits.providerId.
-// Derived from providers.Registrations (identity for every registered agent)
-// rather than duplicated, so a newly registered provider is picked up here
-// automatically. Used as-is for the single-Claude-profile default; when
-// multiple Claude profiles are configured, claude resolution instead goes
-// through an injected PaneProviderResolver that can tell profiles apart (see
-// BuildClaudePaneProviderResolver), since "claude" alone cannot say which
-// profile a pane belongs to.
+// It preserves the registry identity for callers without profile attribution.
 var agentToProvider = buildAgentToProvider()
 
 func buildAgentToProvider() map[string]string {

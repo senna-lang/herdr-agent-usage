@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -92,6 +94,9 @@ func main() {
 		update.RunWatch(resolveCwd(), time.Now, time.Sleep, nil)
 	case "check-update":
 		runUpdateCheck(args)
+	case "open-limits-pane":
+		// open-limits action: one command on every platform (see herdr-plugin.toml)
+		os.Exit(herdrcli.OpenLimitsPane())
 	case "statusline":
 		// Claude Code statusLine bridge (stdin JSON → cache + toasts + summary stdout)
 		runStatusLine(env, config)
@@ -132,9 +137,12 @@ Usage:
   usagebar notify --json [--panes JSON|-]
                                      Print due toasts as JSON (all providers,
                                      Claude included) and record them as shown
-  usagebar check-update --current-version X.Y.Z [--force] [--quiet]
+  usagebar check-update [--current-version X.Y.Z] [--force] [--quiet]
                                      Check GitHub Releases for a newer plugin version
                                      USAGEBAR_DISABLE_UPDATE_CHECK=1 disables it
+                                     Without --current-version, the version in the
+                                     plugin root's herdr-plugin.toml
+  usagebar open-limits-pane          Open the limits pane as a right split
   usagebar statusline                Claude Code statusLine (stdin rate_limits)
   usagebar cursor-statusline         Cursor CLI statusLine (stdin context_window)
   usagebar antigravity-statusline    Antigravity CLI statusLine (stdin context_window+quota)
@@ -178,6 +186,16 @@ func checkForUpdate(
 		return
 	}
 	currentVersion := flagValue(args, "--current-version")
+	if currentVersion == "" {
+		// Locally built binaries carry no release ldflags, so the installed
+		// checkout's manifest is the source of truth (as in run-update-check.sh):
+		// HERDR_PLUGIN_ROOT when Herdr exports it, else the checkout this binary
+		// sits in (<root>/bin/usagebar).
+		currentVersion = manifestVersion(env["HERDR_PLUGIN_ROOT"])
+	}
+	if currentVersion == "" {
+		currentVersion = manifestVersion(executableRoot())
+	}
 	if currentVersion == "" {
 		currentVersion = version
 	}
@@ -665,15 +683,13 @@ func runStatusLine(env map[string]string, config setup.PluginConfig) {
 		fmt.Fprintf(os.Stderr, "[usagebar-rate] read stdin: %v\n", err)
 		os.Exit(1)
 	}
+	observation, observed := claude.ParseContextWindowObservation(data)
 	stdinJSON := string(data)
 	allowQuota := config.QuotaPolicy.Allows(claude.Provider.AgentID())
 	promptCache := ratelimit.ParsePromptCache(stdinJSON)
-	if !allowQuota && promptCache == nil {
+	needsQuotaFlow := allowQuota || promptCache != nil
+	if !needsQuotaFlow && !observed {
 		return
-	}
-	var rateLimits *ratelimit.RateLimitsInput
-	if allowQuota {
-		rateLimits = ratelimit.ParseRateLimits(stdinJSON)
 	}
 	nowMs := time.Now().UnixMilli()
 
@@ -682,15 +698,26 @@ func runStatusLine(env map[string]string, config setup.PluginConfig) {
 	// env var identifies the account; when it is unset Claude is running the
 	// default account and the profile for ~/.claude is the match.
 	profile, profiles, known := setup.ResolveActiveClaudeProfile(env)
+	var rateLimits *ratelimit.RateLimitsInput
+	if allowQuota {
+		rateLimits = ratelimit.ParseRateLimits(stdinJSON)
+	}
 	if !known {
-		// Profiles are configured but none match this CLAUDE_CONFIG_DIR: skip all
-		// writes and notifications rather than misattribute the account. Name the
-		// mismatch on stderr — silently rendering correct numbers while never
-		// caching them is otherwise invisible. Still print the summary so the
-		// Claude status line renders.
+		// Never write or notify for an unmatched account. Report the
+		// mismatch even when only a context window would have been cached.
 		fmt.Fprintf(os.Stderr, "[usagebar-rate] no claude profile matches CLAUDE_CONFIG_DIR=%s; configured config_dirs: %s (skipping cache write and notifications)\n",
 			describeConfigDir(env["CLAUDE_CONFIG_DIR"]), describeProfileDirs(profiles))
-		printStatusLineSummary(rateLimits, config.LimitPercent)
+		if needsQuotaFlow {
+			printStatusLineSummary(rateLimits, config.LimitPercent)
+		}
+		return
+	}
+	if observed {
+		if err := profile.WriteContextWindowObservation(env["CLAUDE_CONFIG_DIR"], observation, nowMs); err != nil {
+			fmt.Fprintf(os.Stderr, "[usagebar-context] Claude context window cache write failed: %v\n", err)
+		}
+	}
+	if !needsQuotaFlow {
 		return
 	}
 
@@ -960,4 +987,35 @@ func runAntigravityStatusLine(policy setup.QuotaPolicy) {
 		os.Exit(1)
 	}
 	fmt.Print(text)
+}
+
+// manifestVersionPattern matches the top-level version line of
+// herdr-plugin.toml, the same line run-update-check.sh reads with awk.
+var manifestVersionPattern = regexp.MustCompile(`(?m)^version = "([^"]+)"`)
+
+// executableRoot is the plugin root this binary is installed in (the parent
+// of its bin directory), or "" when the executable path is unknown. A
+// variable so tests can point it elsewhere.
+var executableRoot = func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(filepath.Dir(exe))
+}
+
+// manifestVersion is the version recorded in root/herdr-plugin.toml, or ""
+// when root is empty or the manifest is missing or has no version line.
+func manifestVersion(root string) string {
+	if root == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "herdr-plugin.toml"))
+	if err != nil {
+		return ""
+	}
+	if m := manifestVersionPattern.FindSubmatch(raw); m != nil {
+		return string(m[1])
+	}
+	return ""
 }

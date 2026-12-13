@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/senna-lang/herdr-agent-usage/actions/workflows/ci.yml/badge.svg)](https://github.com/senna-lang/herdr-agent-usage/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)
-![herdr 0.7.5+](https://img.shields.io/badge/herdr-0.7.5%2B-6E56CF)
-![platforms: linux | macOS | windows (herdr-app)](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows%20%28herdr--app%29-lightgrey)
+![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)
+![herdr 0.9.0+](https://img.shields.io/badge/herdr-0.9.0%2B-6E56CF)
+![platforms: linux | macOS | windows](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-lightgrey)
 
-Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app); macOS, Linux and Windows) and a plugin for [Herdr TUI](https://herdr.dev/tui/) (macOS and Linux).
+Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app)) and a plugin for [Herdr TUI](https://herdr.dev/tui/). Both support macOS, Linux and Windows.
 
 ![Herdr app with the Agent Usage panel showing Claude, Codex, and OpenCode quota windows](app/preview.png)
 
@@ -42,11 +42,10 @@ requirements in [herdr-app](#herdr-app).
 | --- | --- | --- |
 | macOS | Yes | Yes |
 | Linux | Yes | Yes |
-| Windows | No | Yes: install from Git Bash with Go ([details](#herdr-app)) |
+| Windows | Yes: Windows PowerShell 5.1 runs the build hook. A source install needs Go ≥ 1.26 until the installed ref publishes Windows `.exe` files and `SHA256SUMS` | Yes: install from Git Bash with Go ([details](#herdr-app)) |
 
-- **Herdr ≥ 0.7.5**
-- **macOS or Linux**: the plugin's build hook, release download and hooks are
-  POSIX shell scripts. On Windows, use the herdr-app panel.
+- **Herdr ≥ 0.9.0.** This minimum is global: Herdr has no per-platform gate, so macOS and Linux rise with Windows. 0.9.0 is the first tagged Herdr release with the Windows pane resolver ([herdr#3666](https://github.com/herdrdev/herdr/pull/3666)). Windows runtime was manually tested on Herdr 0.9.5. Sidebar tokens still require 0.7.4+. `herdr plugin update` still requires 0.9.4+.
+- **Go ≥ 1.26** to build from source.
 - Agent integrations for reliable session matching (recommended):
 
 ```bash
@@ -73,15 +72,23 @@ herdr plugin action invoke usagebar.enable-toast
 herdr server reload-config
 ```
 
-`herdr plugin install` provisions the `usagebar` binary via the manifest's `[[build]]` hook: it builds with the local Go toolchain (≥ 1.25) when available, and otherwise downloads a prebuilt binary from [GitHub Releases](https://github.com/senna-lang/herdr-agent-usage/releases) (macOS / Linux, arm64 / amd64). `usagebar.setup` repeats this resolution as a fallback for installs predating the build hook. To build manually instead, run `make build` in the plugin root.
+`herdr plugin install` provisions the `usagebar` binary via the manifest's `[[build]]` hook. It builds with the local Go toolchain (≥ 1.26) when that toolchain is available, and otherwise downloads the prebuilt binary of the exact `v<version>` in `herdr-plugin.toml` from [GitHub Releases](https://github.com/senna-lang/herdr-agent-usage/releases). macOS and Linux assets are `usagebar-<os>-<arch>`. The release workflow builds `usagebar-windows-amd64.exe` and `usagebar-windows-arm64.exe` when a tag is published. Published tags v0.5.28 and v0.5.29 do not include them, so a Windows install of this checkout requires Go ≥ 1.26. To build manually, run `make build` in the plugin root. On Windows, from the plugin root:
 
-Release downloads are pinned to the version in `herdr-plugin.toml`: the binary and `SHA256SUMS` must come from that exact `v<version>` release. The installer requires `shasum` or `sha256sum` and verifies the selected file before making it executable or running it. Missing or invalid checksums, unavailable release assets, or verification failures abort installation without replacing the existing binary; a failed install hook lets Herdr retain the previous working installation. There is no automatic fallback to `latest`.
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin\ensure-binary.ps1 --build
+```
+
+Those are the flags the Windows `[[build]]` hook uses, with `--build` so a failed compile is reported instead of downloading a release. `go build` renames a running `bin\usagebar.exe`, so this works while the limits pane still holds the old binary.
+
+Actions and the limits pane run `bin/usagebar` directly on every platform. Herdr rejects two actions with the same id even when their `platforms` differ, so they cannot have per-platform wrappers; on Windows Herdr resolves `bin/usagebar` to `bin\usagebar.exe`. On Windows the event and startup hooks run the binary directly as well, and `bin\ensure-binary.ps1` is the build hook.
+
+Release downloads are pinned to the version in `herdr-plugin.toml`: the binary and `SHA256SUMS` must come from that exact `v<version>` release. There is no automatic fallback to `latest`. The macOS and Linux installer requires `shasum` or `sha256sum` and verifies the selected file before making it executable or running it. The Windows installer hashes with .NET SHA-256 and does not need those tools. It stages under `bin\.usagebar-download.<random>` and does not remove a killed install's directory automatically; delete that directory by hand when no install is running. Missing or invalid checksums, unavailable release assets, or verification failures abort installation without replacing the existing binary; a failed install hook lets Herdr retain the previous working installation.
 
 A release download that is SIGKILLed can leave a staging directory behind in `bin/`, because SIGKILL skips the installer's cleanup trap. Staging directories are named `bin/.usagebar-download.<scope>.<pid>.<random>`. The `<pid>` is the staging subshell that created the directory, not the installer shell that spawned it. The `<scope>` names the boot and, on Linux, the PID namespace that issued that PID: `linux-<boot_id>-pidns<namespace>` on Linux and `darwin-<kern.bootsessionuuid>` on macOS. `bin/` can be shared by installers in several containers or boots, so a bare PID means nothing outside its scope. On the next release download, the installer removes a staging directory only when its scope equals the current installer's scope and the process listing of that PID namespace confirms the PID is no longer running. Directories from another boot or PID namespace, names it cannot parse, and every directory when the current scope is unavailable are left in place; a reused PID or unavailable process listing also leaves a directory in place. An installer that cannot identify its scope stages under `bin/.usagebar-download.unscoped.<random>`, which is never removed automatically. Legacy `bin/.usagebar-download.<random>` directories and owner-only `bin/.usagebar-download.<pid>.<random>` directories from earlier development builds that were never released are never removed automatically either; delete them by hand only when no install is running in any container that shares `bin/`. If temporary directories are unavailable outside `bin/`, an interrupted PID probe can also leave a `bin/usagebar-owner.<random>` directory that requires manual removal.
 
 On Linux the installer also leaves every staging directory in place unless `/proc` shows its own PID namespace: `/proc/self/ns/pid` and `/proc/$$/ns/pid` must name the same namespace, and the innermost `NSpid` value in `/proc/$$/status` must be the installer's own PID. Any unreadable or malformed value skips cleanup only; the install itself still proceeds.
 
-For an unreleased checkout, install Go and run `make build` in that checkout, or select an explicit released ref with `herdr plugin install senna-lang/herdr-agent-usage --ref v<version>`. If verification fails, do not bypass it: check the release assets and retry, or build from source. These checksums detect corruption and artifact mix-ups relative to the release metadata; they do not independently authenticate a compromised publisher.
+Installing on Windows requires a Windows-capable source ref. The released v0.5.28 and v0.5.29 refs themselves do not support Windows, because neither tagged manifest declares it, regardless of whether Go is installed. A Windows-capable source checkout can build on Windows using Go ≥ 1.26 when its manifest pins a release tag without Windows assets (`make build`, or the Windows command above); for an unreleased checkout, that source build is the only path. The version in that selected source ref's manifest, not the CLI `--ref` itself, determines the exact prebuilt release tag. `herdr plugin install senna-lang/herdr-agent-usage --ref v<version>` avoids Go only when that manifest release publishes the matching asset and `SHA256SUMS` and they verify. It never selects `latest`. If verification fails, do not bypass it: check the release assets and retry, or build from source. These checksums detect corruption and artifact mix-ups relative to the release metadata; they do not independently authenticate a compromised publisher.
 
 ## Update
 
@@ -91,7 +98,7 @@ On Herdr 0.9.4+:
 herdr plugin update usagebar --yes
 ```
 
-That refetches the GitHub-managed checkout and runs `[[build]]` again. Running plugin panes keep their original files; new invocations pick up the update without a config reload. Startup hooks run at the next server start. Locally linked plugins are left alone — rebuild those with `make build`.
+That refetches the GitHub-managed checkout and runs `[[build]]` again. Running plugin panes keep their original files; new invocations pick up the update without a config reload. Startup hooks run at the next server start. Locally linked plugins are left alone — rebuild those with `make build` (Windows: `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin\ensure-binary.ps1 --build`, which works while the limits pane still runs the old binary).
 
 On Herdr older than 0.9.4 there is no separate update command:
 
@@ -164,6 +171,17 @@ herdr plugin action invoke usagebar.setup
 | **Agent Usage pane** | One block per billing provider, independent of harness. Subscription providers show plan windows and cross-harness pane activity. Pay-as-you-go backends show one merged 24h / 7d / 30d block, model breakdown, and pane share even when multiple harnesses use the same backend. Prompt-cache data stays sidebar-only, except red-band panes (<50% session hit rate), which produce a `⚠ low cache performance` warning |
 | **Toasts** (optional) | Remaining-limit warnings at configured thresholds (default 50 / 20 / 10 / 5 % left) |
 
+For Claude Code, the context meter uses the window size reported by the
+session's statusLine when available. Token counts still come from the transcript.
+The observed size is scoped to the Claude profile and expires after 24 hours;
+without a recent observation the meter falls back to the model's default.
+When a pane refresh or periodic sidebar update finds the same session in
+multiple profiles, it clears the previous account, context and cache values.
+Once the session matches just one profile again, the periodic update restores
+its readings, even with quota collection turned off. A pane event with quotas
+disabled keeps the last account and context readings if the transcript is only
+temporarily missing.
+
 ### Supported agents
 
 | Agent | Sidebar context + limit | Limits pane | Notes |
@@ -177,10 +195,14 @@ herdr plugin action invoke usagebar.setup
 | Grok | Yes | Yes | Context from `signals.json`; SuperGrok credits when auth is present. Custom models (`~/.grok/config.toml` `[model.*]` with `base_url`) are pay-as-you-go and labelled from the endpoint host (openai, ollama, …) |
 | OMP (Oh My Pi) | Yes | Yes | Session jsonl plus its credential metadata. Subscription routes: OpenCode Go, Grok OAuth, Anthropic OAuth → Claude, and OpenAI Codex OAuth → Codex. API-key backends show backend-scoped session burn |
 | Kilo Code | Yes | Yes | Context from the session store's `step-finish` parts; Kilo Pass monthly credit window from the account's own allowance, authenticated with the gateway login in `auth.json`. Kilo publishes no 5h/7d bucket, so those stay empty. Without a Kilo Pass the account pays from a shared credit balance, which Kilo reports without a limit — that shows as a balance note, never a fabricated percentage. A Kilo pane running on OpenCode Go routes to that account's windows. See [docs/kilo-contract.md](docs/kilo-contract.md) |
+| Kimi Code CLI | Yes | Yes | Exact session lookup through `$KIMI_CODE_HOME/session_index.jsonl` (default `~/.kimi-code`); the latest main-agent turn's recorded input tokens give the last measured prompt size. No context-window denominator is inferred. Managed subscription quota is read from the official `/coding/v1/usages` endpoint using the CLI’s unexpired OAuth access token, without token refresh. Zero ratios require matching independent absolute counters; inconsistent windows are hidden. Users must run `herdr integration install kimi` to provide the exact session ID; without it, the context row stays empty. This targets the current TypeScript Kimi Code CLI, not the retired Python `kimi-cli`. |
 | Pi coding agent | Yes | Yes | Session jsonl plus `~/.pi/agent/auth.json`; context windows come from Pi's `models-store.json` / `models.json`, and session trees plus compaction boundaries are respected. Uses the same recognized OAuth/subscription routes and pay-as-you-go rules as OMP |
 | Devin | Yes | Yes | Context occupancy from the newest request's `context_input_tokens` in `cli/sessions.db` (no local context-limit catalog, so the count has no denominator); daily and weekly plan-quota windows from the seat-status call Devin's own tooling makes, authenticated with the CLI login in `credentials.toml`. A non-zero extra-usage balance shows as a note, never a bar. Session-wide token aggregates are deliberately not read — the store grows to tens of GB and per-request dedup would parse every node — so `$cache_*` shows the newest request's rate and the limits pane shows no token-share row. See [docs/devin-contract.md](docs/devin-contract.md) |
 
 Percentages in the limits pane default to **remaining** (`% left`). Higher is safer.
+
+Kimi Code CLI's [session layout](https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/configuration/data-locations.md) and [durable usage records](https://github.com/MoonshotAI/kimi-code/blob/main/packages/agent-core-v2/src/features/usage/agent/usageOps.ts) support the context reading above. The CLI obtains plan quota through an authenticated [managed usage request](https://github.com/MoonshotAI/kimi-code/blob/main/packages/oauth/src/managed-usage.ts), not a local session record. Because of reported [zero-ratio inconsistencies](https://github.com/MoonshotAI/kimi-code/issues/3908), this collector joins `usages` ratios to the separate `usage` and `limits` counters by window and reset time, hides uncorroborated zero windows, and rejects conflicting values. The endpoint is restricted to `https://api.kimi.com/coding/v1/usages` or `https://api.kimi.ai/coding/v1/usages`; redirects and custom hosts are rejected. It selects the managed base URL from Kimi’s `config.toml` when no environment override is set. An expired login requires `/login` inside Kimi Code.
+
 Set `[ui] limit_percent = "used"` to show consumption instead; the bar fills as
 the window burns, but colour still tracks remaining headroom. Set `[ui] cache_display = false`
 to hide cache data from both the sidebar and Agent Usage pane.
@@ -598,7 +620,7 @@ For Claude 5h / 7d windows and toasts, pipe the status line through this plugin.
 }
 ```
 
-After install, resolve the path with `herdr plugin list` (plugin root under Herdr’s config). `usagebar.setup` prints a ready-to-paste command when `HERDR_PLUGIN_ROOT` is available.
+On Windows, do not save a direct path to `usagebar.exe`. Run `herdr plugin action invoke usagebar.setup` and paste the `statusLine` command it prints. That command resolves the current plugin through Herdr on each launch, so a later update does not leave Claude pointing at a removed checkout. Chain it with an existing statusLine rather than replacing one.
 
 ## Rate-limit alerts
 
@@ -811,7 +833,7 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   `--config-dir`, since Windows has no `/usr/bin/env` and herdr-app's `exec()`
   takes no environment. A checkout without symlink support is fine: install
   copies the target of `agent-usage-tabs/model.js`. The herdr TUI plugin
-  itself remains macOS and Linux only.
+  supports Windows too (see [Install](#install)).
 - Config dirs share windows only when the observation proves the same account.
   For Claude, the statusLine bridge records email and organization UUID with
   the windows; both must match the current login. Legacy untagged caches and
@@ -955,6 +977,7 @@ Network requests happen in the following cases:
 
 - `opencode.ai` — only when a session is available: `OPENCODE_GO_COOKIE`, or an `opencode.ai` cookie in a local Chromium profile. Results are cached for 2 minutes (10 after a failure), so a sidebar refresh does not mean a request. Disable with `USAGEBAR_DISABLE_BROWSER_COOKIES=1`
 - `grok.com` — only when `~/.grok/auth.json` exists (you ran `grok login`)
+- `api.kimi.com` or `api.kimi.ai` — only with an unexpired Kimi Code managed OAuth login. One read-only GET per collection to the official `/coding/v1/usages` endpoint. Custom hosts and redirects are rejected; the access token is never refreshed or stored by this plugin.
 - `api.kilo.ai` — only when `~/.local/share/kilo/auth.json` holds a Kilo Gateway device login (you ran `kilo auth login`). Two GETs per refresh: the credit balance and the Kilo Pass allowance. The host is pinned and redirects are not followed, so the login is never replayed elsewhere; `KILO_API_URL` is deliberately not honoured. Results are cached for 2 minutes (10 after a failure) and keyed to the login, so a second account never sees the first one's numbers. The gateway token is never written to disk
 - the `api_server_url` recorded in `~/.local/share/devin/credentials.toml` (`server.codeium.com` by default) — only when that file holds a Devin CLI login (you ran `devin login`). One POST per refresh: the seat status carrying daily/weekly quota. The host must be https, redirects are not followed, and results are cached for 2 minutes (10 after a failure) keyed to the login's hash; the key itself is never written to disk
 - `api.github.com` — on the first pane focus and then at most once every 24 hours, to check this plugin's latest public release. The request has no credentials and sends no usage or session data. Disable with `USAGEBAR_DISABLE_UPDATE_CHECK=1` (any non-empty value): no request is made and no update-check lock or state is created, including for the **Check for updates** action, which prints a disabled message instead. Usage monitoring is unaffected, and `notify.enabled = false` alone does not stop the check.
@@ -967,7 +990,7 @@ State files written by the plugin (caches, usage history, notification state, he
 
 - **Not a billing dashboard.** Local transcripts / rollouts / signals (and optional OpenCode web / Grok.com credits) can differ from official consoles (other machines, server-side windows).
 - **Herdr core config is not rewritten on install.** Use `usagebar.setup` / `usagebar.enable-toast` or edit by hand.
-- **macOS / Linux** only. On Herdr 0.9+, `$context` length follows the configured `ui.sidebar_width`, not a drag-resized or per-client sidebar.
+- On Herdr 0.9+, `$context` length follows the configured `ui.sidebar_width`, not a drag-resized or per-client sidebar.
 
 ## Contributing
 

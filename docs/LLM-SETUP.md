@@ -64,15 +64,27 @@ End state:
 ### 1. Prerequisites
 
 - Confirm `herdr` is on `PATH` and works (`herdr --help` or `herdr plugin list`).  
-- Herdr **≥ 0.7.5** is required.
-- OS: macOS or Linux.  
-- **Go toolchain ≥ 1.25** (`go version`) recommended. `usagebar.setup`
-  resolves the binary automatically on first run: it builds with Go when
-  available, else downloads the exact manifest version from GitHub Releases
-  and verifies it against that release's `SHA256SUMS` using `shasum` or
-  `sha256sum` before execution. It never falls back to `latest`. If that
-  release is unavailable, build the checkout with Go or select an explicit
-  released ref; never bypass checksum verification.  
+- Herdr **≥ 0.9.0** is required. The minimum is global, so macOS and Linux
+  rise with Windows. 0.9.0 is the first tagged Herdr with the Windows pane
+  resolver (herdrdev/herdr#3666). Windows runtime was manually tested on
+  Herdr 0.9.5. Sidebar rows still need 0.7.4+. `herdr plugin update` still
+  needs 0.9.4+.
+- OS: macOS, Linux, or Windows (Windows PowerShell 5.1 runs the build hook).
+- **Go toolchain ≥ 1.26** (`go version`) to build from source. On macOS and
+  Linux, the install builds with Go when available, otherwise downloads the
+  exact manifest version from GitHub Releases and verifies it against that
+  release's `SHA256SUMS` with `shasum` or `sha256sum` before execution. On
+  Windows the same hook hashes with .NET SHA-256 and does not need those
+  Unix tools. It never falls back to `latest`. Installing on Windows requires
+  a Windows-capable source ref. The released v0.5.28 and v0.5.29 refs
+  themselves do not support Windows, because neither tagged manifest declares
+  it, regardless of whether Go is installed. A Windows-capable source checkout
+  can build on Windows using Go ≥ 1.26 when its manifest pins a release tag
+  without Windows assets. The version in that selected source ref's manifest,
+  not the CLI `--ref` itself, determines the exact prebuilt release tag; that
+  tag must publish both the `.exe` and `SHA256SUMS` and they must verify.
+  For an unreleased checkout, that source build is required. Never bypass
+  checksum verification.
 - Recommended (ask if missing, do not force):
 
 ```bash
@@ -92,7 +104,8 @@ First inspect the current state with `herdr plugin list`:
 - If they asked to update a GitHub-managed install: on Herdr 0.9.4+ run
   `herdr plugin update usagebar --yes`; on older Herdr reinstall with
   `herdr plugin install senna-lang/herdr-agent-usage --yes`. Locally linked
-  trees are not updated by `plugin update` — rebuild those with `make build`.
+  trees are not updated by `plugin update` — rebuild those with `make build`
+  (Windows: `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin\ensure-binary.ps1 --build`).
 - **Plugin-id collision:** if a *different* plugin already claims the id
   `usagebar` (e.g. a locally linked dev tree or a self-made compatible
   plugin), installing would conflict. Tell the user what you found, get
@@ -128,8 +141,16 @@ This does two things:
 
 - **Resolves `bin/usagebar`** automatically if it is missing: builds with
   the local Go toolchain, else downloads the exact manifest release binary
-  and verifies its SHA-256 before execution. No separate `make build` is
-  needed when a matching, verifiable release is available.  
+  and verifies its SHA-256 before execution. Installing on Windows requires
+  a Windows-capable source ref. The released v0.5.28 and v0.5.29 refs
+  themselves do not support Windows, because neither tagged manifest declares
+  it, regardless of whether Go is installed. A Windows-capable source checkout
+  can build on Windows using Go ≥ 1.26 when its manifest pins a release tag
+  without Windows assets. The version in that selected source ref's manifest,
+  not the CLI `--ref` itself, determines the exact prebuilt release tag.
+  No separate source build is needed only when that manifest release publishes
+  a matching asset and `SHA256SUMS` and they verify. For an unreleased
+  checkout, install Go ≥ 1.26 and build from source.
 - Creates plugin config under
   `~/.config/herdr/plugins/config/usagebar/config.toml` when missing
   (`[notify]` thresholds, etc.). It does **not** by itself enable toast
@@ -143,15 +164,24 @@ herdr plugin log list --plugin usagebar --limit 5
 ```
 
 If the log shows a binary-resolution failure (exit 127), use the diagnostic
-to identify a missing exact-tag asset, missing checksum tool, or checksum
-failure. Install `shasum` or `sha256sum` if needed; never run an unverified
-download or substitute `latest`. For an unreleased checkout, install Go and
-run `make build` from the plugin root (resolve the path via `herdr plugin
-list`), or install an explicit released ref with
-`herdr plugin install senna-lang/herdr-agent-usage --ref v<version>`.
-For download access errors, repair network access or authenticate `gh`,
-then retry. A failed install hook preserves the previous working install.
-Re-invoke `usagebar.setup` once the binary is available.
+to identify a missing exact-tag asset or a checksum failure. On macOS and
+Linux, install `shasum` or `sha256sum` if the diagnostic says the checksum
+tool is missing. On Windows, do not install those tools; the installer
+hashes with .NET. Never run an unverified download or substitute `latest`.
+Installing on Windows requires a Windows-capable source ref. The released
+v0.5.28 and v0.5.29 refs themselves do not support Windows, because neither
+tagged manifest declares it, regardless of whether Go is installed. A
+Windows-capable source checkout can build on Windows using Go ≥ 1.26 when
+its manifest pins a release tag without Windows assets. For an unreleased
+checkout, install Go ≥ 1.26 and build from the plugin root (`make build`, or
+`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin\ensure-binary.ps1 --build`).
+The version in that selected source ref's manifest, not the CLI `--ref`
+itself, determines the exact prebuilt release tag.
+`herdr plugin install senna-lang/herdr-agent-usage --ref v<version>` avoids
+Go only when that manifest release publishes the matching asset and
+`SHA256SUMS` and they verify. For download access errors, repair network access or
+authenticate `gh`, then retry. A failed install hook preserves the previous
+working install. Re-invoke `usagebar.setup` once the binary is available.
 
 ### 4. Sidebar rows (required)
 
@@ -251,9 +281,11 @@ If the user declines keybindings, skip this step.
 
 Only if the user uses Claude Code and wants 5h/7d rate windows + Claude
 toasts via statusLine, offer to help. Do not change Claude settings without
-asking. The command should point at this plugin’s `bin/run-statusline.sh`
-(resolve path from `herdr plugin list` / plugin root). Prefer chaining with
-an existing statusLine rather than replacing it.
+asking. Prefer the command printed by `usagebar.setup`. On macOS and Linux
+that command points at this plugin's `bin/run-statusline.sh`. On Windows,
+do not save a direct `.exe` path: the printed command resolves the current
+plugin through Herdr on each launch. Prefer chaining with an existing
+statusLine rather than replacing it.
 
 ### 8. Smoke check
 

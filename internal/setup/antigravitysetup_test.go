@@ -9,7 +9,7 @@ import (
 )
 
 func TestAntigravitySetupLines_MentionsSlashCommandAndBridge(t *testing.T) {
-	joined := strings.Join(antigravitySetupLines("/plugin"), "\n")
+	joined := strings.Join(antigravitySetupLines("/plugin", "", ""), "\n")
 	for _, want := range []string{
 		"/statusline bash /plugin/bin/run-antigravity-statusline.sh",
 		"/statusline delete",
