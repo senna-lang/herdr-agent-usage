@@ -1,11 +1,11 @@
 /**
- * OpenCode Go limits collection (local cost pure helpers + DB read).
+ * OpenCode Go limits collection (local cost pure helpers + collector).
+ * The database read lives in opencodegodb_io.go.
  * Web cookie fetch is optional and skipped when cookie is unset.
  */
 package limits
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/planlabels"
-	_ "modernc.org/sqlite"
 )
 
 // OpenCodeGoCaps are official USD caps.
@@ -304,85 +303,6 @@ func ResolveOpenCodeLimitsDBPath() string {
 	return filepath.Join(home, ".local", "share", "opencode", "opencode.db")
 }
 
-func loadCostEventsFromDB(dbPath string) ([]CostEvent, error) {
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-
-	// Prefer the richer message+part query when the `part` table exists.
-	var hasPart int
-	_ = db.QueryRow(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='part' LIMIT 1`).Scan(&hasPart)
-	if hasPart == 1 {
-		rows, err := db.Query(`
-			WITH message_costs AS (
-			  SELECT
-			    id AS messageID,
-			    CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) AS timeCreated,
-			    CAST(json_extract(data, '$.cost') AS REAL) AS cost
-			  FROM message
-			  WHERE json_valid(data)
-			    AND json_extract(data, '$.providerID') = 'opencode-go'
-			    AND json_extract(data, '$.role') = 'assistant'
-			    AND json_type(data, '$.cost') IN ('integer', 'real')
-			)
-			SELECT timeCreated, cost FROM message_costs
-			UNION ALL
-			SELECT
-			  CAST(COALESCE(json_extract(p.data, '$.time.created'), p.time_created, m.time_created) AS INTEGER),
-			  CAST(json_extract(p.data, '$.cost') AS REAL)
-			FROM part p
-			JOIN message m ON m.id = p.message_id
-			WHERE json_valid(p.data)
-			  AND json_valid(m.data)
-			  AND json_extract(p.data, '$.type') = 'step-finish'
-			  AND json_type(p.data, '$.cost') IN ('integer', 'real')
-			  AND json_extract(m.data, '$.providerID') = 'opencode-go'
-			  AND json_extract(m.data, '$.role') = 'assistant'
-			  AND NOT EXISTS (
-			    SELECT 1 FROM message_costs WHERE message_costs.messageID = p.message_id
-			  )`)
-		if err == nil {
-			defer rows.Close()
-			var out []CostEvent
-			for rows.Next() {
-				var tc int64
-				var cost float64
-				if err := rows.Scan(&tc, &cost); err != nil {
-					continue
-				}
-				if !isFiniteF(cost) || cost < 0 {
-					continue
-				}
-				out = append(out, CostEvent{CreatedMs: tc, CostUSD: cost, ProviderID: "opencode-go"})
-			}
-			return out, nil
-		}
-	}
-
-	rows, err := db.Query(`
-		SELECT data, CAST(COALESCE(json_extract(data, '$.time.created'), time_created) AS INTEGER) AS timeCreated
-		FROM message
-		WHERE json_valid(data)
-		  AND json_extract(data, '$.providerID') = 'opencode-go'
-		  AND json_extract(data, '$.role') = 'assistant'`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []OpenCodeTokenRow
-	for rows.Next() {
-		var data string
-		var tc int64
-		if err := rows.Scan(&data, &tc); err != nil {
-			continue
-		}
-		list = append(list, OpenCodeTokenRow{Data: data, TimeCreated: tc})
-	}
-	return CostEventsFromMessageDataJSONs(list), nil
-}
-
 // CollectOpenCodeLimits prefers opencode.ai's own usage (authenticated with
 // OPENCODE_GO_COOKIE or an imported browser session) then the local DB
 // estimate. The web result — success or failure — is cached, because the
@@ -414,12 +334,12 @@ func CollectOpenCodeLimits(nowMs int64, dbPath string) ProviderLimits {
 	if dbPath == "" {
 		dbPath = ResolveOpenCodeLimitsDBPath()
 	}
-	if _, err := os.Stat(dbPath); err != nil {
-		note := "db not found: " + dbPath
-		return ProviderLimits{ProviderID: "opencode", Label: "OpenCode", Source: "none", FetchedAtMs: nowMs, Note: &note}
-	}
-	events, err := loadCostEventsFromDB(dbPath)
+	events, err := loadOpenCodeGoCosts(dbPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			note := "db not found: " + dbPath
+			return ProviderLimits{ProviderID: "opencode", Label: "OpenCode", Source: "none", FetchedAtMs: nowMs, Note: &note}
+		}
 		note := "db read failed: " + err.Error()
 		return ProviderLimits{ProviderID: "opencode", Label: "OpenCode", Source: dbPath, FetchedAtMs: nowMs, Note: &note}
 	}

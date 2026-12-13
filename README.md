@@ -593,10 +593,13 @@ Two ways to authenticate that fetch, tried in this order:
 
 Without either, usage falls back to an estimate from local
 `~/.local/share/opencode/opencode.db` (5h rolling, UTC week, calendar month),
-labeled `est.` in the panel note. Be aware that this estimate only sees spend
-recorded by the OpenCode CLI itself: sessions billed to the same subscription
-through another harness (OMP / Pi) are not in that database, so a pane can look
-idle while the real window is nearly full.
+labeled `est.` in the panel note. The saved complete event history under
+`~/.claude/herdr-usagebar/` is reused while the main database and its WAL are
+unchanged, without opening SQLite. When the main DB or WAL changes, the next refresh reads the complete history and recomputes the local estimate.
+Be aware that this estimate only sees spend recorded by the OpenCode
+CLI itself: sessions billed to the same subscription through another harness
+(OMP / Pi) are not in that database, so a pane can look idle while the real
+window is nearly full.
 
 To see which stage is working:
 
