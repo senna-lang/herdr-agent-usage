@@ -6,7 +6,7 @@
 ![herdr 0.9.0+](https://img.shields.io/badge/herdr-0.9.0%2B-6E56CF)
 ![platforms: linux | macOS | windows](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-lightgrey)
 
-Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app)) and a plugin for [Herdr TUI](https://herdr.dev/tui/).
+Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app)) and a plugin for [Herdr TUI](https://herdr.dev/tui/). Both support macOS, Linux and Windows.
 
 ![Herdr app with the Agent Usage panel showing Claude, Codex, and OpenCode quota windows](app/preview.png)
 
@@ -170,6 +170,17 @@ herdr plugin action invoke usagebar.setup
 | **Sidebar `$provider` row** | Subscription provider (`opencode-go`, `grok`, `claude`, …) on a subscription pane, or the backend actually billed on a pay-as-you-go pane (`deepseek`). The adjacent burn total is scoped to that same backend in the pane's session |
 | **Agent Usage pane** | One block per billing provider, independent of harness. Subscription providers show plan windows and cross-harness pane activity. Pay-as-you-go backends show one merged 24h / 7d / 30d block, model breakdown, and pane share even when multiple harnesses use the same backend. Prompt-cache data stays sidebar-only, except red-band panes (<50% session hit rate), which produce a `⚠ low cache performance` warning |
 | **Toasts** (optional) | Remaining-limit warnings at configured thresholds (default 50 / 20 / 10 / 5 % left) |
+
+For Claude Code, the context meter uses the window size reported by the
+session's statusLine when available. Token counts still come from the transcript.
+The observed size is scoped to the Claude profile and expires after 24 hours;
+without a recent observation the meter falls back to the model's default.
+When a pane refresh or periodic sidebar update finds the same session in
+multiple profiles, it clears the previous account, context and cache values.
+Once the session matches just one profile again, the periodic update restores
+its readings, even with quota collection turned off. A pane event with quotas
+disabled keeps the last account and context readings if the transcript is only
+temporarily missing.
 
 ### Supported agents
 
@@ -769,6 +780,20 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   ([contract](docs/collect-json-v1.md)). Both point usagebar at that folder
   (`HERDR_PLUGIN_CONFIG_DIR` through `/usr/bin/env`, or `--config-dir` on
   Windows); install seeds it with `[notify] delivery = "external"`.
+- **Codex login email (optional):** To show the current login in the Desktop
+  Usage panel, add this to the Desktop config above:
+
+  ```toml
+  [codex]
+  show_email = true
+  ```
+
+  The default is off. When enabled, `usagebar collect --format v1` includes
+  `currentLoginEmail` if the local `auth.json` ID token has an email claim.
+  The panel labels it **Current login** and keeps `CODEX_HOME` as the quota
+  row's identity: a saved rollout may predate an account switch. The email
+  does not identify the quota's owner or affect account matching. TUI panels
+  and notifications do not show the email.
 - **Claude statusLine (optional, recommended):** it keeps the 5h window fresh.
   Use one command for every Claude config dir; it routes by
   `CLAUDE_CONFIG_DIR` and must see the same config:
@@ -783,6 +808,21 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   or point statusLine at the TUI plugin config with `delivery = "herdr"`.
   Different config directories do not provide independent Claude delivery:
   the profile's cache and notification state are shared.
+- **Antigravity statusLine (optional):** The Desktop Usage panel reads weekly
+  quotas from the snapshot written by Antigravity's statusLine. Context usage
+  appears in `agy` itself, not in the Desktop panel. Run one of these inside
+  `agy`, using the installed binary's path:
+  - Linux: `/statusline "/home/<you>/.local/bin/usagebar" antigravity-statusline`
+  - macOS: `/statusline "/Users/<you>/.local/bin/usagebar" antigravity-statusline`
+  - Windows: `/statusline "C:\Users\<you>\.local\bin\usagebar.exe" antigravity-statusline`
+
+  If the binary is on `PATH`, use `usagebar` (or `usagebar.exe` on Windows)
+  instead of its full path. If the default plugin config and the Desktop
+  config use different quota allowlists, insert `--config-dir "<Desktop config dir>"`
+  before `antigravity-statusline` so the writer uses the Desktop policy.
+  Both the writer and the panel must allow `agy`. Select **All** in the panel
+  if `agy` runs outside a recognized Desktop pane. `/statusline delete`
+  restores the built-in Antigravity status line.
 - **Windows:** run the install script from Git Bash (Git for Windows), with Go
   and herdr-app on `PATH`. It builds `~/.local/bin/usagebar.exe` and writes
   `C:/...` paths into `local.json`; the mods run the `.exe` directly with

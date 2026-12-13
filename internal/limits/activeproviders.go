@@ -34,8 +34,13 @@ func ActiveProviderSet(openPanes []OpenPaneSnapshot) map[string]bool {
 	codexProfiles := ResolvedCodexProfiles()
 	grokProfiles := ResolvedGrokProfiles()
 	openCodeProfiles := ResolvedOpenCodeProfiles()
+	return activeProviderSetForProfiles(profiles, codexProfiles, grokProfiles, openCodeProfiles, openPanes)
+}
+
+func activeProviderSetForProfiles(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, openPanes []OpenPaneSnapshot) map[string]bool {
+	resolve := BuildHarnessPaneProviderResolver(profiles, codexProfiles, grokProfiles, openCodeProfiles)
 	return activeProviderSetWith(profiles, codexProfiles, grokProfiles, openCodeProfiles, openPanes, func(pane OpenPaneSnapshot) (string, bool) {
-		providerID, _, ok := resolveBilledPane(profiles, codexProfiles, grokProfiles, openCodeProfiles, pane)
+		providerID, _, ok := resolveBilledPane(resolve, pane)
 		return providerID, ok
 	})
 }

@@ -45,13 +45,21 @@ func QuotaSubscriptionLimitsProviderID(providerID string, pane OpenPaneSnapshot,
 // open pane. A configured family policy keeps profiles scoped to their family;
 // an unset policy retains the legacy provider-ID filters.
 func (opts *CollectOptions) FilterQuotaProviders(panes []OpenPaneSnapshot, panesOK, activeOnly bool) {
+	billingDeps := opts.billingDeps
+	if billingDeps == nil {
+		billingDeps = DefaultBillingDeps
+	}
 	if opts.Families == nil {
 		var active map[string]bool
-		if activeOnly {
-			active = ActiveProviderFilter(panes, panesOK)
+		if activeOnly && panesOK {
+			activeProviderSet := opts.activeProviderSet
+			if activeProviderSet == nil {
+				activeProviderSet = ActiveProviderSet
+			}
+			active = activeProviderSet(panes)
 		}
 		opts.quotaProviders = nil
-		filter := IntersectFilters(active, BillingProviderFilter(panes, panesOK, DefaultBillingDeps()))
+		filter := IntersectFilters(active, BillingProviderFilter(panes, panesOK, billingDeps()))
 		opts.Only = IntersectFilters(filter, opts.Only)
 		return
 	}
@@ -59,7 +67,7 @@ func (opts *CollectOptions) FilterQuotaProviders(panes []OpenPaneSnapshot, panes
 		opts.quotaProviders = map[quotaProvider]bool{}
 		return
 	}
-	opts.quotaProviders = quotaProviderFilterWith(panes, panesOK, activeOnly, opts.Families, DefaultBillingDeps())
+	opts.quotaProviders = quotaProviderFilterWith(panes, panesOK, activeOnly, opts.Families, billingDeps())
 }
 
 type quotaProvider struct{ family, id string }

@@ -170,14 +170,15 @@ func codexProfileByIDIn(profiles []codex.CodexProfile, id string) (codex.CodexPr
 }
 
 // applyCodexProfileGrouping nests pl under the shared "Codex" heading when
-// multiProfile is true. AccountLabel carries the configured label (or id);
-// auth.json has no email we are willing to decode here.
+// multiProfile is true. AccountLabel carries the configured label (or id).
+// The identity always stays the profile's Codex home.
 func applyCodexProfileGrouping(pl ProviderLimits, p codex.CodexProfile, multiProfile bool) ProviderLimits {
-	pl = withProfileIdentity(pl, p.ID, p.Label, p.Home)
+	pl.ProfileID = p.ID
+	pl.ProfileLabel = p.Label
+	pl.Identity = p.Home
 	pl.Home = p.Home
 	pl.Configured = !p.Implicit
 	pl.Installed = dirExists(p.Home)
-	pl.Account = codex.AccountIDIn(p.Home)
 	if !multiProfile {
 		return pl
 	}
@@ -275,15 +276,18 @@ func dirHasEntries(path string) bool {
 	return err == nil && len(names) > 0
 }
 
-// WatchDirs lists Codex session trees whose changes mean fresh limit data.
-// Claude statusLine caches are files, not directories: see WatchFiles.
+// WatchDirs lists the snapshot's Codex session trees whose changes mean fresh
+// limit data. Claude statusLine caches are files, not directories: see WatchFiles.
 // Folders may not exist yet. The slice is never nil.
-func WatchDirs() []string {
+func (opts *CollectOptions) WatchDirs() []string {
 	dirs := []string{}
 	seen := map[string]bool{}
-	for _, home := range configuredCodexHomes() {
-		dir := filepath.Join(home, "sessions")
-		if dir == "" || seen[dir] {
+	for _, profile := range opts.codexProfiles {
+		if profile.Home == "" {
+			continue
+		}
+		dir := filepath.Join(profile.Home, "sessions")
+		if seen[dir] {
 			continue
 		}
 		seen[dir] = true

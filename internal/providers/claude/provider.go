@@ -13,10 +13,10 @@ import (
 )
 
 // Provider is the Claude UsageProvider.
-var Provider = provider.FuncOpenTranscriptProvider{
+var Provider = paneProfileProvider{provider.FuncOpenTranscriptProvider{
 	FuncProvider:       provider.FuncProvider{ID: "claude", Func: resolveClaudeUsage},
 	OpenTranscriptFunc: resolveOpenTranscriptUsage,
-}
+}}
 
 var openTranscriptName = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}\.jsonl$`)
 

@@ -1,6 +1,6 @@
 id = "usagebar"
 name = "Agent Usage"
-version = "0.5.28"
+version = "0.5.29"
 # min_herdr_version is global: Herdr has no platform-scoped gate. 0.9.0 is the
 # first tagged release with the Windows pane resolver (herdrdev/herdr#3666),
 # so the Unix minimum rises with it. Sidebar tokens still require 0.7.4+.

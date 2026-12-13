@@ -6,8 +6,11 @@ package limits
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/setup"
 )
 
 func TestCollectAllProviderLimits_OrderAndStubs(t *testing.T) {
@@ -529,7 +532,8 @@ func TestWatchDirs_ListsCodexSessionsAndWatchFilesListsClaudeCaches(t *testing.T
 	if err := os.WriteFile(filepath.Join(pluginConfigDir, "config.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := WatchDirs(), []string{filepath.Join(codexHome, "sessions")}; strings.Join(got, "\n") != strings.Join(want, "\n") {
+	opts := DefaultCollectOptionsForReport(setup.LoadPluginConfig(pluginConfigDir))
+	if got, want := opts.WatchDirs(), []string{filepath.Join(codexHome, "sessions")}; !slices.Equal(got, want) {
 		t.Fatalf("WatchDirs() = %v, want %v", got, want)
 	}
 	wantFiles := []string{
@@ -538,5 +542,61 @@ func TestWatchDirs_ListsCodexSessionsAndWatchFilesListsClaudeCaches(t *testing.T
 	}
 	if got := WatchFiles(); strings.Join(got, "\n") != strings.Join(wantFiles, "\n") {
 		t.Fatalf("WatchFiles() = %v, want %v", got, wantFiles)
+	}
+}
+
+func TestCollectReportKeepsCodexProfileSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy string
+		wantRows     int
+	}{
+		{"explicit", "[ui]\nproviders = [\"codex\"]\n", 1},
+		{"unset", "", 1},
+		{"denied", "[ui]\nproviders = []\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, configDir := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("HERDR_PLUGIN_CONFIG_DIR", configDir)
+			path := setup.PluginConfigPath(configDir)
+			oldHome, newHome := filepath.Join(home, "old-home"), filepath.Join(home, "new-home")
+			const nowMs = 1767225601000 // One second after the rollout event.
+			sessionID := "old-session"
+			day := filepath.Join(oldHome, "sessions", "2026", "01", "01")
+			if err := os.MkdirAll(day, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rollout := `{"type":"event_msg","timestamp":"2026-01-01T00:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":500}},"rate_limits":{"primary":{"used_percent":14,"window_minutes":300,"resets_at":1767229200}}}}` + "\n"
+			if err := os.WriteFile(filepath.Join(day, "rollout-2026-01-01T00-00-00-"+sessionID+".jsonl"), []byte(rollout), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			oldConfig := tc.policy + "[[codex.profiles]]\nid = \"old\"\ncodex_home = \"" + oldHome + "\"\n"
+			if err := os.WriteFile(path, []byte(oldConfig), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			opts := DefaultCollectOptionsForReport(setup.ParsePluginConfigTOML(oldConfig))
+
+			newConfig := tc.policy + "[[codex.profiles]]\nid = \"new\"\ncodex_home = \"" + newHome + "\"\n"
+			if err := os.WriteFile(path, []byte(newConfig), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			panes := []OpenPaneSnapshot{{PaneID: "p1", Agent: "codex", SessionID: &sessionID}}
+			opts.FilterQuotaProviders(panes, true, true)
+			opts.BindPaneActivity(panes)
+			report := BuildCollectReport(CollectReportInput{
+				Providers: CollectAllProviderLimits(nil, nowMs, opts),
+				WatchDirs: opts.WatchDirs(),
+				Filter:    CollectFilterOpenPanes,
+				NowMs:     nowMs,
+			})
+			if rows := report.Providers; len(rows) != tc.wantRows || (tc.wantRows != 0 && (rows[0].ProviderID != "old" || rows[0].Home != oldHome)) {
+				t.Errorf("provider rows = %+v, want %d from the original profile %q", rows, tc.wantRows, oldHome)
+			} else if tc.wantRows != 0 && (rows[0].PaneActivity == nil || rows[0].PaneActivity.TotalTokens != 500) {
+				t.Errorf("original profile activity = %+v, want 500 total tokens", rows[0].PaneActivity)
+			}
+			if want := []string{filepath.Join(oldHome, "sessions")}; !slices.Equal(report.WatchDirs, want) {
+				t.Errorf("watchDirs = %v, want %v", report.WatchDirs, want)
+			}
+		})
 	}
 }

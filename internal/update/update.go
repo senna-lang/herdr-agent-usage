@@ -13,6 +13,7 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/herdrcli"
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/codex"
@@ -301,6 +302,15 @@ func writeWindowBandTokensWith(writer metadataTokenWriter, current map[string]st
 	}
 }
 
+func clearPaneAttributionTokens(writer metadataTokenWriter, paneID string, tokens map[string]string, force bool) {
+	writeMetadataTokenWith(writer, tokens, paneID, "limit", "", force)
+	writeLimitBandTokensWith(writer, tokens, paneID, "", -1, force, false)
+	writeWindowBandTokensWith(writer, tokens, paneID, nil, false)
+	writeMetadataTokenWith(writer, tokens, paneID, "context", "", force)
+	writeMetadataTokenWith(writer, tokens, paneID, "context_meter", "", force)
+	writeCacheHitTokensWith(writer, tokens, paneID, "", 0, force, false)
+}
+
 // A routed collector is keyed by its canonical family. A direct collector is
 // keyed by the pane's family, not by its potentially custom profile id.
 func sidebarQuotaFamily(agent, providerID, limitsProviderID string) string {
@@ -419,7 +429,7 @@ func RunUpdateForPane(paneID string, force bool) {
 	// collector or transcript is between complete records. Keep its last-known-
 	// good metadata until a positive update arrives; settled and forced updates
 	// may still clear stale values.
-	retainExistingOnEmpty := !force && pane.AgentStatus != nil && *pane.AgentStatus == "working"
+	retainExistingOnEmpty := !force && paneWorking(pane)
 	// Row 1 stands in for Herdr's built-in `tab`/`pane` tokens, which render
 	// blank whenever a tab keeps its auto-assigned numeric label and the
 	// pane was never renamed. Fall back through the workspace ("space")
@@ -443,37 +453,26 @@ func RunUpdateForPane(paneID string, force bool) {
 		return
 	}
 
-	cwd := paneCwdForUpdate(pane)
 	nowMs := time.Now().UnixMilli()
-	// Subscription limits only apply when the pane's session is billed against
-	// a subscription plan; a pay-as-you-go backend (API key, custom base_url)
-	// has no plan window to report against, so the row shows the pane's
-	// whole-session token/cost total instead.
-	var sid *string
-	if pane.AgentSession != nil {
-		sid = &pane.AgentSession.Value
-	}
-	snapshot := limits.OpenPaneSnapshot{PaneID: paneID, Agent: *pane.Agent, SessionID: sid, Cwd: cwd}
+	snapshot := paneSnapshot(paneID, pane)
 	families := limits.ResolvedProviderFamilies()
 
-	// Resolve which specific provider this pane belongs to. A multi-profile
-	// pane with no unique session-store match is intentionally left unresolved.
-	claudeProfiles := limits.ResolvedClaudeProfiles()
-	codexProfiles := limits.ResolvedCodexProfiles()
-	grokProfiles := limits.ResolvedGrokProfiles()
-	openCodeProfiles := limits.ResolvedOpenCodeProfiles()
-	providerID, resolved := limits.BuildHarnessPaneProviderResolver(
-		claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles,
-	)(snapshot)
-	if !resolved {
+	// A multi-profile pane with no unique session-store match is unresolved.
+	profiles := loadPaneProfiles()
+	providerID, match := profiles.resolver.Resolve(snapshot)
+	if match == provider.PaneProfileAmbiguous {
+		clearPaneAttributionTokens(herdrMetadataTokenWriter, paneID, pane.Tokens, force)
+		writeMetadataToken(pane.Tokens, paneID, "provider", *pane.Agent, force, false)
+		return
+	}
+	if match != provider.PaneProfileResolved {
 		if unresolvedQuotaDenied(families, snapshot.Agent) {
-			multi := sidebarHasMultipleProfiles(snapshot.Agent, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
+			multi := profiles.resolver.MultipleProfiles(snapshot.Agent)
 			clearDisabledQuotaTokens(herdrMetadataTokenWriter, paneID, pane.Tokens, multi, force)
 			writeMetadataToken(pane.Tokens, paneID, "provider", formatSidebarProvider(*pane.Agent, p.AgentID(), snapshot), force, retainExistingOnEmpty)
 			return
 		}
-		// Cannot tell which account this pane belongs to: clear rather than
-		// guess into the wrong account's limits/tokens.
+		// A missing match can be transient. Keep a working pane's tokens.
 		writeMetadataToken(pane.Tokens, paneID, "limit", "", force, retainExistingOnEmpty)
 		writeLimitBandTokens(pane.Tokens, paneID, "", -1, force, retainExistingOnEmpty)
 		writeWindowBandTokens(pane.Tokens, paneID, nil, retainExistingOnEmpty)
@@ -514,7 +513,7 @@ func RunUpdateForPane(paneID string, force bool) {
 			sidebarQuotaFamily(snapshot.Agent, providerID, limitsProviderID): true,
 		})
 		collectOptions.Only = map[string]bool{limitsProviderID: true}
-		collected := limits.CollectAllProviderLimits(cwd, nowMs, collectOptions)
+		collected := limits.CollectAllProviderLimits(snapshot.Cwd, nowMs, collectOptions)
 		if len(collected) > 0 {
 			providerLimits = &collected[0]
 		}
@@ -526,7 +525,7 @@ func RunUpdateForPane(paneID string, force bool) {
 	)
 
 	// When the account occupies $limit, the usage summary moves into $context.
-	_, accountText := sidebarAccountIdentity(snapshot.Agent, providerID, claudeProfiles, codexProfiles, grokProfiles, openCodeProfiles)
+	accountText := profiles.sidebarAccountLabel(snapshot.Agent, providerID)
 	limitToken := limitText
 	if accountText != "" {
 		limitToken = accountText
@@ -551,19 +550,7 @@ func RunUpdateForPane(paneID string, force bool) {
 	// backend it is actually billing ("deepseek") instead of the harness.
 	writeMetadataToken(pane.Tokens, paneID, "provider", providerText, force, retainExistingOnEmpty)
 
-	// Context tokens: claude is read from its resolved profile's own transcript
-	// root (bypassing the registry's default-root lookup) so a non-default
-	// account's context display doesn't fall back to ~/.claude/projects.
-	usage := resolvePaneUsage(
-		paneID,
-		pane,
-		p,
-		providerID,
-		claudeProfiles,
-		codexProfiles,
-		grokProfiles,
-		openCodeProfiles,
-	)
+	usage := profiles.resolvePaneUsage(paneID, pane, p, providerID)
 
 	contextPrefix := ""
 	if accountText != "" {
@@ -584,18 +571,13 @@ func RunUpdateForPane(paneID string, force bool) {
 
 	if usage == nil {
 		writeMetadataToken(pane.Tokens, paneID, "context", contextText(""), force, retainExistingOnEmpty && !staleQuotaContext)
-		// No meter this pass: keep the internal token's policy aligned with
-		// $context so the periodic publisher never rebuilds on a stale meter.
+		// Keep the raw meter aligned with $context when the usage read is empty.
 		writeMetadataToken(pane.Tokens, paneID, "context_meter", "", force, retainExistingOnEmpty)
 		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, retainExistingOnEmpty)
 		return
 	}
 
-	liveWidth := herdrcli.GetSidebarWidthColumns(paneID)
-	sidebarW := core.ResolveSidebarWidth(liveWidth, core.ResolveConfigSidebarWidth())
-	maxCols := core.EstimateStatusMaxColumns(&sidebarW)
-	maxCols = reserveColumnsFor(maxCols, contextPrefix)
-	statusText := core.FormatUsageStatus(*usage, core.FormatUsageOptions{MaxColumns: maxCols})
+	statusText := formatPaneContextMeter(paneID, *usage, contextPrefix)
 	writeMetadataToken(pane.Tokens, paneID, "context", contextText(statusText), force, retainExistingOnEmpty && !staleQuotaContext)
 	// The multi-profile periodic publisher rewrites only the limit prefix of
 	// $context. Publishing the raw meter here saves that consumer from parsing
@@ -607,13 +589,7 @@ func RunUpdateForPane(paneID string, force bool) {
 		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, false)
 		return
 	}
-	cacheText := ""
-	hit := 0.0
-	if cache := core.SidebarCache(*usage); cache != nil {
-		cacheText = core.FormatCacheStatus(*cache, time.Now().Unix())
-		hit = cache.HitPercent
-	}
-	writeCacheHitTokens(pane.Tokens, paneID, cacheText, hit, force, retainExistingOnEmpty)
+	writePaneCacheUsage(herdrMetadataTokenWriter, pane.Tokens, paneID, usage, time.Now().Unix(), force, retainExistingOnEmpty)
 }
 
 func attachClaudePromptCacheTTL(usage *core.ContextUsage, limitsCachePath string) {

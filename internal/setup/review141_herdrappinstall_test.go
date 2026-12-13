@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -498,6 +499,9 @@ func review141CopyDir(t *testing.T, src, dst string) {
 // uninstall. Bash overwrites an inherited OSTYPE, so a scratch BASH_ENV file
 // sets OSTYPE=cygwin after bash starts and before the script runs.
 func TestReview141CygwinUnsupported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("forcing OSTYPE does not change the Git Bash runtime on Windows")
+	}
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatalf("bash is required: %v", err)
@@ -508,12 +512,19 @@ func TestReview141CygwinUnsupported(t *testing.T) {
 	}
 	for _, command := range []string{"install", "status", "uninstall"} {
 		t.Run(command, func(t *testing.T) {
-			review141CygwinRejects(t, bash, script, command)
+			for _, tc := range []struct{ name, msystem string }{
+				{"without-msystem", ""},
+				{"inherited-ucrt64", "UCRT64"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					review141CygwinRejects(t, bash, script, command, tc.msystem)
+				})
+			}
 		})
 	}
 }
 
-func review141CygwinRejects(t *testing.T, bash, script, command string) {
+func review141CygwinRejects(t *testing.T, bash, script, command, msystem string) {
 	t.Helper()
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
@@ -556,6 +567,9 @@ func review141CygwinRejects(t *testing.T, bash, script, command string) {
 		"AGENT_USAGE_CONFIG_DIR=" + configDir,
 		"AGENT_USAGE_BIN=" + binPath,
 	}
+	if msystem != "" {
+		cmd.Env = append(cmd.Env, "MSYSTEM="+msystem)
+	}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("installer %s timed out\n%s", command, out)
@@ -568,14 +582,12 @@ func review141CygwinRejects(t *testing.T, bash, script, command string) {
 		}
 		code = exitErr.ExitCode()
 	}
-	if code == 0 {
-		t.Fatalf("cygwin %s exited 0\n%s", command, out)
+	if code != 1 {
+		t.Fatalf("cygwin %s exited %d; want 1\n%s", command, code, out)
 	}
-	if !strings.Contains(string(out), "Git Bash (Git for Windows)") {
-		t.Fatalf("cygwin %s output missing Git Bash diagnostic\n%s", command, out)
-	}
-	if strings.Contains(string(out), "no herdr-app home") {
-		t.Fatalf("cygwin %s reached generic preflight\n%s", command, out)
+	const diagnostic = "herdr-app-install: Cygwin is unsupported; use Git Bash (Git for Windows)\n"
+	if string(out) != diagnostic {
+		t.Fatalf("cygwin %s output = %q; want %q", command, out, diagnostic)
 	}
 	if !reflect.DeepEqual(before, p2UpgradeSnapshot(t, root)) {
 		t.Fatal("scratch tree changed")
