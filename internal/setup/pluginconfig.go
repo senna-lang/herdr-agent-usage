@@ -56,7 +56,11 @@ type PluginConfig struct {
 	ClaudeProfiles []claude.ProfileSpec
 	// CodexProfiles are the configured [[codex.profiles]] entries (unresolved).
 	// Empty means the single implicit "codex" profile is synthesized downstream.
-	CodexProfiles    []codex.ProfileSpec
+	CodexProfiles []codex.ProfileSpec
+	// CodexShowEmail opts into showing the current local login email as
+	// separate metadata in Herdr Desktop and JSON reports. It is read from
+	// auth.json's id_token and does not identify the owner of a quota reading.
+	CodexShowEmail   bool
 	GrokProfiles     []grok.ProfileSpec
 	OpenCodeProfiles []opencode.ProfileSpec
 }
@@ -148,7 +152,8 @@ type pluginConfigWire struct {
 		Profiles []profileWire `toml:"profiles"`
 	} `toml:"claude"`
 	Codex struct {
-		Profiles []codexProfileWire `toml:"profiles"`
+		ShowEmail *bool              `toml:"show_email"`
+		Profiles  []codexProfileWire `toml:"profiles"`
 	} `toml:"codex"`
 
 	Grok struct {
@@ -276,6 +281,12 @@ func DefaultPluginConfigTOML(config PluginConfig) string {
 		"# label = \"product\"",
 		"# codex_home = \"~/.codex-dev\"",
 		"",
+		"# Show the current Codex login email separately in Herdr Desktop and JSON reports.",
+		"# Off by default. The email comes from auth.json and does not identify",
+		"# the owner of a quota reading.",
+		"# [codex]",
+		"# show_email = true",
+		"",
 		"# Multi-account Grok: one GROK_HOME per profile.",
 		"# [[grok.profiles]]",
 		"# id = \"grok\"",
@@ -341,6 +352,9 @@ func ParsePluginConfigTOML(raw string) PluginConfig {
 	}
 	if wire.UI.CacheDisplay != nil {
 		cfg.CacheDisplay = *wire.UI.CacheDisplay
+	}
+	if wire.Codex.ShowEmail != nil {
+		cfg.CodexShowEmail = *wire.Codex.ShowEmail
 	}
 	if wire.UI.SidebarBars != nil {
 		cfg.SidebarBars = *wire.UI.SidebarBars
@@ -446,8 +460,13 @@ func ResolveActiveClaudeProfile(env map[string]string) (claude.ClaudeProfile, []
 // default when none are configured).
 func ResolveCodexProfiles(env map[string]string) []codex.CodexProfile {
 	cfg := LoadPluginConfig(ResolvePluginConfigDir(env))
+	return cfg.ResolveCodexProfiles(env)
+}
+
+// ResolveCodexProfiles resolves profiles from this config without loading it again.
+func (c PluginConfig) ResolveCodexProfiles(env map[string]string) []codex.CodexProfile {
 	home, _ := os.UserHomeDir()
-	return codex.ResolveProfiles(cfg.CodexProfiles, env, home)
+	return codex.ResolveProfiles(c.CodexProfiles, env, home)
 }
 
 // ResolveActiveCodexProfile picks the profile matching this process's

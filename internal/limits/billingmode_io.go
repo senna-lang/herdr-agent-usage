@@ -39,7 +39,10 @@ func DefaultBillingDeps() BillingDeps {
 	codexProfiles := ResolvedCodexProfiles()
 	grokProfiles := ResolvedGrokProfiles()
 	openCodeProfiles := ResolvedOpenCodeProfiles()
+	return billingDepsForProfiles(profiles, codexProfiles, grokProfiles, openCodeProfiles)
+}
 
+func billingDepsForProfiles(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile) BillingDeps {
 	ids := make([]string, len(profiles))
 	for i, profile := range profiles {
 		ids[i] = profile.ID
@@ -57,18 +60,15 @@ func DefaultBillingDeps() BillingDeps {
 		openCodeIDs[i] = profile.ID
 	}
 
+	resolve := BuildHarnessPaneProviderResolver(profiles, codexProfiles, grokProfiles, openCodeProfiles)
 	deps := BillingDeps{
 		PaneMode: func(harnessID string, pane OpenPaneSnapshot) BillingMode {
 			providerID := harnessID
-			switch harnessID {
-			case "claude":
-				providerID, _ = BuildClaudePaneProviderResolver(profiles)(pane)
-			case "codex":
-				providerID, _ = BuildCodexPaneProviderResolver(codexProfiles)(pane)
-			case "grok":
-				providerID, _ = BuildGrokPaneProviderResolver(grokProfiles)(pane)
-			case "opencode":
-				providerID, _ = BuildOpenCodePaneProviderResolver(openCodeProfiles)(pane)
+			if isProfileQuotaFamily(harnessID) {
+				providerID = ""
+				if pane.Agent == harnessID {
+					providerID, _ = resolve.ProviderID(pane)
+				}
 			}
 			return paneBillingModeWith(profiles, codexProfiles, grokProfiles, openCodeProfiles, providerID, pane)
 		},
@@ -80,7 +80,7 @@ func DefaultBillingDeps() BillingDeps {
 		GrokProfileIDs:     grokIDs,
 		OpenCodeProfileIDs: openCodeIDs,
 		ResolvePane: func(pane OpenPaneSnapshot) (string, string, bool) {
-			return resolveBilledPane(profiles, codexProfiles, grokProfiles, openCodeProfiles, pane)
+			return resolveBilledPane(resolve, pane)
 		},
 	}
 	deps.quotaResolvePane = func(families map[string]bool, pane OpenPaneSnapshot) (quotaPaneTarget, bool) {
@@ -89,7 +89,7 @@ func DefaultBillingDeps() BillingDeps {
 		if harness == openCodeFamily && !families[harness] {
 			return quotaPaneTarget{}, false
 		}
-		id, direct := resolveDirectBilledPane(profiles, codexProfiles, grokProfiles, openCodeProfiles, harness, pane)
+		id, direct := resolve.ProviderID(pane)
 		if harness == openCodeFamily {
 			if !direct {
 				return quotaPaneTarget{}, false
@@ -146,38 +146,19 @@ func DefaultBillingDeps() BillingDeps {
 	return deps
 }
 
-func resolveBilledPane(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, pane OpenPaneSnapshot) (providerID, harnessID string, ok bool) {
+func resolveBilledPane(resolve HarnessPaneProviderResolver, pane OpenPaneSnapshot) (providerID, harnessID string, ok bool) {
 	harnessID, ok = agentToProvider[strings.ToLower(pane.Agent)]
 	if !ok {
 		return "", "", false
 	}
-	if !isProfileQuotaFamily(harnessID) {
-		if route, routed := paneSubscriptionRoute(harnessID, pane); routed {
-			return route.CollectorProviderID, harnessID, true
-		}
+	if isProfileQuotaFamily(harnessID) {
+		providerID, ok = resolve.ProviderID(pane)
+		return providerID, harnessID, ok
 	}
-	providerID, ok = resolveDirectBilledPane(profiles, codexProfiles, grokProfiles, openCodeProfiles, harnessID, pane)
-	return providerID, harnessID, ok
-}
-
-func isProfileQuotaFamily(family string) bool {
-	return family == claudeFamily || family == codexFamily || family == grokFamily || family == openCodeFamily
-}
-
-func resolveDirectBilledPane(profiles []claude.ClaudeProfile, codexProfiles []codex.CodexProfile, grokProfiles []grok.GrokProfile, openCodeProfiles []opencode.OpenCodeProfile, harnessID string, pane OpenPaneSnapshot) (providerID string, ok bool) {
-	switch harnessID {
-	case "claude":
-		providerID, ok = BuildClaudePaneProviderResolver(profiles)(pane)
-	case "codex":
-		providerID, ok = BuildCodexPaneProviderResolver(codexProfiles)(pane)
-	case "grok":
-		providerID, ok = BuildGrokPaneProviderResolver(grokProfiles)(pane)
-	case "opencode":
-		providerID, ok = BuildOpenCodePaneProviderResolver(openCodeProfiles)(pane)
-	default:
-		return harnessID, true
+	if route, routed := paneSubscriptionRoute(harnessID, pane); routed {
+		return route.CollectorProviderID, harnessID, true
 	}
-	return providerID, ok
+	return harnessID, harnessID, true
 }
 
 // paneBillingModeWith dispatches by provider id against an explicit profile

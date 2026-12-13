@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
@@ -201,23 +202,9 @@ func resolveUsageForPath(path string) *TranscriptUsage {
 	if err != nil {
 		return nil
 	}
-	return ExtractLatestUsageFromLines(lines)
-}
-
-// ResolveProfileForSession scans each profile's ProjectsRoot for the session's
-// transcript file. Session UUIDs are globally unique, so at most one profile
-// should match; returns ok=false when none do (never guesses).
-func ResolveProfileForSession(sessionID string, roots map[string]string) (providerID string, ok bool) {
-	if sessionID == "" {
-		return "", false
+	usage := ExtractLatestUsageFromLines(lines)
+	if usage != nil {
+		usage.observedWindowTokens = contextWindowForTranscript(path, time.Now().UnixMilli())
 	}
-	for id, root := range roots {
-		if root == "" {
-			continue
-		}
-		if findSessionFileIn(root, sessionID) != "" {
-			return id, true
-		}
-	}
-	return "", false
+	return usage
 }

@@ -24,23 +24,26 @@ set -euo pipefail
 
 # Windows runs this script in Git Bash (Git for Windows / MSYS2). herdr-app is a
 # native Windows program there: it needs usagebar.exe and C:/... paths in
-# local.json. Cygwin is unsupported. OSTYPE is bash's own (msys in Git Bash):
-# no external command, so a minimal PATH still works. Reject Cygwin before any
-# install, status, or uninstall stage and before any state change.
+# local.json. Git Bash usually reports OSTYPE=msys, but some builds report
+# cygwin. MSYSTEM can be inherited by non-MSYS shells, so for cygwin* use the
+# runtime's own uname, independently of PATH. Set MSYSTEM=MSYS only for uname
+# to select MSYS_NT-* on Git Bash; Cygwin still reports CYGWIN_NT-*.
+# Reject unsupported runtimes before repo discovery or command dispatch.
+windows=0
 case "${OSTYPE:-}" in
+  msys*) windows=1 ;;
   cygwin*)
-    echo "herdr-app-install: Cygwin is unsupported; use Git Bash (Git for Windows)" >&2
-    exit 1
+    if ! sysname="$(MSYSTEM=MSYS /usr/bin/uname -s)" || [[ "$sysname" != MSYS_NT-* ]]; then
+      echo "herdr-app-install: Cygwin is unsupported; use Git Bash (Git for Windows)" >&2
+      exit 1
+    fi
+    windows=1
     ;;
 esac
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app_home="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 
-case "${OSTYPE:-}" in
-  msys*) windows=1 ;;
-  *) windows=0 ;;
-esac
 if [[ $windows -eq 1 ]]; then
   bin="${AGENT_USAGE_BIN:-$HOME/.local/bin/usagebar.exe}"
 else

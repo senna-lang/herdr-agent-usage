@@ -133,11 +133,13 @@ func WriteClaudeLimitsCacheGuarded(rateLimits RateLimitsInput, nowMs int64, path
 // cleared unless both are present. The statusLine bridge calls this so a
 // window write can stamp the account that produced it.
 func WithClaudeAccountProvenance(input RateLimitsInput, claudeJSONPath string) RateLimitsInput {
-	email, org, ok := claudeLoginIdentity(claudeJSONPath)
-	if !ok {
-		input.AccountEmail = ""
-		input.OrganizationUUID = ""
-		return input
+	var email, org string
+	if raw, err := os.ReadFile(claudeJSONPath); err == nil {
+		email, org = claudeLoginFromJSON(raw)
+		email, org = strings.TrimSpace(email), strings.TrimSpace(org)
+	}
+	if email == "" || org == "" {
+		email, org = "", ""
 	}
 	input.AccountEmail = email
 	input.OrganizationUUID = org
@@ -199,10 +201,14 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 		jsonPath = ResolveClaudeJSONPath()
 	}
 
-	loginEmail, loginOrg, loginComplete := claudeLoginIdentity(jsonPath)
-	accountKey := ""
-	if loginComplete {
-		accountKey = claudeAccountKey(loginEmail, loginOrg)
+	var borrowEmail, accountKey string
+	var fromJSON *ProviderLimits
+	var plan *string
+	if raw, err := os.ReadFile(jsonPath); err == nil {
+		var org string
+		borrowEmail, org = claudeLoginFromJSON(raw)
+		accountKey = claudeAccountKey(borrowEmail, org)
+		fromJSON, plan = limitsAndPlanFromClaudeJSON(raw, nowMs)
 	}
 
 	var chosen *ProviderLimits
@@ -219,12 +225,12 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 
 	// cachedUsageUtilization has no account of its own. The oauthAccount
 	// beside it is the login now, not proof of who those windows belong to.
-	consider(CollectClaudeLimitsFromJSON(nowMs, jsonPath), false)
+	consider(fromJSON, false)
 
 	if snap := readStatusLineSnapshot(nowMs, statusPath); snap.limits != nil {
 		cacheKey := claudeAccountKey(snap.email, snap.org)
 		switch {
-		case cacheKey != "" && loginComplete && cacheKey == accountKey:
+		case cacheKey != "" && cacheKey == accountKey:
 			consider(snap.limits, true)
 		case cacheKey == "":
 			consider(snap.limits, false)
@@ -233,7 +239,6 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 
 	// Borrow matches on email only. That is not organization provenance, so
 	// the reading may be shown but must not join another profile.
-	borrowEmail, _ := AccountEmailFromJSONPath(jsonPath)
 	if borrowed := borrowWindows("claude", "Claude", borrowEmail, nowMs); borrowed != nil {
 		consider(borrowed, false)
 	}
@@ -242,22 +247,22 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 		out := *chosen
 		if chosenProven {
 			out.Account = accountKey
+			// The statusLine payload carries no plan. A reading proven to be
+			// this login's takes the plan from the same login's oauthAccount.
+			out.PlanType = plan
 		}
 		return out
 	}
 	note := "no ~/.claude.json utilization and no statusLine cache"
-	out := ProviderLimits{
+	return ProviderLimits{
 		ProviderID:   "claude",
 		Label:        "Claude",
+		Account:      accountKey,
 		Source:       "none",
 		FetchedAtMs:  nowMs,
 		Note:         &note,
 		NoReadingYet: true,
 	}
-	if loginComplete {
-		out.Account = accountKey
-	}
-	return out
 }
 
 type statusLineSnapshot struct {

@@ -117,38 +117,6 @@ func TestResolveTranscriptPathForSessionIn_EmptySessionID(t *testing.T) {
 	}
 }
 
-func TestResolveProfileForSession_MatchesCorrectRoot(t *testing.T) {
-	rootA := t.TempDir()
-	rootB := t.TempDir()
-	writeSessionFile(t, rootB, "-home-user-b", "sess-b")
-
-	id, ok := ResolveProfileForSession("sess-b", map[string]string{
-		"claude":   rootA,
-		"claude-m": rootB,
-	})
-	if !ok || id != "claude-m" {
-		t.Fatalf("ok=%v id=%q", ok, id)
-	}
-}
-
-func TestResolveProfileForSession_NoMatchRefuses(t *testing.T) {
-	rootA := t.TempDir()
-	rootB := t.TempDir()
-	id, ok := ResolveProfileForSession("unknown-session", map[string]string{
-		"claude":   rootA,
-		"claude-m": rootB,
-	})
-	if ok {
-		t.Fatalf("expected no match, got id=%q", id)
-	}
-}
-
-func TestResolveProfileForSession_EmptySessionID(t *testing.T) {
-	if _, ok := ResolveProfileForSession("", map[string]string{"claude": t.TempDir()}); ok {
-		t.Fatal("empty session id must not match")
-	}
-}
-
 func compactBoundaryLine(postTokens int) string {
 	b, _ := json.Marshal(map[string]any{
 		"type": "system", "subtype": "compact_boundary",

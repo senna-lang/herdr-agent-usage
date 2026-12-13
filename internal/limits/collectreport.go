@@ -57,8 +57,10 @@ type ProviderReport struct {
 	ProfileID    string `json:"profileId"`
 	ProfileLabel string `json:"profileLabel"`
 	Identity     string `json:"identity"`
-	// Account is the opaque proven join key, not a display login. Identity is
-	// the display login. SameAccountAs is the providerId of the earlier retained entry.
+	// CurrentLoginEmail describes the local login, not the reading's owner.
+	CurrentLoginEmail string `json:"currentLoginEmail,omitempty"`
+	// Account is the opaque proven join key, not a display login.
+	// SameAccountAs is the providerId of the earlier retained entry.
 	Account       string `json:"account"`
 	SameAccountAs string `json:"sameAccountAs"`
 	// Home is the account's config/home dir, where its agent writes readings.
@@ -207,27 +209,28 @@ func emptyMessageFor(filter CollectFilter) string {
 
 func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) ProviderReport {
 	out := ProviderReport{
-		ProviderID:    p.ProviderID,
-		Family:        p.Family,
-		Label:         p.Label,
-		GroupLabel:    p.GroupLabel,
-		AccountLabel:  p.AccountLabel,
-		ProfileID:     p.ProfileID,
-		ProfileLabel:  p.ProfileLabel,
-		Identity:      p.Identity,
-		Account:       p.Account,
-		Home:          p.Home,
-		InUse:         p.InUse,
-		Configured:    p.Configured,
-		SameAccountAs: p.SameAccountAs,
-		PlanType:      p.PlanType,
-		Source:        p.Source,
-		FetchedAtMs:   p.FetchedAtMs,
-		Note:          p.Note,
-		Status:        p.Status(),
-		StaleMinutes:  p.StaleMinutes,
-		Action:        p.Action,
-		Windows:       make([]WindowReport, 0, 3),
+		ProviderID:        p.ProviderID,
+		Family:            p.Family,
+		Label:             p.Label,
+		GroupLabel:        p.GroupLabel,
+		AccountLabel:      p.AccountLabel,
+		ProfileID:         p.ProfileID,
+		ProfileLabel:      p.ProfileLabel,
+		Identity:          p.Identity,
+		CurrentLoginEmail: p.CurrentLoginEmail,
+		Account:           p.Account,
+		Home:              p.Home,
+		InUse:             p.InUse,
+		Configured:        p.Configured,
+		SameAccountAs:     p.SameAccountAs,
+		PlanType:          p.PlanType,
+		Source:            p.Source,
+		FetchedAtMs:       p.FetchedAtMs,
+		Note:              p.Note,
+		Status:            p.Status(),
+		StaleMinutes:      p.StaleMinutes,
+		Action:            p.Action,
+		Windows:           make([]WindowReport, 0, 3),
 	}
 	// Same slots and fallback tags as the text panel's richBlock.
 	slots := []struct {

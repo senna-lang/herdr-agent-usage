@@ -352,7 +352,7 @@ type paneSource func() ([]limits.OpenPaneSnapshot, bool)
 
 // Quota-only dashboards need Herdr only when filtering by open panes.
 // The family policy applies whether or not we have panes.
-func collectSnapshot(nowMs int64, activeOnly, includeActivity bool, listPanes paneSource, cfg setup.PluginConfig) panelSnapshot {
+func collectSnapshot(nowMs int64, activeOnly, includeActivity bool, listPanes paneSource, cfg setup.PluginConfig, opts limits.CollectOptions) panelSnapshot {
 	var snaps []limits.OpenPaneSnapshot
 	var panesOK bool
 	if includeActivity || (activeOnly && !cfg.QuotaPolicy.Disabled()) {
@@ -360,14 +360,11 @@ func collectSnapshot(nowMs int64, activeOnly, includeActivity bool, listPanes pa
 	}
 	snap := panelSnapshot{providers: []limits.ProviderLimits{}}
 	if !cfg.QuotaPolicy.Disabled() {
-		opts := limits.DefaultCollectOptionsWithFamilies(cfg.QuotaPolicy.Families)
 		if activeOnly {
 			opts.FilterQuotaProviders(snaps, panesOK, true)
 		}
 		if includeActivity {
-			opts.Attach = func(providers []limits.ProviderLimits, now int64) []limits.ProviderLimits {
-				return limits.CollectAndAttachPaneActivity(providers, snaps, now)
-			}
+			opts.BindPaneActivity(snaps)
 		}
 		base := limits.CollectAllProviderLimits(resolveCwd(), nowMs, opts)
 		hist := limits.LoadUsageHistory()
@@ -429,7 +426,8 @@ func runLimitsPane(args []string, cfg setup.PluginConfig, configDir string) erro
 	// --all bypasses the open-pane filter, not the quota policy.
 	activeOnly := !hasFlag(args, "--all")
 	collectPanel := func(nowMs int64) panelSnapshot {
-		return collectSnapshot(nowMs, activeOnly, true, openPaneSnapshots, cfg)
+		opts := limits.DefaultCollectOptionsWithFamilies(cfg.QuotaPolicy.Families)
+		return collectSnapshot(nowMs, activeOnly, true, openPaneSnapshots, cfg, opts)
 	}
 	formatPanel := func(snap panelSnapshot, nowMs int64) string {
 		layout := currentLayout(cfg.LimitPercent)
@@ -667,15 +665,13 @@ func runStatusLine(env map[string]string, config setup.PluginConfig) {
 		fmt.Fprintf(os.Stderr, "[usagebar-rate] read stdin: %v\n", err)
 		os.Exit(1)
 	}
+	observation, observed := claude.ParseContextWindowObservation(data)
 	stdinJSON := string(data)
 	allowQuota := config.QuotaPolicy.Allows(claude.Provider.AgentID())
 	promptCache := ratelimit.ParsePromptCache(stdinJSON)
-	if !allowQuota && promptCache == nil {
+	needsQuotaFlow := allowQuota || promptCache != nil
+	if !needsQuotaFlow && !observed {
 		return
-	}
-	var rateLimits *ratelimit.RateLimitsInput
-	if allowQuota {
-		rateLimits = ratelimit.ParseRateLimits(stdinJSON)
 	}
 	nowMs := time.Now().UnixMilli()
 
@@ -684,15 +680,26 @@ func runStatusLine(env map[string]string, config setup.PluginConfig) {
 	// env var identifies the account; when it is unset Claude is running the
 	// default account and the profile for ~/.claude is the match.
 	profile, profiles, known := setup.ResolveActiveClaudeProfile(env)
+	var rateLimits *ratelimit.RateLimitsInput
+	if allowQuota {
+		rateLimits = ratelimit.ParseRateLimits(stdinJSON)
+	}
 	if !known {
-		// Profiles are configured but none match this CLAUDE_CONFIG_DIR: skip all
-		// writes and notifications rather than misattribute the account. Name the
-		// mismatch on stderr — silently rendering correct numbers while never
-		// caching them is otherwise invisible. Still print the summary so the
-		// Claude status line renders.
+		// Never write or notify for an unmatched account. Report the
+		// mismatch even when only a context window would have been cached.
 		fmt.Fprintf(os.Stderr, "[usagebar-rate] no claude profile matches CLAUDE_CONFIG_DIR=%s; configured config_dirs: %s (skipping cache write and notifications)\n",
 			describeConfigDir(env["CLAUDE_CONFIG_DIR"]), describeProfileDirs(profiles))
-		printStatusLineSummary(rateLimits, config.LimitPercent)
+		if needsQuotaFlow {
+			printStatusLineSummary(rateLimits, config.LimitPercent)
+		}
+		return
+	}
+	if observed {
+		if err := profile.WriteContextWindowObservation(env["CLAUDE_CONFIG_DIR"], observation, nowMs); err != nil {
+			fmt.Fprintf(os.Stderr, "[usagebar-context] Claude context window cache write failed: %v\n", err)
+		}
+	}
+	if !needsQuotaFlow {
 		return
 	}
 
@@ -858,7 +865,8 @@ func runCollectJSON(args []string, cfg setup.PluginConfig) {
 	reportQuotaPolicyError("collect", cfg.QuotaPolicy)
 	nowMs := time.Now().UnixMilli()
 	activeOnly := !hasFlag(args, "--all")
-	snap := collectSnapshot(nowMs, activeOnly, !hasFlag(args, "--quotas-only"), listPanes, cfg)
+	opts := limits.DefaultCollectOptionsForReport(cfg)
+	snap := collectSnapshot(nowMs, activeOnly, !hasFlag(args, "--quotas-only"), listPanes, cfg, opts)
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if format == "" {
@@ -877,7 +885,7 @@ func runCollectJSON(args []string, cfg setup.PluginConfig) {
 		Providers:     snap.providers,
 		APIUsage:      snap.apiUsage,
 		LowCachePanes: snap.lowCachePanes,
-		WatchDirs:     limits.WatchDirs(),
+		WatchDirs:     opts.WatchDirs(),
 		WatchFiles:    limits.WatchFiles(),
 		Filter:        filter,
 		LimitPercent:  cfg.LimitPercent,
