@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/senna-lang/herdr-agent-usage/actions/workflows/ci.yml/badge.svg)](https://github.com/senna-lang/herdr-agent-usage/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)
-![herdr 0.7.5+](https://img.shields.io/badge/herdr-0.7.5%2B-6E56CF)
+![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)
+![herdr 0.9.0+](https://img.shields.io/badge/herdr-0.9.0%2B-6E56CF)
 ![platforms: linux | macOS | windows](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-lightgrey)
 
 Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app)) and a plugin for [Herdr TUI](https://herdr.dev/tui/).
@@ -42,9 +42,10 @@ requirements in [herdr-app](#herdr-app).
 | --- | --- | --- |
 | macOS | Yes | Yes |
 | Linux | Yes | Yes |
-| Windows | Yes: Windows PowerShell 5.1 (built in) runs the build hook | Yes: install from Git Bash with Go ([details](#herdr-app)) |
+| Windows | Yes: Windows PowerShell 5.1 runs the build hook. A source install needs Go ≥ 1.26 until the installed ref publishes Windows `.exe` files and `SHA256SUMS` | Yes: install from Git Bash with Go ([details](#herdr-app)) |
 
-- **Herdr ≥ 0.7.5**
+- **Herdr ≥ 0.9.0.** This minimum is global: Herdr has no per-platform gate, so macOS and Linux rise with Windows. 0.9.0 is the first tagged Herdr release with the Windows pane resolver ([herdr#3666](https://github.com/herdrdev/herdr/pull/3666)). Windows runtime was manually tested on Herdr 0.9.5. Sidebar tokens still require 0.7.4+. `herdr plugin update` still requires 0.9.4+.
+- **Go ≥ 1.26** to build from source.
 - Agent integrations for reliable session matching (recommended):
 
 ```bash
@@ -71,17 +72,23 @@ herdr plugin action invoke usagebar.enable-toast
 herdr server reload-config
 ```
 
-`herdr plugin install` provisions the `usagebar` binary via the manifest's `[[build]]` hook: it builds with the local Go toolchain (≥ 1.25) when available, and otherwise downloads a prebuilt binary from [GitHub Releases](https://github.com/senna-lang/herdr-agent-usage/releases) (macOS / Linux / Windows, arm64 / amd64). To build manually instead, run `make build` in the plugin root (Windows: `powershell -File bin\ensure-binary.ps1 --build`).
+`herdr plugin install` provisions the `usagebar` binary via the manifest's `[[build]]` hook. It builds with the local Go toolchain (≥ 1.26) when that toolchain is available, and otherwise downloads the prebuilt binary of the exact `v<version>` in `herdr-plugin.toml` from [GitHub Releases](https://github.com/senna-lang/herdr-agent-usage/releases). macOS and Linux assets are `usagebar-<os>-<arch>`. The release workflow builds `usagebar-windows-amd64.exe` and `usagebar-windows-arm64.exe` when a tag is published. Published tags v0.5.28 and v0.5.29 do not include them, so a Windows install of this checkout requires Go ≥ 1.26. To build manually, run `make build` in the plugin root. On Windows, from the plugin root:
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin\ensure-binary.ps1 --build
+```
+
+Those are the flags the Windows `[[build]]` hook uses, with `--build` so a failed compile is reported instead of downloading a release. `go build` renames a running `bin\usagebar.exe`, so this works while the limits pane still holds the old binary.
 
 Actions and the limits pane run `bin/usagebar` directly on every platform. Herdr rejects two actions with the same id even when their `platforms` differ, so they cannot have per-platform wrappers; on Windows Herdr resolves `bin/usagebar` to `bin\usagebar.exe`. On Windows the event and startup hooks run the binary directly as well, and `bin\ensure-binary.ps1` is the build hook.
 
-Release downloads are pinned to the version in `herdr-plugin.toml`: the binary and `SHA256SUMS` must come from that exact `v<version>` release. The installer requires `shasum` or `sha256sum` and verifies the selected file before making it executable or running it. Missing or invalid checksums, unavailable release assets, or verification failures abort installation without replacing the existing binary; a failed install hook lets Herdr retain the previous working installation. There is no automatic fallback to `latest`.
+Release downloads are pinned to the version in `herdr-plugin.toml`: the binary and `SHA256SUMS` must come from that exact `v<version>` release. There is no automatic fallback to `latest`. The macOS and Linux installer requires `shasum` or `sha256sum` and verifies the selected file before making it executable or running it. The Windows installer hashes with .NET SHA-256 and does not need those tools. It stages under `bin\.usagebar-download.<random>` and does not remove a killed install's directory automatically; delete that directory by hand when no install is running. Missing or invalid checksums, unavailable release assets, or verification failures abort installation without replacing the existing binary; a failed install hook lets Herdr retain the previous working installation.
 
 A release download that is SIGKILLed can leave a staging directory behind in `bin/`, because SIGKILL skips the installer's cleanup trap. Staging directories are named `bin/.usagebar-download.<scope>.<pid>.<random>`. The `<pid>` is the staging subshell that created the directory, not the installer shell that spawned it. The `<scope>` names the boot and, on Linux, the PID namespace that issued that PID: `linux-<boot_id>-pidns<namespace>` on Linux and `darwin-<kern.bootsessionuuid>` on macOS. `bin/` can be shared by installers in several containers or boots, so a bare PID means nothing outside its scope. On the next release download, the installer removes a staging directory only when its scope equals the current installer's scope and the process listing of that PID namespace confirms the PID is no longer running. Directories from another boot or PID namespace, names it cannot parse, and every directory when the current scope is unavailable are left in place; a reused PID or unavailable process listing also leaves a directory in place. An installer that cannot identify its scope stages under `bin/.usagebar-download.unscoped.<random>`, which is never removed automatically. Legacy `bin/.usagebar-download.<random>` directories and owner-only `bin/.usagebar-download.<pid>.<random>` directories from earlier development builds that were never released are never removed automatically either; delete them by hand only when no install is running in any container that shares `bin/`. If temporary directories are unavailable outside `bin/`, an interrupted PID probe can also leave a `bin/usagebar-owner.<random>` directory that requires manual removal.
 
 On Linux the installer also leaves every staging directory in place unless `/proc` shows its own PID namespace: `/proc/self/ns/pid` and `/proc/$$/ns/pid` must name the same namespace, and the innermost `NSpid` value in `/proc/$$/status` must be the installer's own PID. Any unreadable or malformed value skips cleanup only; the install itself still proceeds.
 
-For an unreleased checkout, install Go and run `make build` in that checkout, or select an explicit released ref with `herdr plugin install senna-lang/herdr-agent-usage --ref v<version>`. If verification fails, do not bypass it: check the release assets and retry, or build from source. These checksums detect corruption and artifact mix-ups relative to the release metadata; they do not independently authenticate a compromised publisher.
+Installing on Windows requires a Windows-capable source ref. The released v0.5.28 and v0.5.29 refs themselves do not support Windows, because neither tagged manifest declares it, regardless of whether Go is installed. A Windows-capable source checkout can build on Windows using Go ≥ 1.26 when its manifest pins a release tag without Windows assets (`make build`, or the Windows command above); for an unreleased checkout, that source build is the only path. The version in that selected source ref's manifest, not the CLI `--ref` itself, determines the exact prebuilt release tag. `herdr plugin install senna-lang/herdr-agent-usage --ref v<version>` avoids Go only when that manifest release publishes the matching asset and `SHA256SUMS` and they verify. It never selects `latest`. If verification fails, do not bypass it: check the release assets and retry, or build from source. These checksums detect corruption and artifact mix-ups relative to the release metadata; they do not independently authenticate a compromised publisher.
 
 ## Update
 
@@ -91,7 +98,7 @@ On Herdr 0.9.4+:
 herdr plugin update usagebar --yes
 ```
 
-That refetches the GitHub-managed checkout and runs `[[build]]` again. Running plugin panes keep their original files; new invocations pick up the update without a config reload. Startup hooks run at the next server start. Locally linked plugins are left alone — rebuild those with `make build` (Windows: `powershell -File bin\ensure-binary.ps1 --build`, which works while the limits pane still runs the old binary).
+That refetches the GitHub-managed checkout and runs `[[build]]` again. Running plugin panes keep their original files; new invocations pick up the update without a config reload. Startup hooks run at the next server start. Locally linked plugins are left alone — rebuild those with `make build` (Windows: `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin\ensure-binary.ps1 --build`, which works while the limits pane still runs the old binary).
 
 On Herdr older than 0.9.4 there is no separate update command:
 
@@ -598,14 +605,7 @@ For Claude 5h / 7d windows and toasts, pipe the status line through this plugin.
 }
 ```
 
-On Windows there is no wrapper script; the command runs the binary directly
-(forward slashes work in Git Bash, which Claude Code uses on Windows):
-
-```json
-"command": "C:/path/to/herdr-agent-usage/bin/usagebar.exe statusline"
-```
-
-After install, resolve the path with `herdr plugin list` (plugin root under Herdr’s config). `usagebar.setup` prints a ready-to-paste command when `HERDR_PLUGIN_ROOT` is available.
+On Windows, do not save a direct path to `usagebar.exe`. Run `herdr plugin action invoke usagebar.setup` and paste the `statusLine` command it prints. That command resolves the current plugin through Herdr on each launch, so a later update does not leave Claude pointing at a removed checkout. Chain it with an existing statusLine rather than replacing one.
 
 ## Rate-limit alerts
 

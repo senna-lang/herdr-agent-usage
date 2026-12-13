@@ -184,17 +184,16 @@ type openCodeProfileWire struct {
 	DataDir string `toml:"data_dir"`
 }
 
-// ResolvePluginConfigDir resolves the config directory.
-// HERDR_PLUGIN_CONFIG_DIR → else ~/.config/herdr/plugins/config/usagebar
+// ResolvePluginConfigDir resolves the plugin config directory.
+// HERDR_PLUGIN_CONFIG_DIR wins. Otherwise the directory is
+// <Herdr config dir>/plugins/config/usagebar, the same place Herdr's
+// plugin_config_dir("usagebar") uses. HERDR_CONFIG and HERDR_CONFIG_PATH
+// name the Herdr config file only; they do not move this directory.
 func ResolvePluginConfigDir(env map[string]string) string {
 	if fromEnv := env["HERDR_PLUGIN_CONFIG_DIR"]; fromEnv != "" {
 		return fromEnv
 	}
-	if xdg := env["XDG_CONFIG_HOME"]; xdg != "" {
-		return filepath.Join(xdg, "herdr", "plugins", "config", "usagebar")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "herdr", "plugins", "config", "usagebar")
+	return filepath.Join(herdrConfigDir(env), "plugins", "config", "usagebar")
 }
 
 // PluginConfigPath is config.toml under the plugin config dir.

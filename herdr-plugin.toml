@@ -1,8 +1,11 @@
 id = "usagebar"
 name = "Agent Usage"
 version = "0.5.28"
-# [[startup]] hooks landed in Herdr 0.7.5. Sidebar tokens still require 0.7.4+.
-min_herdr_version = "0.7.5"
+# min_herdr_version is global: Herdr has no platform-scoped gate. 0.9.0 is the
+# first tagged release with the Windows pane resolver (herdrdev/herdr#3666),
+# so the Unix minimum rises with it. Sidebar tokens still require 0.7.4+.
+# [[startup]] hooks landed in 0.7.5. herdr plugin update still requires 0.9.4+.
+min_herdr_version = "0.9.0"
 description = "Sidebar context meters, provider limit windows, and rate-limit toasts for Claude, Codex, OpenCode Go, OMP, Pi coding agent, Grok, Kilo Code, Devin, and Hermes Agent, plus context meters for Cursor"
 platforms = ["macos", "linux", "windows"]
 

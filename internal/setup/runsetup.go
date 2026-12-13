@@ -9,6 +9,7 @@ package setup
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -77,8 +78,13 @@ func RunSetup(options SetupOptions) SetupReport {
 		home,
 	)...)
 
+	// Plugin actions run in the checkout cwd. A relative native
+	// HERDR_CONFIG_PATH is resolved by the Herdr server against its own cwd,
+	// which setup cannot infer. Do not read, write, or present that path.
+	// Legacy HERDR_CONFIG and absolute HERDR_CONFIG_PATH keep resolver order.
+	blockedRelative := relativeNativeConfigBlockedInPluginAction(env)
 	toastWrote := false
-	if options.WriteToast {
+	if options.WriteToast && !blockedRelative {
 		result := AppendToastConfigIfMissing(herdrConfigPath)
 		toastWrote = result.Wrote
 		if result.Wrote {
@@ -88,25 +94,35 @@ func RunSetup(options SetupOptions) SetupReport {
 		}
 	}
 
-	toastStatusText := "Herdr config not found yet"
-	if _, err := os.Stat(herdrConfigPath); err == nil {
-		raw, _ := os.ReadFile(herdrConfigPath)
-		status := InspectToastConfig(string(raw))
-		switch {
-		case status.Kind == "missing":
-			toastStatusText = "toast: NOT configured (notifications may not appear)"
-		case status.Delivery == nil:
-			toastStatusText = "toast: section present, delivery not set"
-		default:
-			toastStatusText = "toast: delivery=" + *status.Delivery
+	if blockedRelative {
+		lines = append(lines,
+			"HERDR_CONFIG_PATH is relative ("+env["HERDR_CONFIG_PATH"]+"). This plugin action cannot use it: the Herdr server resolves a relative path against the server cwd, not the plugin checkout.",
+			"Set an absolute HERDR_CONFIG_PATH on the Herdr server, then retry.",
+			"",
+		)
+	} else {
+		toastStatusText := "Herdr config not found yet"
+		if _, err := os.Stat(herdrConfigPath); err == nil {
+			raw, _ := os.ReadFile(herdrConfigPath)
+			status := InspectToastConfig(string(raw))
+			switch {
+			case status.Kind == "missing":
+				toastStatusText = "toast: NOT configured (notifications may not appear)"
+			case status.Delivery == nil:
+				toastStatusText = "toast: section present, delivery not set"
+			default:
+				toastStatusText = "toast: delivery=" + *status.Delivery
+			}
 		}
+		lines = append(lines,
+			"Herdr config: "+herdrConfigPath,
+			"  "+toastStatusText,
+			"",
+			"── Paste into "+herdrConfigPath+" ──",
+			"",
+		)
 	}
 	lines = append(lines,
-		"Herdr config: "+herdrConfigPath,
-		"  "+toastStatusText,
-		"",
-		"── Paste into ~/.config/herdr/config.toml ──",
-		"",
 		"# Sidebar context + provider limit rows (Herdr 0.7.4+)",
 		"# If [ui.sidebar.agents] already exists, merge these rows; do not add a duplicate table.",
 		strings.TrimRight(SidebarRowsSnippet(), "\n"),
@@ -131,15 +147,36 @@ func RunSetup(options SetupOptions) SetupReport {
 	if root == "" {
 		root = "/path/to/herdr-agent-usage"
 	}
+	// The Windows launcher bakes this directory into the saved command and
+	// passes it to usagebar as HERDR_PLUGIN_CONFIG_DIR. It does not bake the
+	// plugin root: that is resolved on every statusLine invocation.
+	capturedHerdr := ""
+	if bridgeOS == "windows" {
+		capturedHerdr = captureHerdrExecutable(env)
+	}
 	lines = append(lines,
 		"Claude statusLine (optional, for CC rate windows):",
-		`  "command": "`+jsonString(bridgeCommand(root, "run-statusline.sh", "statusline"))+`"`,
+		`  "command": "`+jsonString(renderBridgeCommand(root, "run-statusline.sh", "statusline", pluginDir, capturedHerdr))+`"`,
 		"",
 	)
-	lines = append(lines, cursorSetupLines(root)...)
-	lines = append(lines, antigravitySetupLines(root)...)
+	lines = append(lines, cursorSetupLines(root, pluginDir, capturedHerdr)...)
+	lines = append(lines, antigravitySetupLines(root, pluginDir, capturedHerdr)...)
 
 	return SetupReport{Lines: lines, PluginConfigSeeded: seeded, ToastWrote: toastWrote}
+}
+
+// relativeNativeConfigBlockedInPluginAction reports whether this process is a
+// Herdr plugin action and the config path it would use is a relative native
+// HERDR_CONFIG_PATH. Legacy HERDR_CONFIG wins before that native path, matching
+// ResolveHerdrConfigPath. Direct CLI runs are not plugin actions, so a
+// cwd-relative HERDR_CONFIG_PATH stays usable there. Absolute checks use the
+// process-native filepath.IsAbs, the same native path rule as other setup paths.
+func relativeNativeConfigBlockedInPluginAction(env map[string]string) bool {
+	if env["HERDR_PLUGIN_ACTION_ID"] == "" || env["HERDR_CONFIG"] != "" {
+		return false
+	}
+	path := env["HERDR_CONFIG_PATH"]
+	return path != "" && !filepath.IsAbs(path)
 }
 
 func envFromOS() map[string]string {

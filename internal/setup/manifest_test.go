@@ -18,12 +18,13 @@ type manifestEntry struct {
 }
 
 type pluginManifest struct {
-	Platforms []string        `toml:"platforms"`
-	Build     []manifestEntry `toml:"build"`
-	Startup   []manifestEntry `toml:"startup"`
-	Events    []manifestEntry `toml:"events"`
-	Actions   []manifestEntry `toml:"actions"`
-	Panes     []manifestEntry `toml:"panes"`
+	MinHerdrVersion string          `toml:"min_herdr_version"`
+	Platforms       []string        `toml:"platforms"`
+	Build           []manifestEntry `toml:"build"`
+	Startup         []manifestEntry `toml:"startup"`
+	Events          []manifestEntry `toml:"events"`
+	Actions         []manifestEntry `toml:"actions"`
+	Panes           []manifestEntry `toml:"panes"`
 }
 
 func loadPluginManifest(t *testing.T) pluginManifest {
@@ -85,6 +86,22 @@ func TestPluginManifestCommandsAndPlatforms(t *testing.T) {
 	m := loadPluginManifest(t)
 	if got := strings.Join(m.Platforms, ","); got != "macos,linux,windows" {
 		t.Fatalf("platforms = %s", got)
+	}
+	// Herdr applies min_herdr_version on every platform. 0.9.0 is the first
+	// tagged release whose Windows pane resolver includes herdrdev/herdr#3666,
+	// so the Unix minimum rises with it.
+	if m.MinHerdrVersion != "0.9.0" {
+		t.Errorf("min_herdr_version = %q, want 0.9.0: Herdr applies this minimum on every platform, and Windows pane resolution requires the 0.9.0 resolver (herdrdev/herdr#3666)", m.MinHerdrVersion)
+	}
+	var windowsBuild []string
+	for _, e := range m.Build {
+		if containsString(e.Platforms, "windows") {
+			windowsBuild = e.Command
+		}
+	}
+	const windowsBuildHook = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin/ensure-binary.ps1 --in-tree"
+	if strings.Join(windowsBuild, " ") != windowsBuildHook {
+		t.Errorf("windows [[build]] = %q, want the exact-tag hook %q", windowsBuild, windowsBuildHook)
 	}
 	for _, kind := range []struct {
 		name    string

@@ -14,10 +14,14 @@
 # On Windows the manifest runs bin\usagebar.exe directly for every other entry
 # (Herdr resolves "bin/usagebar" through PATHEXT), so this is the only script.
 #
-# Build-or-download modes compile with the local Go toolchain and fall back to
-# the prebuilt binary of this checkout's exact release
+# Build-or-download modes compile with the local Go toolchain (1.26 or later)
+# and fall back to the prebuilt binary of this checkout's exact release
 # (usagebar-windows-<arch>.exe). It reaches bin\usagebar.exe only after its
 # SHA-256 matches the same release's SHA256SUMS and it runs `version`.
+# The tag is v<version> from herdr-plugin.toml. gh and the HTTPS fallback both
+# use $releaseRepo, whose value includes the public host, so a configured
+# GH_HOST cannot redirect the download. There is no latest fallback. A tag
+# that does not publish both the exe and SHA256SUMS is not installed.
 # Staging happens in bin\.usagebar-download.<random>, removed on every path
 # this script controls; a forcibly killed install can leave one behind, which
 # is never removed automatically (delete it by hand when no install runs).
@@ -26,7 +30,9 @@
 # own result instead.
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
-$repo = 'senna-lang/herdr-agent-usage'
+# HOST/OWNER/REPO. gh --repo treats a leading host as explicit. The HTTPS
+# fallback is the same value under https://, the normal public URL.
+$releaseRepo = 'github.com/senna-lang/herdr-agent-usage'
 $target = Join-Path $root 'bin\usagebar.exe'
 
 $version = $null
@@ -62,10 +68,10 @@ function Invoke-Build([string]$output) {
 function Get-ReleaseAsset([string]$tag, [string]$asset, [string]$dest) {
   try {
     if (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue) {
-      & gh release download $tag --repo $repo --pattern $asset -O $dest 2>$null
+      & gh release download $tag --repo $releaseRepo --pattern $asset -O $dest 2>$null
       if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $dest)) { return $true }
     }
-    $url = "https://github.com/$repo/releases/download/$tag/$asset"
+    $url = "https://$releaseRepo/releases/download/$tag/$asset"
     if (Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue) {
       & curl.exe -fsSL $url -o $dest
       if ($LASTEXITCODE -eq 0) { return $true }
@@ -152,8 +158,10 @@ function Install-Binary {
   if (Install-ReleaseBinary) { Write-Err 'usagebar: prebuilt binary installed to bin\usagebar.exe'; return 0 }
   Write-Err 'usagebar: could not build or download the usagebar binary.'
   Write-Err 'Fix one of:'
-  Write-Err '  - install Go (https://go.dev/dl/), then run: powershell -File bin\ensure-binary.ps1 --build  (in the plugin root)'
-  Write-Err "  - install an explicit released ref of this plugin: release v$version must publish the binary and SHA256SUMS, and they must verify"
+  Write-Err '  - install Go 1.26 or later (https://go.dev/dl/), then from the plugin root run:'
+  Write-Err '      powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin\ensure-binary.ps1 --build'
+  Write-Err "  - install an explicit ref whose release publishes the Windows exe and SHA256SUMS. This checkout selects v$version exactly. There is no fallback to latest."
+  Write-Err '    That ref avoids Go only when both files are published and they verify.'
   return 127
 }
 
@@ -181,7 +189,7 @@ switch ($mode) {
   '--build' {
     $output = if ($args.Count -gt 1) { $args[1] } else { $target }
     if (-not (Invoke-Build $output)) {
-      Write-Err 'usagebar: go build failed (is the Go toolchain installed?)'
+      Write-Err 'usagebar: go build failed (install Go 1.26 or later: https://go.dev/dl/)'
       exit 1
     }
     exit 0

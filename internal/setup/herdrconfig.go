@@ -18,16 +18,51 @@ type ToastDeliveryStatus struct {
 	RawSnippet string
 }
 
-// ResolveHerdrConfigPath returns ~/.config/herdr/config.toml (or overrides).
+// herdrConfigDir is the directory Herdr uses for config.toml and
+// plugins/config/<id>. POSIX keeps the historical XDG-then-home lookup.
+// Windows mirrors herdr v0.9.5 src/config/io.rs config_dir: XDG_CONFIG_HOME,
+// APPDATA, USERPROFILE\AppData\Roaming, HOME\.config, then the temp dir.
+// An empty variable is unset, matching the existing POSIX resolvers.
+// bridgeOS selects the policy so tests can render either form on any host.
+func herdrConfigDir(env map[string]string) string {
+	if bridgeOS == "windows" {
+		return windowsHerdrConfigDir(env)
+	}
+	if xdg := env["XDG_CONFIG_HOME"]; xdg != "" {
+		return filepath.Join(xdg, "herdr")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "herdr")
+}
+
+func windowsHerdrConfigDir(env map[string]string) string {
+	if xdg := env["XDG_CONFIG_HOME"]; xdg != "" {
+		return filepath.Join(xdg, "herdr")
+	}
+	if appdata := env["APPDATA"]; appdata != "" {
+		return filepath.Join(appdata, "herdr")
+	}
+	if profile := env["USERPROFILE"]; profile != "" {
+		return filepath.Join(profile, "AppData", "Roaming", "herdr")
+	}
+	if home := env["HOME"]; home != "" {
+		return filepath.Join(home, ".config", "herdr")
+	}
+	return filepath.Join(os.TempDir(), "herdr")
+}
+
+// ResolveHerdrConfigPath returns the Herdr config.toml setup should read and
+// write. The legacy usagebar HERDR_CONFIG override keeps precedence over
+// Herdr's own HERDR_CONFIG_PATH. A custom file path does not move the plugin
+// config directory; that lookup is ResolvePluginConfigDir.
 func ResolveHerdrConfigPath(env map[string]string) string {
 	if fromEnv := env["HERDR_CONFIG"]; fromEnv != "" {
 		return fromEnv
 	}
-	if xdg := env["XDG_CONFIG_HOME"]; xdg != "" {
-		return filepath.Join(xdg, "herdr", "config.toml")
+	if fromEnv := env["HERDR_CONFIG_PATH"]; fromEnv != "" {
+		return fromEnv
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "herdr", "config.toml")
+	return filepath.Join(herdrConfigDir(env), "config.toml")
 }
 
 // ToastConfigSnippet is the recommended toast block to append.

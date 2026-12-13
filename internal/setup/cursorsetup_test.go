@@ -12,7 +12,7 @@ import (
 )
 
 func TestCursorSetupLines_DocumentsEveryConfigLocation(t *testing.T) {
-	joined := strings.Join(cursorSetupLines("/plugin"), "\n")
+	joined := strings.Join(cursorSetupLines("/plugin", "", ""), "\n")
 	for _, want := range []string{
 		"~/.cursor/cli-config.json",
 		"$CURSOR_CONFIG_DIR/cli-config.json",

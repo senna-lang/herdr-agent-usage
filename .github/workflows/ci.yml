@@ -75,6 +75,11 @@ jobs:
           go test ./internal/ratelimit/ ./internal/updatecheck/
           go test ./cmd/usagebar/ -run 'ConfigDir'
 
+      # Selects the Windows bridge launch and config path tests only. Do not
+      # broaden this job to the POSIX fixtures in internal/setup.
+      - name: Windows bridge and config
+        run: go test ./internal/setup/ -run '^(TestBridge_WindowsShellLaunch|TestResolveHerdrConfigPath_Windows|TestResolvePluginConfigDir_Windows|TestRunSetup_WindowsWritesAPPDATAConfig)$' -count=1
+
   quint:
     runs-on: ubuntu-latest
     timeout-minutes: 5
