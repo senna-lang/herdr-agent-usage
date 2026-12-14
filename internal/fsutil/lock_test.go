@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -101,4 +103,32 @@ func TestOpenPrivateExclusiveRefusesExistingAndAllowsRemoveWhileOpen(t *testing.
 		t.Fatalf("recreate after remove: %v", err)
 	}
 	_ = g.Close()
+}
+
+func TestOpenPrivateLockRejectsDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "state.lock")
+	const targetName = "target"
+	if err := os.Symlink(targetName, link); err != nil {
+		// ERROR_PRIVILEGE_NOT_HELD is only defined by syscall on Windows.
+		const privilegeNotHeld = syscall.Errno(1314)
+		if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+			t.Skipf("creating a symbolic link requires Windows symlink privilege: %v", err)
+		}
+		t.Fatalf("create dangling symlink: %v", err)
+	}
+
+	f, err := OpenPrivateLock(link)
+	if f != nil {
+		_ = f.Close()
+	}
+	if err == nil || f != nil {
+		t.Errorf("OpenPrivateLock on a dangling symlink = (%v, %v), want nil file and an error", f, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, targetName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("lstat target = %v, want os.ErrNotExist", err)
+	}
+	if got, err := os.Readlink(link); err != nil || got != targetName {
+		t.Errorf("readlink = (%q, %v), want (%q, nil)", got, err, targetName)
+	}
 }

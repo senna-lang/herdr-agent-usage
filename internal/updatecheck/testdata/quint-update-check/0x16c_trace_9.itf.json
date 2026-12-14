@@ -1,0 +1,510 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
+    "status": "ok",
+    "quint-mbt-kit": {
+      "quint": "0.34.0",
+      "spec": "quint-specs/update_check.qnt",
+      "seed": "0x16c",
+      "trace": "trace_9.itf.json"
+    }
+  },
+  "vars": [
+    "state",
+    "mbt::actionTaken",
+    "mbt::nondetPicks"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "state": {
+        "calls": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Idle",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "-1"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Idle",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "-1"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "2"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Idle",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "-1"
+                }
+              }
+            ]
+          ]
+        },
+        "lastSuccessfulStart": {
+          "#bigint": "-1"
+        },
+        "time": {
+          "#bigint": "0"
+        }
+      },
+      "mbt::actionTaken": "replayInit",
+      "mbt::nondetPicks": {
+        "id": {
+          "tag": "None",
+          "value": {
+            "#tup": []
+          }
+        },
+        "t": {
+          "tag": "None",
+          "value": {
+            "#tup": []
+          }
+        }
+      }
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "state": {
+        "calls": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Fetching",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "0"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Idle",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "-1"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "2"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Idle",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "-1"
+                }
+              }
+            ]
+          ]
+        },
+        "lastSuccessfulStart": {
+          "#bigint": "-1"
+        },
+        "time": {
+          "#bigint": "0"
+        }
+      },
+      "mbt::actionTaken": "submit",
+      "mbt::nondetPicks": {
+        "id": {
+          "tag": "Some",
+          "value": {
+            "#bigint": "0"
+          }
+        },
+        "t": {
+          "tag": "Some",
+          "value": {
+            "#bigint": "86399"
+          }
+        }
+      }
+    },
+    {
+      "#meta": {
+        "index": 2
+      },
+      "state": {
+        "calls": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Fetching",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "0"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "outcome": {
+                  "tag": "Skipped",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Finished",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "0"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "2"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Idle",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "-1"
+                }
+              }
+            ]
+          ]
+        },
+        "lastSuccessfulStart": {
+          "#bigint": "-1"
+        },
+        "time": {
+          "#bigint": "0"
+        }
+      },
+      "mbt::actionTaken": "submit",
+      "mbt::nondetPicks": {
+        "id": {
+          "tag": "Some",
+          "value": {
+            "#bigint": "1"
+          }
+        },
+        "t": {
+          "tag": "Some",
+          "value": {
+            "#bigint": "0"
+          }
+        }
+      }
+    },
+    {
+      "#meta": {
+        "index": 3
+      },
+      "state": {
+        "calls": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Fetching",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "0"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "outcome": {
+                  "tag": "Skipped",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Finished",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "0"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "2"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Idle",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "-1"
+                }
+              }
+            ]
+          ]
+        },
+        "lastSuccessfulStart": {
+          "#bigint": "-1"
+        },
+        "time": {
+          "#bigint": "121"
+        }
+      },
+      "mbt::actionTaken": "advanceTime",
+      "mbt::nondetPicks": {
+        "id": {
+          "tag": "Some",
+          "value": {
+            "#bigint": "1"
+          }
+        },
+        "t": {
+          "tag": "Some",
+          "value": {
+            "#bigint": "121"
+          }
+        }
+      }
+    },
+    {
+      "#meta": {
+        "index": 4
+      },
+      "state": {
+        "calls": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "outcome": {
+                  "tag": "Pending",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Fetching",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "0"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "outcome": {
+                  "tag": "Skipped",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Finished",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "0"
+                }
+              }
+            ],
+            [
+              {
+                "#bigint": "2"
+              },
+              {
+                "outcome": {
+                  "tag": "Skipped",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "phase": {
+                  "tag": "Finished",
+                  "value": {
+                    "#tup": []
+                  }
+                },
+                "submittedAt": {
+                  "#bigint": "121"
+                }
+              }
+            ]
+          ]
+        },
+        "lastSuccessfulStart": {
+          "#bigint": "-1"
+        },
+        "time": {
+          "#bigint": "121"
+        }
+      },
+      "mbt::actionTaken": "submit",
+      "mbt::nondetPicks": {
+        "id": {
+          "tag": "Some",
+          "value": {
+            "#bigint": "2"
+          }
+        },
+        "t": {
+          "tag": "Some",
+          "value": {
+            "#bigint": "0"
+          }
+        }
+      }
+    }
+  ]
+}

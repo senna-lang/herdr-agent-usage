@@ -58,14 +58,29 @@ func OpenPrivateExclusive(path string) (*os.File, error) {
 // OpenPrivateLock opens a persistent lock file. OPEN_ALWAYS applies the
 // protected DACL only when the file is created; an existing file keeps its
 // ACL and is not replaced. The handle is synchronous and does not share delete.
+// A final-component reparse point, including a symbolic link, is rejected
+// without following it.
 func OpenPrivateLock(path string) (*os.File, error) {
 	sa, err := protectedOwnerSecurityAttributes()
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	return openPrivateWindowsFile(path, sa,
+	f, err := openPrivateWindowsFile(path, sa,
 		windows.GENERIC_READ|windows.GENERIC_WRITE,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
 		windows.OPEN_ALWAYS,
-		windows.FILE_ATTRIBUTE_NORMAL)
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	if err != nil {
+		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info)
+	if err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		err = os.ErrInvalid
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return f, nil
 }
