@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
 func TestParseVersion(t *testing.T) {
@@ -94,45 +96,82 @@ func TestRunChecksAutomaticallyAtIntervalBoundary(t *testing.T) {
 	}
 }
 
-func TestRunCoalescesWithCurrentLockAndReclaimsStaleLock(t *testing.T) {
+func TestRunCoalescesWhileLockIsHeld(t *testing.T) {
+	dir := t.TempDir()
 	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	tests := []struct {
-		name      string
-		lockAge   time.Duration
-		wantFetch bool
-	}{
-		{name: "current lock", lockAge: 2 * time.Minute, wantFetch: false},
-		{name: "stale lock", lockAge: 2*time.Minute + time.Second, wantFetch: true},
+	path := filepath.Join(dir, "update-check.flock")
+	fetches, notifications := 0, 0
+	options := Options{CurrentVersion: "0.1.1", StateDir: dir, Now: now, FetchLatest: func(context.Context) (Release, error) {
+		fetches++
+		return Release{TagName: "v0.2.0"}, nil
+	}, Notify: func(_, _ string) bool {
+		notifications++
+		return true
+	}}
+
+	if !t.Run("held", func(t *testing.T) {
+		f, err := fsutil.OpenPrivateLock(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := fsutil.LockExclusive(f, false); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, force := range []bool{false, true} {
+			attempt := options
+			attempt.Force = force
+			result := Run(attempt)
+			if result.Checked || result.Err != nil || fetches != 0 || notifications != 0 {
+				t.Fatalf("force=%v result=%+v fetches=%d notifications=%d", force, result, fetches, notifications)
+			}
+			if _, err := os.Stat(statePath(dir)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("force=%v expected no state file, stat error=%v", force, err)
+			}
+		}
+	}) {
+		return
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := lockPath(dir)
-			if err := os.WriteFile(path, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			mtime := now.Add(-tt.lockAge)
-			if err := os.Chtimes(path, mtime, mtime); err != nil {
-				t.Fatal(err)
-			}
-			fetches := 0
-			result := Run(Options{CurrentVersion: "0.1.1", StateDir: dir, Now: now, FetchLatest: func(context.Context) (Release, error) {
-				fetches++
-				return Release{TagName: "v0.2.0", HTMLURL: "https://example.test/v0.2.0"}, nil
-			}})
-			if tt.wantFetch {
-				if fetches != 1 || !result.Checked || result.Latest != "v0.2.0" || result.Err != nil {
-					t.Fatalf("result=%+v fetches=%d", result, fetches)
-				}
-				return
-			}
-			if fetches != 0 || result.Checked || result.Err != nil {
-				t.Fatalf("result=%+v fetches=%d", result, fetches)
-			}
-			if _, err := os.Stat(path); err != nil {
-				t.Fatalf("current lock was removed: %v", err)
-			}
-		})
+
+	notify := options.Notify
+	options.Notify = func(title, body string) bool {
+		attempt := options
+		attempt.Force = true
+		attempt.Notify = nil
+		if result := Run(attempt); result.Checked || result.Err != nil {
+			t.Fatalf("forced check during notification = %+v", result)
+		}
+		return notify(title, body)
+	}
+	result := Run(options)
+	if !result.Checked || result.Latest != "v0.2.0" || !result.Notification || result.Err != nil || fetches != 1 || notifications != 1 {
+		t.Fatalf("after release: result=%+v fetches=%d notifications=%d", result, fetches, notifications)
+	}
+	if state := readState(dir); !state.LastCheckedAt.Equal(now) || state.LatestNotifiedVersion != "v0.2.0" {
+		t.Fatalf("after release: state=%+v", state)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("lock file did not persist: %v", err)
+	}
+}
+
+func TestRunIgnoresLegacyLockMarker(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(dir, "update-check.lock")
+	const marker = "legacy marker"
+	if err := os.WriteFile(path, []byte(marker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := Run(Options{CurrentVersion: "0.1.1", StateDir: dir, Now: now, FetchLatest: func(context.Context) (Release, error) {
+		return Release{TagName: "v0.2.0"}, nil
+	}})
+	if !result.Checked || result.Latest != "v0.2.0" || result.Err != nil {
+		t.Fatalf("result=%+v", result)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != marker {
+		t.Fatalf("legacy lock marker changed: contents=%q err=%v", got, err)
 	}
 }
 
