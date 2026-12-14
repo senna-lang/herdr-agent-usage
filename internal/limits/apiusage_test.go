@@ -262,6 +262,26 @@ func TestAPIModelsLine_FitsMoreAsWidthGrows(t *testing.T) {
 	}
 }
 
+func TestAPIUsageReport_UsesPanelTokenAndCostText(t *testing.T) {
+	usage := sampleAPIUsage()
+	report := apiUsageReport(usage)
+	layout := PanelLayout{Columns: 80}
+	for i, w := range usage.Windows {
+		line := apiWindowLine(w, usage.HasCost, layout)
+		if !strings.Contains(line, report.Windows[i].TokensText) || !strings.Contains(line, report.Windows[i].CostText) {
+			t.Fatalf("line %q, report %#v", line, report.Windows[i])
+		}
+	}
+	models := apiModelsLine(usage.Models, layout)
+	if !strings.Contains(models, report.Models[0].TokensText) {
+		t.Fatalf("models %q, text %q", models, report.Models[0].TokensText)
+	}
+	plain := apiUsageReport(APIProviderUsage{Windows: []APIUsageWindow{{WindowMinutes: 60, Tokens: 12, CostUSD: 2}}})
+	if plain.Windows[0].CostText != "" || plain.Windows[0].TokensText != "12" {
+		t.Fatalf("costless window = %+v", plain.Windows[0])
+	}
+}
+
 func TestAPIRichBlock_SlimDropsExtras(t *testing.T) {
 	lines := apiRichBlock(sampleAPIUsage(), PanelLayout{Columns: 44, Rows: 40}, false)
 	if len(lines) != 4 {

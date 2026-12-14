@@ -6,8 +6,8 @@
  * follows remaining headroom. Herdr's plugin pane clips the top lines when
  * the viewport hugs the bottom, so we render in three tiers based on the
  * pane's rows budget:
- *   1. rich      : header + 2 bars + extras (pane/note)
- *   2. rich-slim : header + 2 bars (no extras)
+ *   1. rich      : header + quota bars + extras (pane/note)
+ *   2. rich-slim : header + quota bars (no pane/note)
  *   3. compact   : 1 line per provider (inline mini bar)
  */
 
@@ -39,6 +39,10 @@ type PanelLayout struct {
 	// LowCachePanes are the only prompt-cache details shown in Agent Usage.
 	// The collector includes only red-band (<50%) session hit rates.
 	LowCachePanes []LowCachePane
+	// Collected is set for a snapshot that already ran MarkInUse. The panel
+	// then hides InUse false. A configured no-reading row is already in use
+	// and stays. Hand-built readings leave it false so a zero InUse still renders.
+	Collected bool
 }
 
 // LowCachePane identifies an open pane whose session-cumulative cache hit rate
@@ -148,41 +152,35 @@ func padEnd(s string, n int) string {
 	return s
 }
 
-func windowLineWithTagWidth(w *LimitWindow, tag string, tagWidth int, layout PanelLayout, nowMs int64) string {
-	if tagWidth < 3 {
-		tagWidth = 3
-	}
-	tagCol := padEnd(tag, tagWidth)
+func windowLine(view windowView, w *LimitWindow, tagWidth int, layout PanelLayout) string {
+	tagCol := padEnd(view.tag, tagWidth)
 	cols := barWidth(layout.Columns - (tagWidth - 3))
 	if w == nil {
 		track := bar.Dim(strings.Repeat("░", cols), layout.Color)
 		return "  " + tagCol + "  " + track + "   " + bar.Dim("—", layout.Color)
 	}
-	rem := remainingOf(w.UsedPercentage)
-	tone := bar.ToneForRemaining(float64(rem))
-	barStr := bar.Colorize(bar.RenderBar(layout.LimitPercent.BarFill(rem), cols), tone, layout.Color)
+	tone := view.band
+	barStr := bar.Colorize(bar.RenderBar(view.fill, cols), tone, layout.Color)
 	word := "left"
 	if layout.LimitPercent.Used() {
 		word = "used"
 	}
-	pct := bar.Colorize(fmt.Sprintf("%3d%% %s", layout.LimitPercent.DisplayPercent(rem), word), tone, layout.Color)
+	pct := bar.Colorize(fmt.Sprintf("%3d%% %s", view.display, word), tone, layout.Color)
 	line := "  " + tagCol + "  " + barStr + "   " + pct
-	if w.ResetsAt != nil && *w.ResetsAt > 0 {
-		hint := formatResetIn(*w.ResetsAt*1000 - nowMs)
-		tail := "    " + hint
+	if view.resetIn != "" {
+		tail := "    " + view.resetIn
 		if plainWidth(line)+utf8.RuneCountInString(tail) <= layout.Columns-1 {
-			line += "    " + bar.Dim(hint, layout.Color)
+			line += "    " + bar.Dim(view.resetIn, layout.Color)
 		}
 	}
 	return line
 }
 
-func runOutLine(w *LimitWindow, layout PanelLayout) string {
-	if w == nil || w.RunOut == nil || !w.RunOut.EmptyBeforeReset {
+func runOutLine(view windowView, layout PanelLayout) string {
+	if view.warnText == "" {
 		return ""
 	}
-	dur := formatShortDuration(w.RunOut.MinutesToEmpty)
-	return "      " + bar.Colorize("⚠ empty in ~"+dur, bar.ToneLow, layout.Color)
+	return "      " + bar.Colorize("⚠ "+view.warnText, bar.ToneLow, layout.Color)
 }
 
 func formatShortDuration(minutes float64) string {
@@ -202,19 +200,18 @@ func formatShortDuration(minutes float64) string {
 	return fmt.Sprintf("%dm", mins)
 }
 
-func inlineWindow(w *LimitWindow, tag string, layout PanelLayout) string {
+func inlineWindow(view windowView, w *LimitWindow, layout PanelLayout) string {
 	if w == nil {
-		return tag + " " + bar.Dim("—", layout.Color)
+		return view.tag + " " + bar.Dim("—", layout.Color)
 	}
-	rem := remainingOf(w.UsedPercentage)
-	tone := bar.ToneForRemaining(float64(rem))
-	barStr := bar.Colorize(bar.RenderBar(layout.LimitPercent.BarFill(rem), 5), tone, layout.Color)
-	pct := bar.Colorize(fmt.Sprintf("%d%%", layout.LimitPercent.DisplayPercent(rem)), tone, layout.Color)
+	tone := view.band
+	barStr := bar.Colorize(bar.RenderBar(view.fill, 5), tone, layout.Color)
+	pct := bar.Colorize(fmt.Sprintf("%d%%", view.display), tone, layout.Color)
 	warn := ""
-	if w.RunOut != nil && w.RunOut.EmptyBeforeReset {
+	if view.warnText != "" {
 		warn = bar.Colorize("⚠", bar.ToneLow, layout.Color)
 	}
-	return tag + " " + barStr + " " + pct + warn
+	return view.tag + " " + barStr + " " + pct + warn
 }
 
 func paneActivityLine(activity ProviderPaneActivity, layout PanelLayout) string {
@@ -303,7 +300,7 @@ func apiWindowLine(w APIUsageWindow, withCost bool, layout PanelLayout) string {
 	if !withCost {
 		return "  " + tagCol + "  " + bar.Dim(tokens, layout.Color)
 	}
-	return "  " + tagCol + "  " + bar.Dim(padEnd(tokens, 7), layout.Color) + "  " + formatCompactCost(w.CostUSD)
+	return "  " + tagCol + "  " + bar.Dim(padEnd(tokens, 7), layout.Color) + "  " + costText(true, w.CostUSD)
 }
 
 // apiModelsLine renders the per-model token breakdown, dropping models that
@@ -384,52 +381,24 @@ func apiCompactLine(p APIProviderUsage, layout PanelLayout) string {
 	return line
 }
 
-func richBlock(p ProviderLimits, layout PanelLayout, withExtras bool, nowMs int64) []string {
+func richBlock(p ProviderLimits, layout PanelLayout, withExtras bool, nowMs int64, member displayMember, providers []ProviderLimits, contentWidth int) []string {
 	lines := []string{providerHeader(p, layout)}
-	primaryTag := windowTag(p.Primary, "5h")
-	secondaryTag := windowTag(p.Secondary, "7d")
-	tertiaryTag := windowTag(p.Tertiary, "30d")
-
-	type windowEntry struct {
-		w   *LimitWindow
-		tag string
+	if hint := aliasHint(member.AlsoIn, contentWidth, layout.Color); hint != "" {
+		lines = append(lines, hint)
 	}
-	var entries []windowEntry
-	if p.Primary != nil {
-		entries = append(entries, windowEntry{p.Primary, primaryTag})
+	slots := presentLimitSlots(p)
+	if len(slots) == 0 {
+		slots = emptyRichSlots()
 	}
-	if p.Secondary != nil {
-		entries = append(entries, windowEntry{p.Secondary, secondaryTag})
-	}
-	if p.Tertiary != nil {
-		entries = append(entries, windowEntry{p.Tertiary, tertiaryTag})
-	}
-	for _, extra := range p.Extra {
-		if extra != nil {
-			entries = append(entries, windowEntry{extra, windowTag(extra, "")})
-		}
-	}
-
 	tagWidth := 3
-	for _, entry := range entries {
-		if n := utf8.RuneCountInString(entry.tag); n > tagWidth {
-			tagWidth = n
-		}
+	for _, slot := range slots {
+		tagWidth = max(tagWidth, utf8.RuneCountInString(windowTag(slot.window, slot.fallback)))
 	}
-
-	pushWindow := func(w *LimitWindow, tag string) {
-		lines = append(lines, windowLineWithTagWidth(w, tag, tagWidth, layout, nowMs))
-		if warn := runOutLine(w, layout); warn != "" {
+	for _, slot := range slots {
+		view := viewWindow(slot, layout.LimitPercent, nowMs)
+		lines = append(lines, windowLine(view, slot.window, tagWidth, layout))
+		if warn := runOutLine(view, layout); warn != "" {
 			lines = append(lines, warn)
-		}
-	}
-
-	if len(entries) == 0 {
-		pushWindow(nil, primaryTag)
-		pushWindow(nil, secondaryTag)
-	} else {
-		for _, entry := range entries {
-			pushWindow(entry.w, entry.tag)
 		}
 	}
 	if withExtras && p.PaneActivity != nil {
@@ -438,6 +407,7 @@ func richBlock(p ProviderLimits, layout PanelLayout, withExtras bool, nowMs int6
 		}
 	}
 	if withExtras {
+		lines = append(lines, foldedPaneLines(member.AlsoInIndices, providers, layout, contentWidth)...)
 		if note := noteLine(p.Note, layout); note != "" {
 			lines = append(lines, note)
 		}
@@ -445,22 +415,81 @@ func richBlock(p ProviderLimits, layout PanelLayout, withExtras bool, nowMs int6
 	return lines
 }
 
-func compactLine(p ProviderLimits, layout PanelLayout) string {
+// foldedPaneLines renders each folded row's own share line. Percentages stay
+// on that row; they are not summed into the anchor. The alias name is a
+// suffix only when it fits the real content width.
+func foldedPaneLines(indices []int, providers []ProviderLimits, layout PanelLayout, contentWidth int) []string {
+	if len(indices) == 0 || providers == nil {
+		return nil
+	}
+	lines := make([]string, 0, len(indices))
+	for _, index := range indices {
+		row := providers[index]
+		if row.PaneActivity == nil {
+			continue
+		}
+		line := paneActivityLine(*row.PaneActivity, layout)
+		if line == "" {
+			continue
+		}
+		lines = append(lines, appendAliasShareSuffix(line, aliasLabel(row), contentWidth))
+	}
+	return lines
+}
+
+// appendAliasShareSuffix keeps the share text intact and appends the folded
+// row's name only when the separator and name fit.
+func appendAliasShareSuffix(line, name string, contentWidth int) string {
+	if name == "" {
+		return line
+	}
+	suffix := " · " + name
+	if plainWidth(line)+plainWidth(suffix) > contentWidth {
+		return line
+	}
+	return line + suffix
+}
+
+// aliasHint is the rich "also ..." line. contentWidth is the outer panel
+// width minus the gutter and any group indent, and it includes this line's
+// own two-space prefix. Compact lines do not use this path.
+func aliasHint(alsoIn []string, contentWidth int, color bool) string {
+	if len(alsoIn) == 0 {
+		return ""
+	}
+	const prefix = "  "
+	text := "also " + strings.Join(alsoIn, ", ")
+	budget := contentWidth - plainWidth(prefix)
+	if budget <= 0 {
+		return ""
+	}
+	if plainWidth(text) > budget {
+		text = truncateRunes(text, budget)
+	}
+	return prefix + bar.Dim(text, color)
+}
+
+// truncateRunes shortens text to budget runes, keeping one rune for the ellipsis.
+func truncateRunes(text string, budget int) string {
+	if budget <= 0 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= budget {
+		return text
+	}
+	if budget == 1 {
+		return "…"
+	}
+	return string(runes[:budget-1]) + "…"
+}
+
+func compactLine(p ProviderLimits, layout PanelLayout, nowMs int64, alsoIn []string) string {
 	name := bar.Bold(p.Label, layout.Color)
 	var windows []string
-	if p.Primary != nil {
-		windows = append(windows, inlineWindow(p.Primary, windowTag(p.Primary, "5h"), layout))
-	}
-	if p.Secondary != nil {
-		windows = append(windows, inlineWindow(p.Secondary, windowTag(p.Secondary, "7d"), layout))
-	}
-	if p.Tertiary != nil {
-		windows = append(windows, inlineWindow(p.Tertiary, windowTag(p.Tertiary, "30d"), layout))
-	}
-	for _, extra := range p.Extra {
-		if extra != nil {
-			windows = append(windows, inlineWindow(extra, windowTag(extra, ""), layout))
-		}
+	for _, slot := range presentLimitSlots(p) {
+		view := viewWindow(slot, layout.LimitPercent, nowMs)
+		windows = append(windows, inlineWindow(view, slot.window, layout))
 	}
 
 	line := name
@@ -473,6 +502,12 @@ func compactLine(p ProviderLimits, layout PanelLayout) string {
 		line += seg
 		width += plainWidth(seg)
 	}
+	if len(alsoIn) > 0 {
+		seg := "  " + bar.Dim("also "+strings.Join(alsoIn, ", "), layout.Color)
+		if width+plainWidth(seg) <= layout.Columns {
+			line += seg
+		}
+	}
 	return line
 }
 
@@ -484,7 +519,7 @@ func FormatProviderBlock(p ProviderLimits, layout PanelLayout, nowMs int64) stri
 	if nowMs == 0 {
 		nowMs = time.Now().UnixMilli()
 	}
-	return strings.Join(richBlock(p, layout, true, nowMs), "\n")
+	return strings.Join(richBlock(p, layout, true, nowMs, displayMember{}, nil, layout.Columns-len(gutter)), "\n")
 }
 
 // FormatLimitsPanel renders subscription providers only. Prefer
@@ -515,7 +550,7 @@ func FormatUsagePanel(providers []ProviderLimits, apiUsage []APIProviderUsage, n
 	footerText := fittingFooter(timeStr, layout.Columns-1)
 	footer := bar.Dim(footerText, layout.Color)
 	warning := lowCacheWarningLine(layout.LowCachePanes, layout)
-	if len(providers) == 0 && len(apiUsage) == 0 {
+	if visibleProviderCount(providers, layout.Collected) == 0 && len(apiUsage) == 0 {
 		empty := layout.EmptyMessage
 		if empty == "" {
 			empty = "(no usage data yet)"
@@ -586,61 +621,65 @@ type panelBlock struct {
 	compact  func() []string
 }
 
-func subscriptionBlock(p ProviderLimits, layout PanelLayout, nowMs int64) panelBlock {
+func visibleProviderCount(providers []ProviderLimits, collected bool) int {
+	n := 0
+	for _, p := range providers {
+		if shownInDisplay(p, collected) {
+			n++
+		}
+	}
+	return n
+}
+
+func subscriptionBlock(p ProviderLimits, providers []ProviderLimits, layout PanelLayout, nowMs int64, member displayMember) panelBlock {
+	contentWidth := layout.Columns - len(gutter)
 	return panelBlock{
-		rich:     func() []string { return richBlock(p, layout, true, nowMs) },
-		richSlim: func() []string { return richBlock(p, layout, false, nowMs) },
-		compact:  func() []string { return []string{compactLine(p, layout)} },
+		rich:     func() []string { return richBlock(p, layout, true, nowMs, member, providers, contentWidth) },
+		richSlim: func() []string { return richBlock(p, layout, false, nowMs, member, providers, contentWidth) },
+		compact:  func() []string { return []string{compactLine(p, layout, nowMs, member.AlsoIn)} },
 	}
 }
 
-// buildProviderBlocks turns each contiguous run of 2+ providers sharing the
-// same non-empty GroupLabel (e.g. multiple configured Claude accounts) into
-// one nested groupedSubscriptionBlock; every other provider keeps its normal
-// standalone subscriptionBlock. Groups are expected to be contiguous, which
-// holds for how CollectAllProviderLimits orders configured Claude profiles.
+// buildProviderBlocks follows planDisplayGroups. Two or more visible members
+// share the family heading. A single visible member keeps its own label.
+// Folded duplicates are alias hints, not extra blocks.
 func buildProviderBlocks(providers []ProviderLimits, layout PanelLayout, nowMs int64) []panelBlock {
-	blocks := make([]panelBlock, 0, len(providers))
-	for i := 0; i < len(providers); {
-		label := providers[i].GroupLabel
-		j := i + 1
-		if label != "" {
-			for j < len(providers) && providers[j].GroupLabel == label {
-				j++
-			}
+	groups := planDisplayGroups(providers, layout.Collected)
+	blocks := make([]panelBlock, 0, len(groups))
+	for _, group := range groups {
+		if len(group.Members) >= 2 {
+			blocks = append(blocks, groupedSubscriptionBlock(group, providers, layout, nowMs))
+			continue
 		}
-		if label != "" && j-i >= 2 {
-			blocks = append(blocks, groupedSubscriptionBlock(label, providers[i:j], layout, nowMs))
-		} else {
-			blocks = append(blocks, subscriptionBlock(providers[i], layout, nowMs))
-			j = i + 1
-		}
-		i = j
+		member := group.Members[0]
+		blocks = append(blocks, subscriptionBlock(providers[member.Index], providers, layout, nowMs, member))
 	}
 	return blocks
 }
 
-// groupedSubscriptionBlock renders a shared heading (e.g. "Claude") followed
-// by each member indented two spaces, using AccountLabel in place of Label so
-// the members stay distinguishable under the one heading.
-func groupedSubscriptionBlock(label string, members []ProviderLimits, layout PanelLayout, nowMs int64) panelBlock {
+// groupedSubscriptionBlock renders a shared heading followed by each member
+// indented two spaces. The member line uses the account label, then the
+// profile label, then the row label, so accounts under one heading stay distinct.
+// inner.Columns stays clamped for bars; alias hints and share suffixes use
+// the real width after the gutter and this indent.
+func groupedSubscriptionBlock(group displayGroup, providers []ProviderLimits, layout PanelLayout, nowMs int64) panelBlock {
 	inner := layout
 	inner.Columns = max(layout.Columns-2, richMinColumns)
+	contentWidth := layout.Columns - len(gutter) - 2
 
-	memberWithAccountLabel := func(m ProviderLimits) ProviderLimits {
-		if m.AccountLabel != "" {
-			m.Label = m.AccountLabel
-		}
-		return m
+	memberRow := func(member displayMember) ProviderLimits {
+		row := providers[member.Index]
+		row.Label = groupedMemberLabel(row)
+		return row
 	}
 
 	render := func(withExtras bool) []string {
-		lines := []string{bar.Bold(label, layout.Color)}
-		for i, m := range members {
+		lines := []string{bar.Bold(group.Label, layout.Color)}
+		for i, member := range group.Members {
 			if i > 0 {
 				lines = append(lines, "")
 			}
-			sub := richBlock(memberWithAccountLabel(m), inner, withExtras, nowMs)
+			sub := richBlock(memberRow(member), inner, withExtras, nowMs, member, providers, contentWidth)
 			lines = append(lines, indentLines(sub, "  ")...)
 		}
 		return lines
@@ -650,9 +689,9 @@ func groupedSubscriptionBlock(label string, members []ProviderLimits, layout Pan
 		rich:     func() []string { return render(true) },
 		richSlim: func() []string { return render(false) },
 		compact: func() []string {
-			lines := []string{bar.Bold(label, layout.Color)}
-			for _, m := range members {
-				lines = append(lines, "  "+compactLine(memberWithAccountLabel(m), inner))
+			lines := []string{bar.Bold(group.Label, layout.Color)}
+			for _, member := range group.Members {
+				lines = append(lines, "  "+compactLine(memberRow(member), inner, nowMs, member.AlsoIn))
 			}
 			return lines
 		},

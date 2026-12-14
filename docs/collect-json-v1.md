@@ -17,14 +17,34 @@ usagebar collect --format v1 [--all] [--quotas-only] [--panes JSON|-]
   all configured profiles in each allowed family. It does not filter
   pay-as-you-go usage. Omit the key to allow all quota families; an empty or
   invalid list yields no quota providers. `--all` skips only open-pane
-  filtering; it does not override this allowlist.
+  subscription filtering; it still respects this allowlist and `inUse`.
 - `--quotas-only` skips pane shares, pay-as-you-go blocks and cache warnings.
+  The quota-family allowlist does not filter pay-as-you-go.
 - Without `--format` the command prints the older, unversioned debug shape.
 - `--format` and `--panes` require non-empty values. Missing values and
   `--panes null` (including stdin `null`) exit 2 with no JSON output; use `[]`
   for an empty pane list. Pane validation also runs when notifications are off.
 
-Adding fields is compatible. Renaming or removing one bumps `version`.
+Adding fields is compatible and does not bump `version`. Renaming or removing
+one does. `displayGroups`, including `[]`, is the authoritative collected
+ordered and folded subscription list. It omits raw `inUse: false` rows. Hosts
+draw that list in the given order and use each member `index` into `providers`;
+they do not regroup or use `providers` as display rows. Raw `providers` stays
+in the contract. Older v1 may omit `displayGroups`; Desktop then uses its
+legacy grouping. `label` is the family display name even when the group has
+one profile. `alsoIn` remains compatibility profile labels and may omit blank
+labels. Optional `alsoInIndices` lists ordered zero-based indexes into the
+original `providers` for folded aliases, and is omitted when there are no
+aliases. With those indexes, resolve the raw rows and use `profileLabel`,
+`accountLabel`, or `label` as available. Keep the primary member's pane share
+unchanged and show each folded profile's own share separately, with its
+original denominator; do not sum or rebase. Reports without the indexes stay
+as before. `paneActivity.panes[].shareText` (subscription
+and API) is the share as a number string without `%`, for example `33.3`.
+`apiUsage[].windows[]` adds `tokensText` (lowercase `k`, for example `332k`)
+and `costText` (includes `$`, or `""` when `hasCost` is false).
+`apiUsage[].models[]` adds `tokensText`. Raw counts and costs stay. Older v1
+binaries omit the new fields.
 
 ```jsonc
 {
@@ -72,13 +92,23 @@ Adding fields is compatible. Renaming or removing one bumps `version`.
     }],
     "paneActivity": {                // null with --quotas-only or no activity
       "windowMinutes": 300, "tag": "5h", "totalTokens": 1234,
-      "panes": [{ "paneId": "p1", "label": "api", "tokens": 876, "sharePercent": 71 }]
+      "panes": [{ "paneId": "p1", "label": "api", "tokens": 876, "sharePercent": 71, "shareText": "71" }]
     }
+  }],
+  "displayGroups": [{            // supplied order; index into providers
+    "family": "claude",
+    "label": "Claude",           // family display name, including a lone profile
+    "members": [{ "index": 0 }]
+    // When aliases exist, add "alsoIn" (non-blank labels) and
+    // "alsoInIndices" (ordered indexes into this providers array). Omit both otherwise.
   }],
   "apiUsage": [{
     "backendId": "deepseek", "label": "DeepSeek", "hasCost": true,
-    "windows": [{ "windowMinutes": 1440, "tag": "24h", "tokens": 332000, "costUsd": 0.02 }],
-    "models": [{ "modelId": "deepseek-chat", "tokens": 332000, "costUsd": 0.02 }],
+    "windows": [{
+      "windowMinutes": 1440, "tag": "24h", "tokens": 332000, "tokensText": "332k",
+      "costUsd": 0.02, "costText": "$0.02"
+    }],
+    "models": [{ "modelId": "deepseek-chat", "tokens": 332000, "tokensText": "332k", "costUsd": 0.02 }],
     "paneActivity": null
   }],
   "lowCachePanes": [{ "label": "Task A", "hitPercent": 35 }],

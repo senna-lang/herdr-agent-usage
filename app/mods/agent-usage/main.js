@@ -14,9 +14,9 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, theme, settings } from "herdr";
 import {
-  FAMILIES, bandColors, fillWidth, windowTagWidth, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
-  shareLine, noDataText, metaText, calloutParts, compactName, compactPlaceholder, lowCacheText, emptyStateTitle,
-  footerText, errorText,
+  hostIconSpec, bandColors, fillWidth, windowTagWidth, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
+  shareLine, accountShareLines, apiWindowParts, apiModelsText, noDataText, metaText, calloutParts, compactName, compactPlaceholder,
+  lowCacheText, emptyStateTitle, quotaPolicyTitle, footerText, errorText,
   usagebarCommand,
 } from "./model.js";
 
@@ -206,16 +206,27 @@ export default class AgentUsage extends View {
 
   render(cx) {
     const t = theme(), now = Date.now(), groups = groupAccounts(this.report);
+    const api = this.report?.apiUsage ?? [];
     const count = groups.reduce((n, g) => n + g.members.length, 0);
+    const hasRows = count > 0 || api.length > 0;
+    // Only a recognized quota-policy note, and only when PAYG is all that is shown.
+    const quotaTitle = count === 0 && api.length > 0 ? quotaPolicyTitle(this.report) : "";
     return v_flex().id("agent-usage").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)
       .text_color(t.foreground).text_size(13).track_focus(this.handle)
       .on_mouse_down("left", () => this.handle.focus())
       .on_key_down((e, cx) => { if (e.key === "r") { this.refresh(cx); cx.stop_propagation(); } })
       .child(this.header(t, count, cx))
       .when(Boolean(this.error), (el) => el.child(div().px(14).py(6).text_size(11.5).text_color(t.ansi1).border_b(1).border_color(t.border).child(this.error)))
-      .child(count === 0 ? this.empty(t) : v_flex().id("agent-usage-list").flex_1().min_h(0).overflow_y_scrollbar()
-        .when(this.compact, (el) => el.py(6).children(groups.flatMap((g) => g.members.map((p) => this.compactRow(p, g, t)))))
-        .when(!this.compact, (el) => el.children(groups.map((g, i) => this.group(g, i, t, now))))
+      .child(!hasRows ? this.empty(t) : v_flex().id("agent-usage-list").flex_1().min_h(0).overflow_y_scrollbar()
+        .when(Boolean(quotaTitle), (el) => el.child(div().px(14).py(6).text_size(11.5).text_color(t.ansi1).child(quotaTitle)))
+        .when(this.compact, (el) => el.py(6).children([
+          ...groups.flatMap((g) => g.members.map((p) => this.compactRow(p, g, t))),
+          ...api.map((a) => this.compactApi(a, t)),
+        ]))
+        .when(!this.compact, (el) => el.children([
+          ...groups.map((g, i) => this.group(g, i, t, now)),
+          ...api.map((a, i) => this.apiBlock(a, groups.length + i, t)),
+        ]))
         .when((this.report?.lowCachePanes ?? []).length > 0, (el) => el.child(div().px(14).py(8).text_size(11.5).text_color(t.ansi1)
           .child(lowCacheText(this.report)))))
       .child(this.footer(t, cx));
@@ -236,15 +247,12 @@ export default class AgentUsage extends View {
   }
 
   icon(family, t, size = 16) {
-    const f = FAMILIES[family];
-    if (!f) return div().size(size).flex_none();
+    const f = hostIconSpec(family);
     return f.tint ? svg(f.icon).size(size).flex_none().text_color(t.foreground) : image(f.icon).size(size).flex_none();
   }
 
   group(g, index, t, now) {
-    const first = g.members[0], grouped = g.members.length > 1;
-    // A lone account is headed by its provider (a profile label such as
-    // "codex" is just the account's name and adds nothing on its own).
+    const first = g.members[0] ?? {}, grouped = g.members.length > 1;
     const name = groupName(g);
     const heading = h_flex().h(34).gap(9).items_center()
       .child(this.icon(g.family, t))
@@ -252,7 +260,7 @@ export default class AgentUsage extends View {
       .when(!grouped && Boolean(first.planType), (el) => el.child(div().text_color(t.muted).child(`· ${first.planType}`)))
       .child(div().flex_1())
       .child(div().text_size(grouped ? 12 : 11).text_color(t.dim).max_w(240).truncate()
-        .child(grouped ? `${g.members.length} accounts` : hint(first, home())));
+        .child(grouped ? `${g.members.length} accounts` : hint(first, home(), this.report?.providers)));
     return v_flex().id(`group-${index}`).px(14).pt(6).pb(10).when(index > 0, (el) => el.border_t(1).border_color(t.border))
       .child(heading)
       .children(g.members.map((p) => this.account(p, grouped, t, now)));
@@ -268,7 +276,7 @@ export default class AgentUsage extends View {
         .child(div().font_medium().child(accountTitle(p)))
         .when(Boolean(p.planType), (el) => el.child(div().text_color(t.muted).child(`· ${p.planType}`)))
         .child(div().flex_1())
-        .child(div().text_size(11).text_color(t.dim).max_w(240).truncate().child(hint(p, home()))));
+        .child(div().text_size(11).text_color(t.dim).max_w(240).truncate().child(hint(p, home(), this.report?.providers))));
     }
     const tagW = windowTagWidth(p.windows);
     for (const w of p.windows) {
@@ -284,11 +292,9 @@ export default class AgentUsage extends View {
       }
     }
     // Hidden unless local.json sets "showPaneShare": true (the per-pane split is noisy).
-    const share = shareLine(p, this.paths.showPaneShare);
-    if (share) {
-      rows.push(h_flex().gap(6).py(2).items_start().text_size(11.5)
-        .child(div().flex_none().text_color(t.dim).child(share.tag))
-        .child(div().flex_1().min_w(0).text_color(t.muted).child(share.text)));
+    // Full only. Each indexed profile keeps its own line; Compact never shows these.
+    for (const share of accountShareLines(this.report?.providers, p, this.paths.showPaneShare)) {
+      rows.push(this.shareRow(share, t));
     }
     if (p.currentLoginEmail) {
       const caveat = p.windows.length ? " · not used to match quota" : "";
@@ -305,6 +311,13 @@ export default class AgentUsage extends View {
     return v_flex().pl(25).when(grouped, (el) => el.pt(4)).children(rows);
   }
 
+  // One pane-share line. The tag and the amounts stay in separate text nodes.
+  shareRow(share, t) {
+    return h_flex().gap(6).py(2).items_start().text_size(11.5)
+      .child(div().flex_none().text_color(t.dim).child(share.tag))
+      .child(div().flex_1().min_w(0).text_color(t.muted).child(share.text));
+  }
+
   // A note with the command to run drawn as code (`grok login`).
   callout(note, t) {
     const parts = calloutParts(note);
@@ -314,6 +327,50 @@ export default class AgentUsage extends View {
       .children(parts.flatMap((part, i) => (i % 2
         ? [div().mr(4).px(4).rounded(4).bg(t.raised).text_color(t.foreground).font_family(monoFont()).child(part)]
         : part.split(/\s+/).filter(Boolean).map((word) => div().mr(4).child(word)))));
+  }
+
+  apiBlock(a, index, t) {
+    const rows = [];
+    for (const w of a.windows ?? []) {
+      const parts = apiWindowParts(w, a.hasCost);
+      rows.push(h_flex().h(22).gap(8).items_center()
+        .child(div().w(24).flex_none().font_family(monoFont()).text_size(11.5).text_color(t.muted).child(parts.tag))
+        .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(parts.tokens))
+        .when(Boolean(parts.cost), (el) => el.child(div().flex_none().text_size(12).text_color(t.foreground).child(parts.cost))));
+    }
+    const models = apiModelsText(a.models);
+    if (models) {
+      rows.push(h_flex().gap(6).py(2).items_start().text_size(11.5)
+        .child(div().flex_none().text_color(t.dim).child("models"))
+        .child(div().flex_1().min_w(0).text_color(t.muted).child(models)));
+    }
+    const share = shareLine(a, this.paths.showPaneShare);
+    if (share) rows.push(this.shareRow(share, t));
+    return v_flex().id(`api-${a.backendId ?? index}`).px(14).pt(6).pb(10)
+      .when(index > 0, (el) => el.border_t(1).border_color(t.border))
+      .child(h_flex().h(34).gap(9).items_center()
+        .child(this.icon(a.family, t))
+        .child(div().font_semibold().child(a.label ?? "")))
+      .children(rows.map((row) => v_flex().pl(25).child(row)));
+  }
+
+  // Name on its own row. Every reported window follows in a wrapping row so a
+  // long raw token or cost string keeps its text and can sit beside or below
+  // the others. Compact shows neither models nor pane shares.
+  compactApi(a, t) {
+    const mono = monoFont();
+    return v_flex().px(14).py(4).gap(4)
+      .child(h_flex().gap(8).items_center()
+        .child(this.icon(a.family, t))
+        .child(div().flex_1().min_w(0).text_color(t.muted).child(a.label ?? "")))
+      .child(h_flex().gap(8).flex_wrap().items_center()
+        .children((a.windows ?? []).map((w) => {
+          const parts = apiWindowParts(w, a.hasCost);
+          return h_flex().gap(4).flex_wrap().items_center()
+            .child(div().font_family(mono).text_size(11.5).text_color(t.dim).child(parts.tag))
+            .child(div().text_size(12).text_color(t.muted).child(parts.tokens))
+            .when(Boolean(parts.cost), (el) => el.child(div().text_size(12).text_color(t.foreground).child(parts.cost)));
+        })));
   }
 
   compactRow(p, g, t) {
