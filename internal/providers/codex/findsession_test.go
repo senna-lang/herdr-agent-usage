@@ -316,3 +316,15 @@ func TestResolveProfileForSession_IgnoresEmptyHome(t *testing.T) {
 		t.Fatalf("empty home matched cwd rollout: got (%q, %v) want (\"\", false)", got, ok)
 	}
 }
+
+func TestRolloutModelProviderUsesSessionMeta(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	rollout := `{"type":"session_meta","payload":{"model_provider":"openai"}}` + "\n" +
+		`{"type":"turn_context","payload":{"model_provider":"custom"}}` + "\n"
+	if err := os.WriteFile(path, []byte(rollout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := RolloutModelProvider(path); got != "openai" {
+		t.Fatalf("model provider = %q, want openai", got)
+	}
+}
