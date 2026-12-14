@@ -17,16 +17,25 @@ export function usagebarCommand(paths, args) {
   return { command: "/usr/bin/env", args: [`HERDR_PLUGIN_CONFIG_DIR=${configDir}`, binary, ...args] };
 }
 
-// Provider families as usagebar names them; icons from herdr-app's program table.
-export const FAMILIES = {
-  claude: { name: "Claude", icon: "icons/claude.svg", tint: false },
-  codex: { name: "Codex", icon: "icons/codex.svg", tint: false },
-  opencode: { name: "OpenCode", icon: "icons/opencode.svg", tint: true },
-  grok: { name: "Grok", icon: "icons/grok.svg", tint: true },
-  agy: { name: "Antigravity", icon: "icons/antigravity.svg", tint: false },
-  kilo: { name: "Kilo Code", icon: "mods/agent-usage/usage.svg", tint: true },
-  devin: { name: "Devin", icon: "mods/agent-usage/usage.svg", tint: true },
+// Partial host icon overrides. Headings come from the report. A family with
+// no own entry uses the generic usage glyph. Lookups ignore inherited names.
+export const GENERIC_USAGE_ICON = "mods/agent-usage/usage.svg";
+export const HOST_ICON_OVERRIDES = {
+  claude: { icon: "icons/claude.svg", tint: false },
+  codex: { icon: "icons/codex.svg", tint: false },
+  opencode: { icon: "icons/opencode.svg", tint: true },
+  grok: { icon: "icons/grok.svg", tint: true },
+  agy: { icon: "icons/antigravity.svg", tint: false },
 };
+
+function ownEntry(table, key) {
+  if (typeof key !== "string" || !Object.hasOwn(table, key)) return undefined;
+  return table[key];
+}
+
+export function hostIconSpec(family) {
+  return ownEntry(HOST_ICON_OVERRIDES, family) ?? { icon: GENERIC_USAGE_ICON, tint: true };
+}
 // herdr-app program keys that differ from usagebar's agent ids.
 export const AGENT_IDS = { antigravity: "agy", "cursor-agent": "cursor" };
 
@@ -61,13 +70,39 @@ export function openPanes(agents, panes) {
     // the tab is unnamed); usagebar adds the short terminal address only to
     // tell two panes of one tab apart.
     const label = /^\d+$/.test(a.tab_name ?? "") ? `${a.space_name} ${a.tab_name}` : a.tab_name || a.space_name;
-    return { paneId: a.address, agent: AGENT_IDS[key] ?? key, label, cwd: byPane.get(a.pane)?.cwd ?? null };
+    return { paneId: a.address, agent: ownEntry(AGENT_IDS, key) ?? key, label, cwd: byPane.get(a.pane)?.cwd ?? null };
   }).filter((p) => p.agent);
 }
 
-// Entries shown as rows (a second dir signed into an account already
-// listed folds into that row), grouped by family when 2+ share it.
+// A nonempty alsoInIndices list is the alias set. An omitted or empty list
+// keeps the legacy alsoIn labels and does not invent aliases.
+function aliasIndices(member) {
+  const indices = member?.alsoInIndices;
+  return Array.isArray(indices) && indices.length > 0 ? indices : undefined;
+}
+
+// Subscription rows in display order. displayGroups, even [], is already
+// ordered and folded: member.index is into report.providers. alsoInIndices,
+// when nonempty, are the other profiles in that same provider list; alsoIn
+// remains the older profile-label list. Older reports keep the local grouping
+// and only the primary row's own pane share.
 export function groupAccounts(report) {
+  if (Array.isArray(report?.displayGroups)) {
+    const providers = report.providers ?? [];
+    return report.displayGroups.map((g) => ({
+      family: g.family,
+      label: g.label,
+      members: (g.members ?? []).map((m) => {
+        const indices = aliasIndices(m);
+        return {
+          ...(providers[m?.index] ?? {}),
+          alsoIn: m?.alsoIn ?? [],
+          ...(indices ? { alsoInIndices: indices } : {}),
+          familyTitle: g.label,
+        };
+      }),
+    }));
+  }
   // Providers with nothing on this machine (usagebar's inUse) never show.
   const providers = (report?.providers ?? []).filter((p) => p.inUse !== false);
   const alsoIn = new Map();
@@ -85,33 +120,87 @@ export function groupAccounts(report) {
   return groups;
 }
 
-// A lone account is headed by its provider (a profile label such as
-// "codex" is just the account's name and adds nothing on its own).
+// displayGroups.label titles every group, including a singleton.
+// Legacy headings are the report's own groupLabel or label.
 export function groupName(g) {
+  if (g.label) return g.label;
   const first = g.members[0];
-  return g.members.length > 1 ? first.groupLabel || FAMILIES[g.family]?.name || first.label : FAMILIES[g.family]?.name ?? first.label;
+  return g.members.length > 1 ? first.groupLabel || first.label : first.label;
 }
 
 export const accountTitle = (p) => p.profileLabel || p.accountLabel || p.label;
 
+// Labels of folded profiles. Indices address report.providers and win when
+// nonempty; each label is the profile, account, or provider name. A missing
+// row or a row with no name contributes nothing. Otherwise the legacy alsoIn
+// strings are used as given.
+function aliasLabels(p, providers) {
+  const indices = aliasIndices(p);
+  if (!indices) return p?.alsoIn ?? [];
+  return indices.map((index) => accountTitle(providers?.[index] ?? {})).filter(Boolean);
+}
+
 // The line right of an account: its login or home, and the dirs sharing it.
-export function hint(p, homeDir) {
-  const identity = p.family === "claude" || p.identity?.includes("@") ? p.identity : tilde(p.identity, homeDir);
-  return [identity, ...p.alsoIn.map((label) => `also ${label}`)].filter(Boolean).join(" · ");
+export function hint(p, homeDir, providers) {
+  const identity = p.identity?.includes("@") ? p.identity : tilde(p.identity, homeDir);
+  return [identity, ...aliasLabels(p, providers).map((label) => `also ${label}`)].filter(Boolean).join(" · ");
 }
 
 export const percentWord = (report) => (report?.limitPercent === "used" ? "used" : "left");
 
 // The per-pane token split line, or null when there is nothing to show.
+// shareText is already formatted and has no percent sign. Older panes only
+// have sharePercent; print that number unchanged.
+function shareAmount(pane) {
+  if (pane.shareText != null && pane.shareText !== "") return String(pane.shareText);
+  if (pane.sharePercent != null) return String(pane.sharePercent);
+  return "";
+}
+
 export function shareLine(p, enabled) {
   const share = enabled ? (p.paneActivity?.panes ?? []) : [];
   if (!share.length) return null;
-  return { tag: `${p.paneActivity.tag} share`, text: share.map((s) => `${s.label} ${Math.round(s.sharePercent)}%`).join(" · ") };
+  return { tag: `${p.paneActivity.tag} share`, text: share.map((s) => `${s.label} ${shareAmount(s)}%`).join(" · ") };
+}
+
+// Full-view share rows for one displayed account. The primary line is the
+// account's own shareLine. Each alsoInIndices entry adds that provider's own
+// line, unmodified, and names the profile on the tag when it has one. Shares
+// are never added together. Alias pane data is read here, only while the
+// lines are being shown.
+export function accountShareLines(providers, member, enabled) {
+  if (!enabled || !member) return [];
+  const lines = [];
+  const primary = shareLine(member, true);
+  if (primary) lines.push(primary);
+  for (const index of aliasIndices(member) ?? []) {
+    if (!Number.isInteger(index) || index < 0) continue;
+    const profile = providers?.[index];
+    const line = profile ? shareLine(profile, true) : null;
+    if (!line) continue;
+    const name = accountTitle(profile);
+    lines.push(name ? { tag: `${line.tag} · ${name}`, text: line.text } : line);
+  }
+  return lines;
+}
+
+// Go supplies tokensText and costText. Raw numbers are the older-v1 fallback.
+export function apiWindowParts(window, hasCost) {
+  const tokens = window?.tokensText ?? (window?.tokens != null ? String(window.tokens) : "");
+  const cost = hasCost ? (window?.costText ?? (window?.costUsd != null ? String(window.costUsd) : "")) : "";
+  return { tag: window?.tag ?? "", tokens, cost };
+}
+
+export function apiModelsText(models) {
+  return (models ?? [])
+    .map((model) => `${model.modelId} ${model.tokensText ?? (model.tokens != null ? String(model.tokens) : "")}`.trim())
+    .filter(Boolean)
+    .join(" · ");
 }
 
 // Nothing recorded yet is a normal state, not a problem: say when it fills in.
 export function noDataText(p, homeDir) {
-  const agent = FAMILIES[p.family]?.name ?? p.label;
+  const agent = p.familyTitle || p.label;
   return p.home ? `No usage yet · updates when ${agent} runs in ${tilde(p.home, homeDir)}` : "No usage yet";
 }
 
@@ -129,15 +218,30 @@ export const calloutParts = (note) => note.split("`");
 
 // The one-line account name in the compact view.
 export function compactName(p, g) {
-  const family = FAMILIES[g.family]?.name ?? p.label;
-  return g.members.length > 1 ? `${family} ${accountTitle(p)}` : p.planType ? `${p.label} ${p.planType}` : p.label;
+  const family = g.label || p.groupLabel || g.members[0]?.label || p.label;
+  if (g.members.length > 1) return `${family} ${accountTitle(p)}`;
+  const title = g.label || p.label;
+  return p.planType ? `${title} ${p.planType}` : title;
 }
 
 // What the compact view says for an account with no window.
-export const compactPlaceholder = (p) => (p.status === "needs-login" ? `run ${p.action}` : p.status === "no-data" ? "no usage yet" : "no data");
+export const compactPlaceholder = (p) => (p.status === "needs-login" ? p.action : p.status === "no-data" ? "no usage yet" : "no data");
 
 export const lowCacheText = (report) =>
   "⚠ low cache performance: " + (report?.lowCachePanes ?? []).map((p) => `${p.label} ${p.hitPercent.toFixed(1)}%`).join(", ");
+
+// Quota policy notes that may sit above a pay-as-you-go list. Other empty
+// reasons, including the ordinary "no data" lines, stay in the empty state.
+const QUOTA_POLICY_EMPTY = new Set([
+  "(subscription quotas disabled)",
+  "(invalid [ui] providers; quotas disabled)",
+]);
+
+export function quotaPolicyTitle(report) {
+  const message = report?.emptyMessage;
+  if (!QUOTA_POLICY_EMPTY.has(message)) return "";
+  return emptyTitle(message);
+}
 
 // The title of the empty state.
 export function emptyStateTitle(report, error, all) {
@@ -161,11 +265,17 @@ export function errorText(message, binary, homeDir) {
 // the last collect report (it maps a provider to its family icon).
 export function toastNotifications(toasts, report, openCommand) {
   const families = new Map((report?.providers ?? []).map((p) => [p.providerId, p.family]));
-  return (toasts ?? []).map((toast) => ({
-    title: toast.title,
-    body: toast.body,
-    level: toast.level,
-    icon: FAMILIES[families.get(toast.providerId)]?.icon,
-    action: { name: openCommand ?? OPEN_COMMAND },
-  }));
+  return (toasts ?? []).map((toast) => {
+    // A provider absent from this report has no family to icon. A mapped
+    // family without a host override uses the same glyph as the panel.
+    const mapped = families.has(toast.providerId);
+    const override = mapped ? ownEntry(HOST_ICON_OVERRIDES, families.get(toast.providerId)) : undefined;
+    return {
+      title: toast.title,
+      body: toast.body,
+      level: toast.level,
+      icon: mapped ? (override?.icon ?? GENERIC_USAGE_ICON) : undefined,
+      action: { name: openCommand ?? OPEN_COMMAND },
+    };
+  });
 }

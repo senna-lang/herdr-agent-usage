@@ -3,6 +3,8 @@ package limits
 import (
 	"strings"
 	"testing"
+
+	"github.com/senna-lang/herdr-agent-usage/internal/core"
 )
 
 func contractWindow(minutes int, used float64, resetInMinutes int64) *LimitWindow {
@@ -91,5 +93,31 @@ func TestUsagePaneProviderFirstContract_APIAcrossHarnessesIsOneBlock(t *testing.
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing merged usage %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestUsagePaneContract_ReportWordingMatchesSparseUsedWindow(t *testing.T) {
+	const nowMs int64 = 1_800_000_000_000
+	provider := ProviderLimits{
+		ProviderID: "codex", Label: "Codex", InUse: true,
+		Secondary: &LimitWindow{
+			UsedPercentage: 91,
+			WindowMinutes:  intPtr(10080),
+			RunOut:         &RunOutEstimate{MinutesToEmpty: 12, EmptyBeforeReset: true},
+		},
+	}
+	layout := PanelLayout{Columns: 100, Rows: 40, LimitPercent: core.LimitPercentUsed}
+	text := FormatUsagePanel([]ProviderLimits{provider}, nil, nowMs, layout)
+	report := BuildCollectReport(CollectReportInput{
+		Providers: []ProviderLimits{provider}, LimitPercent: core.LimitPercentUsed, NowMs: nowMs,
+	})
+	window := report.Providers[0].Windows[0]
+	for _, want := range []string{window.Tag, "91% used", window.RunOut.Text} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in:\n%s", want, text)
+		}
+	}
+	if len(report.Providers[0].Windows) != 1 || window.Slot != "secondary" || window.BarFill != 0.91 {
+		t.Fatalf("window = %+v", window)
 	}
 }

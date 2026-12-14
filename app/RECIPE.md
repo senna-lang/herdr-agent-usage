@@ -37,6 +37,16 @@ panel. The preview uses synthetic account data.
     command to run (`grok login`).
   - A `⚠ low cache performance` line when an open pane's prompt-cache hit rate
     is low.
+  - After the subscription accounts, pay-as-you-go backends when collect reports
+    usage for an open pane routed to a direct API. **Full** and **Compact** both
+    show the backend name, window tags, token counts, and recorded cost (`24h` /
+    `7d` / `30d` when present), including a panel that has only those backends.
+    Compact puts the name on its own row. **Full** adds model detail when present.
+    Pane shares for subscriptions, folded profiles, and these backends appear in
+    Full only when `local.json` sets `"showPaneShare": true` (off by default).
+    There is no separate pay-as-you-go panel setting. A pay-as-you-go-only panel
+    can sit beside a disabled or invalid `[ui] providers` diagnostic; the usual
+    no-agent or no-data wording does not replace or accompany those rows.
   - Footer, h40: `Updated 21:22 · every 15s`, a **Full | Compact** toggle and
     a **Refresh r** button.
 
@@ -57,9 +67,12 @@ panel. The preview uses synthetic account data.
   Pressing it again leaves Usage visible; the button still toggles. Delete
   the entry to remove the shortcut. The TUI's `config.toml` bindings are
   unchanged.
-- **Open panes** lists the accounts behind the agents open in Herdr; **All**
-  lists every configured account. **Compact** folds each account to one line.
-  Both choices persist.
+- **Open panes** lists collected subscription accounts for agents open in Herdr,
+  in `displayGroups` order (an empty list stays empty; `inUse: false` rows are
+  omitted). **All** only skips that open-pane filter. It still respects
+  `[ui] providers` and `inUse`, and it does not add pay-as-you-go rows.
+  **Compact** folds each subscription account to one line; pay-as-you-go keeps
+  a name row plus its windows, with no shares or model details. Both choices persist.
 - The panel refreshes every 15s while shown and every 60s while hidden, and
   sooner when a Claude statusLine cache or a Codex session file changes (at
   most once per 3s). Click the panel and press `r` to refresh now.
@@ -141,7 +154,6 @@ panel. The preview uses synthetic account data.
   one usagebar config, and that config's `[notify] delivery` decides whether
   the TUI plugin or this app shows Claude's limit toasts. The README's
   herdr-app section describes the choice.
-- Pay-as-you-go API spend is in the report but has no section in this panel.
 
 ## Done when
 
@@ -152,9 +164,9 @@ panel. The preview uses synthetic account data.
 - Clicking Usage opens the panel on the right; clicking it again hides it.
 - A local agent whose current transcript is identifiable shows its context
   usage in Agents even with the right panel closed.
-- With an agent running in Herdr, **Open panes** lists its account with at
-  least one window row and an `updated … ago` line; **All** lists every
-  configured account.
+- With an agent running in Herdr, **Open panes** lists its in-use account with at
+  least one window row and an `updated … ago` line; **All** adds other in-use
+  accounts allowed by `[ui] providers`, not pay-as-you-go or `inUse: false` rows.
 - Pressing `r` with the panel focused changes the footer's `Updated` time.
 - `HERDR_PLUGIN_CONFIG_DIR=~/.config/agent-usage ~/.local/bin/usagebar collect --format v1 --all --panes '[]'`
   exits 0 and prints JSON with `"version": 1`. Don't test with `notify --json`:

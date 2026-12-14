@@ -34,8 +34,9 @@ no model-specific windows, because the repo has none.
   `background`, text 13.
   - Header: h42, px14, the title **Agent Usage** in semibold, the count chip (`N accounts`,
     the Changes "N files" chip style), and a segmented control.
-  - The segmented control is **Open panes | All**. It is the plugin's existing filter:
-    `usagebar limits` versus `usagebar limits --all`.
+  - The segmented control is **Open panes | All**. All adds `--all`, which only
+    skips open-pane subscription filtering. It still respects `[ui] providers`
+    and `inUse`, and it does not add pay-as-you-go rows.
 
 ## 2. Panel content: what each element shows and where it comes from
 
@@ -52,12 +53,12 @@ status. `--quotas-only` is not used by the panel.
 
 | Element | Example | Source field / module |
 |---|---|---|
-| Provider heading | Claude icon + **Claude** · `2 accounts` | `family` and `groupLabel` for grouped accounts; otherwise provider name + `planType`. Duplicate `sameAccountAs` entries fold into their retained owner |
+| Provider heading | Claude icon + **Claude** · `2 accounts` | `displayGroups` order and `label`, including `[]`. Members use `index` into `providers`. The list omits `inUse: false` rows. Older v1 without `displayGroups` uses legacy grouping |
 | Account line | **personal** · Max ……… `alex@personal.example` | `profileLabel`, `planType`, and `identity` (email, else home path). `account` is an opaque proven join key, not display text |
 | Window row | `5h ▬▬▬▬▬▬░░░ 62% left  2h 14m` | `windows[]`: `tag`, `displayPercent`, `barFill`, `resetIn`; `limitPercent` selects `left` or `used` |
 | Bar colour | green / yellow / red | `windows[].band`, computed by Go: ≥50% left high, ≥20% mid, <20% low. Colour still follows remaining in used mode |
 | Run-out warning | `⚠ empty in ~38m` | `windows[].runOut.text`, already worded by Go |
-| Pane share | `5h share  api 71% · web 18% · closed / other 11%` | `paneActivity`; hidden by default, enabled with `"showPaneShare": true` in `local.json` |
+| Pane share | `5h share  api 71% · web 18% · closed / other 11%` | Full only. Subscription, folded-profile, and pay-as-you-go `paneActivity` when `"showPaneShare": true` is set in the Desktop mod `local.json`. Off by default. Each folded profile keeps its own share and original denominator |
 | Spend estimate | `est. spent 5h $0.00/$12 · week $1.20/$30 · month $40.80/$60` | Provider `note`, e.g. the OpenCode Go local estimate |
 | Freshness and source | `statusLine cache · updated 1m ago` | `source` and `fetchedAtMs` |
 | Stale | window rows at 45% opacity, yellow freshness text | `status = "stale"` and `staleMinutes`, not note-text matching |
@@ -74,8 +75,15 @@ status. `--quotas-only` is not used by the panel.
 - The prompt-cache low-performance warning (`⚠ low cache performance: Task A 35.0%`)
   **is rendered** below the list when `lowCachePanes` is non-empty, in both full
   and compact views.
-- Pay-as-you-go `apiUsage` blocks are present in the report but do not have a
-  rendered section in this panel.
+- Pay-as-you-go `apiUsage` is rendered in Full and Compact when collect reports
+  usage for an open pane actually routed to a direct API. There is no separate
+  pay-as-you-go panel setting. Both modes show the backend name, window tags,
+  token counts, and recorded cost (`24h` / `7d` / `30d` when present). Compact
+  puts the name on its own row so every window value fits. Full adds model
+  detail when present. Compact shows neither pane shares nor model details.
+  A pay-as-you-go-only panel can sit beside a disabled or invalid
+  `[ui] providers` diagnostic. The usual no-agent or no-data wording does not
+  replace or accompany those rows. `--quotas-only` omits the blocks.
 
 ### Sizes (logical px)
 
@@ -95,9 +103,10 @@ uses for + and −. They follow light and dark themes.
 
 ### Compact view
 
-- A header toggle (**Compact | Full**) switches to the plugin's existing compact tier
-  (`compactLine`): one line per account, with the icon, `Provider account`, and each window as
-  `tag ▬ N%`, plus `⚠` when a run-out warning exists.
+- A header toggle (**Compact | Full**) switches subscription accounts to one line
+  each: icon, `Provider account`, and each window as `tag ▬ N%`, plus `⚠` when a
+  run-out warning exists. That one-line fold does not apply to pay-as-you-go rows.
+  Compact shows neither pane shares nor model details.
 - Useful when the panel is short or the user keeps it open beside a narrow terminal.
 
 ## 3. Toasts
@@ -155,8 +164,10 @@ All of it is built; the contract is in [docs/collect-json-v1.md](../../collect-j
    It honours `[notify] enabled` and the billing gate, and shares its state with herdr delivery.
 5. **Caller-supplied panes:** `collect --panes <json|->` and `notify --json --panes` take the
    open-pane list from the caller, so the app does not depend on the herdr CLI being on PATH.
-6. **Which providers show:** each entry carries `inUse` and `configured`; the panel hides
-   providers with nothing on the machine unless `[ui] providers` names them.
+6. **Which providers show:** `displayGroups` is the ordered folded subscription
+   list, including when it is `[]`, and it already omits `inUse: false` rows.
+   `[ui] providers` still limits which quota families are collected. `--all`
+   does not bypass either rule. Raw `providers` remains in the report.
 7. **Fresh-data inputs:** `watchFiles` names exact Claude statusLine cache files;
    `watchDirs` names Codex rollout trees. Plugin output files never trigger
    another collect merely because their parent folder changed.
@@ -167,6 +178,8 @@ All of it is built; the contract is in [docs/collect-json-v1.md](../../collect-j
   panel title keeps the plugin's name, "Agent Usage".
 - **Percent is "% left".** That's the plugin's default; `limit_percent = "used"` would flip the
   word and the fill as in the TUI.
-- **Accounts stay grouped under one heading**, as the TUI already groups profiles.
-- **The default filter is Open panes**, as the TUI pane's default; All is one click.
+- **Subscription rows follow `displayGroups`**, including an empty list. Desktop
+  falls back to legacy grouping only when an older v1 report omits the field.
+- **The default filter is Open panes.** All only skips open-pane subscription
+  filtering. It does not expand pay-as-you-go or `inUse: false` rows.
 - **The design adds freshness** ("updated 1m ago" from `fetchedAtMs`) to every account.
