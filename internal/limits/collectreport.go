@@ -239,6 +239,7 @@ func emptyMessageFor(filter CollectFilter) string {
 }
 
 func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) ProviderReport {
+	slots := presentLimitSlots(p)
 	out := ProviderReport{
 		ProviderID:        p.ProviderID,
 		Family:            p.Family,
@@ -261,9 +262,9 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 		Status:            p.Status(),
 		StaleMinutes:      p.StaleMinutes,
 		Action:            p.Action,
-		Windows:           make([]WindowReport, 0, 3),
+		Windows:           make([]WindowReport, 0, len(slots)),
 	}
-	for _, slot := range presentLimitSlots(p) {
+	for _, slot := range slots {
 		out.Windows = append(out.Windows, windowReport(slot, percent, nowMs))
 	}
 	if p.PaneActivity != nil {

@@ -4,6 +4,7 @@
 package limits
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -542,6 +543,109 @@ func TestWatchDirs_ListsCodexSessionsAndWatchFilesListsClaudeCaches(t *testing.T
 	}
 	if got := WatchFiles(); strings.Join(got, "\n") != strings.Join(wantFiles, "\n") {
 		t.Fatalf("WatchFiles() = %v, want %v", got, wantFiles)
+	}
+}
+
+func TestCollectClaudeModelLimitsOptIn(t *testing.T) {
+	configDir, profileDir := t.TempDir(), t.TempDir()
+	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", configDir)
+	t.Setenv("USAGEBAR_OMP_AGENT_DB", filepath.Join(configDir, "missing-agent.db"))
+
+	statusDir := filepath.Join(profileDir, "herdr-usagebar")
+	if err := os.MkdirAll(statusDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeClaudeJSONFile(t, filepath.Join(statusDir, "claude-limits-latest.json"), `{
+		"fetchedAtMs": 1000,
+		"fiveHour": {"usedPercentage": 11, "windowMinutes": 300},
+		"sevenDay": {"usedPercentage": 22, "windowMinutes": 10080},
+		"accountEmail": "dev@example.com",
+		"organizationUuid": "org-1"
+	}`)
+
+	type window struct {
+		tag  string
+		used float64
+	}
+	legacy := []window{{"5h", 29}, {"7d", 50}}
+	status := []window{{"5h", 11}, {"7d", 22}}
+	scoped := []window{{"5h", 29}, {"7d", 50}, {"Fable 7d", 86}, {"Opus 7d", 41}}
+	const aggregates = `"five_hour":{"utilization":29},"seven_day":{"utilization":50},`
+	const scopedLimits = `"limits":[
+		{"kind":"weekly_scoped","percent":86,"scope":{"model":{"display_name":"Fable"}}},
+		{"kind":"weekly_scoped","percent":41,"scope":{"model":{"display_name":"Opus"}}}
+	]`
+	fixtures := []struct {
+		name, utilization string
+		disabled, enabled []window
+	}{
+		{"weekly_scoped", aggregates + scopedLimits, legacy, scoped},
+		{"legacy_models", aggregates + `"seven_day_fable":{"utilization":86},"seven_day_opus":{"utilization":41}`, legacy, scoped},
+		{"scoped_only", scopedLimits, status, scoped[2:]},
+		{"malformed_limits", aggregates + `"limits":"not an array"`, legacy, status},
+		{"malformed_legacy_model", aggregates + `"seven_day_fable":false`, legacy, status},
+		{"malformed_precise", `"five_hour":{"utilization":29,"utilization_precise":"not a number"},"seven_day":{"utilization":50}`, legacy, status},
+		{"extended_aggregate_fallbacks", `"five_hour":{"utilization_precise":29},"limits":[{"kind":"weekly_all","percent":50}]`, status, legacy},
+		{"unclamped_aggregates", `"five_hour":{"utilization":-1},"seven_day":{"utilization":101}`,
+			[]window{{"5h", -1}, {"7d", 101}}, []window{{"5h", 0}, {"7d", 100}}},
+	}
+	const nowMs = 3000
+	for _, mode := range []struct {
+		name, config string
+		enabled      bool
+	}{
+		{"absent", "", false},
+		{"false", "[claude]\nshow_model_limits = false\n", false},
+		{"true", "[claude]\nshow_model_limits = true\n", true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			config := "[ui]\nproviders = [\"claude\"]\n" + mode.config +
+				fmt.Sprintf("[[claude.profiles]]\nid = \"claude\"\nconfig_dir = %q\n", filepath.ToSlash(profileDir))
+			if err := os.WriteFile(setup.PluginConfigPath(configDir), []byte(config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range []struct {
+				name string
+				opts CollectOptions
+			}{
+				{"disk", DefaultCollectOptions()},
+				{"report", DefaultCollectOptionsForReport(setup.LoadPluginConfig(configDir))},
+			} {
+				t.Run(entry.name, func(t *testing.T) {
+					for _, fixture := range fixtures {
+						t.Run(fixture.name, func(t *testing.T) {
+							writeClaudeJSONFile(t, filepath.Join(profileDir, ".claude.json"), `{
+								"oauthAccount":{"emailAddress":"dev@example.com","organizationUuid":"org-1","organizationRateLimitTier":"max_20x"},
+								"cachedUsageUtilization":{"fetchedAtMs":2000,"utilization":{`+fixture.utilization+`}}
+							}`)
+							report := BuildCollectReport(CollectReportInput{
+								Providers: CollectAllProviderLimits(nil, nowMs, entry.opts),
+								Filter:    CollectFilterAll,
+								NowMs:     nowMs,
+							})
+							if len(report.Providers) != 1 || report.Providers[0].ProviderID != "claude" {
+								t.Fatalf("expected one Claude provider, got %+v", report.Providers)
+							}
+							provider := report.Providers[0]
+							if provider.PlanType == nil || *provider.PlanType != "Max 20x" {
+								t.Fatalf("Claude plan = %v, want Max 20x", provider.PlanType)
+							}
+							got := make([]window, 0, len(provider.Windows))
+							for _, w := range provider.Windows {
+								got = append(got, window{w.Tag, w.UsedPercent})
+							}
+							want := fixture.disabled
+							if mode.enabled {
+								want = fixture.enabled
+							}
+							if !slices.Equal(got, want) {
+								t.Fatalf("Claude windows = %v from %q, want %v", got, provider.Source, want)
+							}
+						})
+					}
+				})
+			}
+		})
 	}
 }
 

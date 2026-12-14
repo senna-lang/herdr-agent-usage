@@ -18,6 +18,11 @@ func TestPresentation_MixedInputMatchesPanelAndReport(t *testing.T) {
 		{
 			ProviderID: "claude-home", Family: claudeFamily, Label: "Claude", ProfileLabel: "home", InUse: true,
 			Primary: contractWindow(five, 13, 90),
+			Extra: []*LimitWindow{
+				{Label: "model-β", UsedPercentage: 96, RunOut: &RunOutEstimate{MinutesToEmpty: 17, EmptyBeforeReset: true}},
+				nil,
+				{Label: "model-a", UsedPercentage: 43},
+			},
 			PaneActivity: &ProviderPaneActivity{WindowMinutes: five, TotalTokens: 9, Panes: []PaneActivityShare{
 				{PaneID: "a", Label: "alpha", Tokens: 3, SharePercent: 33.3},
 				{PaneID: "b", Label: "beta", Tokens: 6, SharePercent: 66.7},
@@ -117,6 +122,25 @@ func TestPresentation_MixedInputMatchesPanelAndReport(t *testing.T) {
 			t.Fatalf("missing %q in:\n%s", want, text)
 		}
 	}
+	for _, want := range []string{"model-β", "96% used", "⚠ empty in ~17m", "43% used"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing extra window text %q in:\n%s", want, text)
+		}
+	}
+	layout.Rows = 6
+	compact := FormatUsagePanel(providers, []APIProviderUsage{api}, nowMs, layout)
+	_, extraTail, ok := strings.Cut(compact, "model-β ")
+	extraLine, _, _ := strings.Cut(extraTail, "\n")
+	firstExtra, secondExtra, secondOK := strings.Cut(extraLine, "model-a ")
+	if !ok || !secondOK || !strings.Contains(firstExtra, "96%⚠") || !strings.Contains(secondExtra, "43%") {
+		t.Fatalf("missing compact extra windows or warning:\n%s", compact)
+	}
+	for _, rendered := range []string{text, compact} {
+		if first, second := strings.Index(rendered, "model-β"), strings.Index(rendered, "model-a"); first < 0 || second <= first ||
+			strings.Count(rendered, "model-β") != 1 || strings.Count(rendered, "model-a") != 1 {
+			t.Fatalf("extra windows are missing, duplicated, or out of order:\n%s", rendered)
+		}
+	}
 	// The second Claude run reports only its tertiary slot. A present slot
 	// suppresses the empty 5h/7d placeholders for that row.
 	if strings.Count(text, "30d") != 1 {
@@ -128,6 +152,18 @@ func TestPresentation_MixedInputMatchesPanelAndReport(t *testing.T) {
 	copyWin := report.Providers[3].Windows
 	if len(copyWin) != 1 || copyWin[0].Slot != "secondary" || copyWin[0].Tag != "7d" || copyWin[0].DisplayPercent != 91 || copyWin[0].ResetIn != "" || copyWin[0].RunOut == nil || copyWin[0].RunOut.Text != "empty in ~31m" {
 		t.Fatalf("sparse warning window = %+v", copyWin)
+	}
+	homeWin := report.Providers[0].Windows
+	if len(homeWin) != 3 || homeWin[0].Slot != "primary" || homeWin[1].Slot != "extra" ||
+		homeWin[2].Slot != "extra" || homeWin[2].Tag != "model-a" || homeWin[2].DisplayPercent != 43 {
+		t.Fatalf("home window order = %+v", homeWin)
+	}
+	extra := homeWin[1]
+	if extra.Tag != "model-β" || extra.DisplayPercent != 96 || extra.RunOut == nil || extra.RunOut.Text != "empty in ~17m" {
+		t.Fatalf("extra window = %+v", extra)
+	}
+	if quietWin := report.Providers[9].Windows; quietWin == nil || len(quietWin) != 0 {
+		t.Fatalf("quiet windows must be a non-nil empty slice: %#v", quietWin)
 	}
 	share := report.Providers[0].PaneActivity.Panes[0]
 	if share.ShareText != "33.3" || strings.Contains(share.ShareText, "%") {

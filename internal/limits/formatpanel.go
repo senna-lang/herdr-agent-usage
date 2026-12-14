@@ -6,8 +6,8 @@
  * follows remaining headroom. Herdr's plugin pane clips the top lines when
  * the viewport hugs the bottom, so we render in three tiers based on the
  * pane's rows budget:
- *   1. rich      : header + 2 bars + extras (pane/note)
- *   2. rich-slim : header + 2 bars (no extras)
+ *   1. rich      : header + quota bars + extras (pane/note)
+ *   2. rich-slim : header + quota bars (no pane/note)
  *   3. compact   : 1 line per provider (inline mini bar)
  */
 
@@ -86,6 +86,9 @@ func formatResetIn(ms int64) string {
 }
 
 func windowTag(w *LimitWindow, fallback string) string {
+	if w != nil && w.Label != "" {
+		return w.Label
+	}
 	if w == nil || w.WindowMinutes == nil {
 		return fallback
 	}
@@ -149,14 +152,15 @@ func padEnd(s string, n int) string {
 	return s
 }
 
-func windowLine(view windowView, w *LimitWindow, layout PanelLayout) string {
-	tagCol := padEnd(view.tag, 3)
+func windowLine(view windowView, w *LimitWindow, tagWidth int, layout PanelLayout) string {
+	tagCol := padEnd(view.tag, tagWidth)
+	cols := barWidth(layout.Columns - (tagWidth - 3))
 	if w == nil {
-		track := bar.Dim(strings.Repeat("░", barWidth(layout.Columns)), layout.Color)
+		track := bar.Dim(strings.Repeat("░", cols), layout.Color)
 		return "  " + tagCol + "  " + track + "   " + bar.Dim("—", layout.Color)
 	}
 	tone := view.band
-	barStr := bar.Colorize(bar.RenderBar(view.fill, barWidth(layout.Columns)), tone, layout.Color)
+	barStr := bar.Colorize(bar.RenderBar(view.fill, cols), tone, layout.Color)
 	word := "left"
 	if layout.LimitPercent.Used() {
 		word = "used"
@@ -386,9 +390,13 @@ func richBlock(p ProviderLimits, layout PanelLayout, withExtras bool, nowMs int6
 	if len(slots) == 0 {
 		slots = emptyRichSlots()
 	}
+	tagWidth := 3
+	for _, slot := range slots {
+		tagWidth = max(tagWidth, utf8.RuneCountInString(windowTag(slot.window, slot.fallback)))
+	}
 	for _, slot := range slots {
 		view := viewWindow(slot, layout.LimitPercent, nowMs)
-		lines = append(lines, windowLine(view, slot.window, layout))
+		lines = append(lines, windowLine(view, slot.window, tagWidth, layout))
 		if warn := runOutLine(view, layout); warn != "" {
 			lines = append(lines, warn)
 		}

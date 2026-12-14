@@ -54,6 +54,10 @@ type PluginConfig struct {
 	// ClaudeProfiles are the configured [[claude.profiles]] entries (unresolved).
 	// Empty means the single implicit "claude" profile is synthesized downstream.
 	ClaudeProfiles []claude.ProfileSpec
+	// ClaudeShowModelLimits opts into showing model-scoped weekly quota buckets
+	// (e.g. Fable 7d, Opus 7d, Sonnet 7d) fetched from Anthropic's
+	// /api/oauth/usage endpoint using Claude Code's .credentials.json.
+	ClaudeShowModelLimits bool
 	// CodexProfiles are the configured [[codex.profiles]] entries (unresolved).
 	// Empty means the single implicit "codex" profile is synthesized downstream.
 	CodexProfiles []codex.ProfileSpec
@@ -149,7 +153,8 @@ type pluginConfigWire struct {
 		Providers any `toml:"providers"`
 	} `toml:"ui"`
 	Claude struct {
-		Profiles []profileWire `toml:"profiles"`
+		ShowModelLimits *bool         `toml:"show_model_limits"`
+		Profiles        []profileWire `toml:"profiles"`
 	} `toml:"claude"`
 	Codex struct {
 		ShowEmail *bool              `toml:"show_email"`
@@ -264,6 +269,12 @@ func DefaultPluginConfigTOML(config PluginConfig) string {
 		"# label = \"Claude (secondary)\"",
 		"# config_dir = \"~/.claude-secondary\"",
 		"",
+		"# Show Claude model-scoped weekly limits (e.g. Fable 7d, Opus 7d, Sonnet 7d).",
+		"# Off by default. Queries Anthropic's /api/oauth/usage using Claude Code's",
+		"# .credentials.json (cached locally for 3m).",
+		"# [claude]",
+		"# show_model_limits = true",
+		"",
 		"# Multi-account Codex: uncomment and add one block per CODEX_HOME.",
 		"# Absence of any profile keeps the single default account at ~/.codex.",
 		"# Once any profile exists, declare the default account too: bare `codex`",
@@ -351,6 +362,9 @@ func ParsePluginConfigTOML(raw string) PluginConfig {
 	}
 	if wire.UI.CacheDisplay != nil {
 		cfg.CacheDisplay = *wire.UI.CacheDisplay
+	}
+	if wire.Claude.ShowModelLimits != nil {
+		cfg.ClaudeShowModelLimits = *wire.Claude.ShowModelLimits
 	}
 	if wire.Codex.ShowEmail != nil {
 		cfg.CodexShowEmail = *wire.Codex.ShowEmail
