@@ -19,13 +19,13 @@ toast-invariants:
 toast-replay:
 	go test ./internal/ratelimit -run '^TestQuintSaveFirstReplay$$' -count=1
 
-# Kit 0.2.0 can replay an unchecked regression and still exit 0.
+# Kit can replay an unchecked regression and still exit 0.
 define run-mbt
 	@set -eu; \
 	log=$$(mktemp "$${TMPDIR:-/tmp}/$(1)-mbt.XXXXXX"); \
 	trap 'rm -f "$$log"' EXIT; \
 	status=0; \
-	npx --yes quint-mbt-kit@0.2.0 run $(1) --require-completion $(2) -- \
+	npx --yes quint-mbt-kit@0.2.1 run $(1) --require-completion $(2) -- \
 		$(3) >"$$log" 2>&1 || status=$$?; \
 	cat "$$log"; \
 	test "$$status" -eq 0 || exit "$$status"; \

@@ -17,7 +17,7 @@ make verify-rate-limit-toast
 ```
 
 - `make toast-scenarios` typechecks and runs both scenario suites. `make toast-invariants` uses TLC to explore the intended finite instance.
-- `make toast-mbt` uses the [pinned corpus](../quint-mbt-kit.json) and quint-mbt-kit 0.2.0. Quint rechecks the saved ITF traces against the current model; the Kit also generates and supplies 32 fresh traces. The test reports completion for each trace, and the target fails if any saved trace was not rechecked. CI runs the same target.
+- `make toast-mbt` uses the [pinned corpus](../quint-mbt-kit.json) and the runner version pinned in the [Makefile](../Makefile). Quint rechecks the saved ITF traces against the current model; the Kit also generates and supplies 32 fresh traces. The test reports completion for each trace, and the target fails if any saved trace was not rechecked. CI runs the same target.
 - `make toast-replay` runs the four [checked-in ITF cases](../internal/ratelimit/testdata/quint-save-first) with quint-connect-go v0.2.0, without Node or Quint. The normal Go test job also runs these cases: deduplication, recovery after a failed save, two failed saves, and a crash after saving.
 
 Both commands use the same [Go adapter](../internal/ratelimit/quint_mbt_test.go) and real statusLine entry point. The adapter checks the on-disk bucket and the number of notification requests after each trace step. It probes the native lock at acquisition, callback entry, and completion; it does not reproduce concurrent lock contention. The replay's `crashAfterSave` exits a real child at callback entry before issuing a request. Other crash timings remain covered by the canonical TLC model, not by Go replay.
