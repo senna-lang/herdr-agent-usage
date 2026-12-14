@@ -456,6 +456,8 @@ func runLimitsPane(args []string, cfg setup.PluginConfig, configDir string) erro
 			layout.EmptyMessage = "(no agent panes open)"
 		}
 		layout.LowCachePanes = snap.lowCachePanes
+		// The pane snapshot has been through MarkInUse. Raw format callers do not set this.
+		layout.Collected = true
 		if quotaMessage != "" && len(snap.apiUsage) != 0 {
 			// EmptyMessage is not rendered when there are PAYG blocks.
 			layout.Rows = max(1, layout.Rows-1)
@@ -908,6 +910,7 @@ func runCollectJSON(args []string, cfg setup.PluginConfig) {
 		Filter:        filter,
 		LimitPercent:  cfg.LimitPercent,
 		NowMs:         nowMs,
+		Collected:     true,
 	})
 	if message := quotaPolicyMessage(cfg.QuotaPolicy); message != "" {
 		report.EmptyMessage = message

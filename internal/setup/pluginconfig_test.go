@@ -441,3 +441,20 @@ func TestParsePluginConfigTOML_CodexShowEmail(t *testing.T) {
 		t.Fatalf("show_email with profiles: %+v", cfg)
 	}
 }
+
+func TestParsePluginConfigTOML_ClaudeShowModelLimits(t *testing.T) {
+	if ParsePluginConfigTOML("").ClaudeShowModelLimits {
+		t.Fatal("show_model_limits must default to false")
+	}
+	if !ParsePluginConfigTOML("[claude]\nshow_model_limits = true").ClaudeShowModelLimits {
+		t.Fatal("[claude] show_model_limits = true not applied")
+	}
+	if ParsePluginConfigTOML("[claude]\nshow_model_limits = false").ClaudeShowModelLimits {
+		t.Fatal("[claude] show_model_limits = false not applied")
+	}
+	// It sits beside the profiles array without disturbing it.
+	cfg := ParsePluginConfigTOML("[claude]\nshow_model_limits = true\n\n[[claude.profiles]]\nid = \"work\"\nconfig_dir = \"~/.claude-work\"\n")
+	if !cfg.ClaudeShowModelLimits || len(cfg.ClaudeProfiles) != 1 {
+		t.Fatalf("show_model_limits with profiles: %+v", cfg)
+	}
+}

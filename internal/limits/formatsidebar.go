@@ -86,6 +86,14 @@ func FormatSidebarLimit(provider ProviderLimits, nowMs int64, percent core.Limit
 		{provider.Secondary, "7d"},
 		{provider.Tertiary, "30d"},
 	}
+	for _, extra := range provider.Extra {
+		if extra != nil {
+			candidates = append(candidates, struct {
+				window   *LimitWindow
+				fallback string
+			}{extra, ""})
+		}
+	}
 	var fallback *struct {
 		window   *LimitWindow
 		fallback string
@@ -231,7 +239,9 @@ func FormatSidebarWindowBands(p ProviderLimits, percent core.LimitPercent, nowMs
 // colour warns about the 30d window even while 5h is comfortable.
 func MinRemainingPercent(provider ProviderLimits) float64 {
 	minRemaining := -1.0
-	for _, window := range []*LimitWindow{provider.Primary, provider.Secondary, provider.Tertiary} {
+	windows := []*LimitWindow{provider.Primary, provider.Secondary, provider.Tertiary}
+	windows = append(windows, provider.Extra...)
+	for _, window := range windows {
 		if window == nil {
 			continue
 		}

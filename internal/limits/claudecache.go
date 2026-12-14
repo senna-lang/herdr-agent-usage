@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
 )
 
 // RateLimitsInput is the statusLine rate_limits shape.
@@ -45,10 +46,15 @@ type ClaudeLimitsCacheFile struct {
 	OrganizationUUID     string       `json:"organizationUuid,omitempty"`
 }
 
-// CollectClaudeLimitsOptions overrides paths for tests.
+// CollectClaudeLimitsOptions configures collection for one Claude profile.
 type CollectClaudeLimitsOptions struct {
 	StatusLineCachePath string
 	ClaudeJSONPath      string
+	// ShowModelLimits enables extended Claude JSON windows and OAuth collection.
+	ShowModelLimits bool
+	CredentialsPath string
+	OAuthCachePath  string
+	FetchOAuthUsage func(accessToken string) (*ClaudeOAuthUsage, error)
 }
 
 // ResolveClaudeLimitsCachePath returns the single-default statusLine cache path.
@@ -201,14 +207,14 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 		jsonPath = ResolveClaudeJSONPath()
 	}
 
-	var borrowEmail, accountKey string
+	var borrowEmail, org, accountKey string
 	var fromJSON *ProviderLimits
 	var plan *string
 	if raw, err := os.ReadFile(jsonPath); err == nil {
-		var org string
 		borrowEmail, org = claudeLoginFromJSON(raw)
+		org = strings.TrimSpace(org)
 		accountKey = claudeAccountKey(borrowEmail, org)
-		fromJSON, plan = limitsAndPlanFromClaudeJSON(raw, nowMs)
+		fromJSON, plan = limitsAndPlanFromClaudeJSON(raw, nowMs, options.ShowModelLimits)
 	}
 
 	var chosen *ProviderLimits
@@ -237,6 +243,21 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 		}
 	}
 
+	var oauthFresh, oauthPreserved *ProviderLimits
+	if options.ShowModelLimits {
+		if creds := claude.LoadOAuthCredentials(options.CredentialsPath); creds != nil {
+			// Ignore OAuth credentials when they belong to a different
+			// organization than ~/.claude.json.
+			if creds.OrganizationUUID == "" || org == "" || creds.OrganizationUUID == org {
+				oauthProven := creds.OrganizationUUID != "" && org != "" && creds.OrganizationUUID == org && accountKey != ""
+				oauthFresh, oauthPreserved = collectClaudeOAuthUsage(nowMs, creds, options.OAuthCachePath, options.FetchOAuthUsage)
+				if oauthFresh != nil {
+					consider(oauthFresh, oauthProven)
+				}
+			}
+		}
+	}
+
 	// Borrow matches on email only. That is not organization provenance, so
 	// the reading may be shown but must not join another profile.
 	if borrowed := borrowWindows("claude", "Claude", borrowEmail, nowMs); borrowed != nil {
@@ -247,10 +268,11 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 		out := *chosen
 		if chosenProven {
 			out.Account = accountKey
-			// The statusLine payload carries no plan. A reading proven to be
-			// this login's takes the plan from the same login's oauthAccount.
+			// The statusLine and OAuth payloads carry no plan. A reading proven
+			// to be this login's takes the plan from the same login's oauthAccount.
 			out.PlanType = plan
 		}
+		mergeClaudeScopedWindows(&out, oauthFresh, oauthPreserved, nowMs)
 		return out
 	}
 	note := "no ~/.claude.json utilization and no statusLine cache"

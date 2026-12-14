@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
@@ -51,12 +52,17 @@ func TestBuildCollectReport_PinsTheV1FieldNames(t *testing.T) {
 		got  []string
 		want []string
 	}{
-		{"document", keysOf(doc), []string{"apiUsage", "emptyMessage", "filter", "generatedAtMs", "limitPercent", "lowCachePanes", "providers", "version", "watchDirs", "watchFiles"}},
+		{"document", keysOf(doc), []string{"apiUsage", "displayGroups", "emptyMessage", "filter", "generatedAtMs", "limitPercent", "lowCachePanes", "providers", "version", "watchDirs", "watchFiles"}},
 		{"provider", keysOf(provider), []string{"account", "accountLabel", "action", "configured", "family", "fetchedAtMs", "groupLabel", "home", "identity", "inUse", "label", "note", "paneActivity", "planType", "profileId", "profileLabel", "providerId", "sameAccountAs", "source", "staleMinutes", "status", "windows"}},
 		{"window", keysOf(window), []string{"band", "barFill", "displayPercent", "remainingPercent", "resetIn", "resetsAt", "runOut", "slot", "tag", "usedPercentage", "windowMinutes"}},
 		{"runOut", keysOf(window["runOut"]), []string{"emptyBeforeReset", "minutesToEmpty", "text"}},
 		{"paneActivity", keysOf(provider["paneActivity"]), []string{"panes", "tag", "totalTokens", "windowMinutes"}},
 		{"apiUsage", keysOf(api), []string{"backendId", "hasCost", "label", "models", "paneActivity", "windows"}},
+		{"pane", keysOf(provider["paneActivity"].(map[string]any)["panes"].([]any)[0]), []string{"label", "paneId", "sharePercent", "shareText", "tokens"}},
+		{"apiWindow", keysOf(api["windows"].([]any)[0]), []string{"costText", "costUsd", "tag", "tokens", "tokensText", "windowMinutes"}},
+		{"apiModel", keysOf(api["models"].([]any)[0]), []string{"costUsd", "modelId", "tokens", "tokensText"}},
+		{"displayGroup", keysOf(doc["displayGroups"].([]any)[0]), []string{"family", "label", "members"}},
+		{"displayMember", keysOf(doc["displayGroups"].([]any)[0].(map[string]any)["members"].([]any)[0]), []string{"alsoIn", "index"}},
 	}
 	for _, tc := range cases {
 		if !reflect.DeepEqual(tc.got, tc.want) {
@@ -65,6 +71,75 @@ func TestBuildCollectReport_PinsTheV1FieldNames(t *testing.T) {
 	}
 	if doc["version"].(float64) != CollectReportVersion {
 		t.Fatalf("version = %v", doc["version"])
+	}
+}
+
+func TestBuildCollectReport_AlsoInIndicesKeepOriginalOrder(t *testing.T) {
+	rows := []ProviderLimits{
+		{ProviderID: "home", Family: claudeFamily, Label: "Claude", ProfileLabel: "home", InUse: true},
+		{ProviderID: "skipped", Family: claudeFamily, Label: "Skipped", InUse: false},
+		{ProviderID: "work", Family: claudeFamily, Label: "Claude", ProfileLabel: "work", SameAccountAs: "home", InUse: true},
+		{ProviderID: "bare", Family: claudeFamily, SameAccountAs: "home", InUse: true},
+		{ProviderID: "solo", Family: codexFamily, Label: "Codex", ProfileLabel: "solo", InUse: true},
+		{ProviderID: "zeta", Family: "zeta", Label: "Zeta", InUse: true},
+		{ProviderID: "plain", Family: "zeta", SameAccountAs: "zeta", InUse: true},
+	}
+	before := append([]ProviderLimits(nil), rows...)
+	report := BuildCollectReport(CollectReportInput{Providers: rows, Collected: true, NowMs: 1})
+	for i := range rows {
+		if rows[i].ProviderID != before[i].ProviderID || rows[i].Label != before[i].Label {
+			t.Fatalf("raw input mutated at %d", i)
+		}
+	}
+	if len(report.Providers) != len(rows) || report.Providers[1].ProviderID != "skipped" || report.Providers[3].ProviderID != "bare" {
+		t.Fatalf("raw providers = %+v", report.Providers)
+	}
+	home := report.DisplayGroups[0].Members[0]
+	if home.Index != 0 || strings.Join(home.AlsoIn, ",") != "work" || !reflect.DeepEqual(home.AlsoInIndices, []int{2, 3}) {
+		t.Fatalf("home = %+v", home)
+	}
+	solo := report.DisplayGroups[1].Members[0]
+	if solo.Index != 4 || len(solo.AlsoIn) != 0 || solo.AlsoInIndices != nil {
+		t.Fatalf("solo = %+v", solo)
+	}
+	unlabeled := report.DisplayGroups[2].Members[0]
+	if unlabeled.Index != 5 || len(unlabeled.AlsoIn) != 0 || !reflect.DeepEqual(unlabeled.AlsoInIndices, []int{6}) {
+		t.Fatalf("unlabeled alias = %+v", unlabeled)
+	}
+	raw, err := json.Marshal(report.DisplayGroups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groups []map[string]any
+	if err := json.Unmarshal(raw, &groups); err != nil {
+		t.Fatal(err)
+	}
+	member := groups[0]["members"].([]any)[0].(map[string]any)
+	indices, _ := member["alsoInIndices"].([]any)
+	if len(indices) != 2 || indices[0].(float64) != 2 || indices[1].(float64) != 3 {
+		t.Fatalf("serialized indices = %v", member["alsoInIndices"])
+	}
+	if got := member["alsoIn"].([]any); len(got) != 1 || got[0] != "work" {
+		t.Fatalf("serialized labels = %v", member["alsoIn"])
+	}
+	soloRaw := groups[1]["members"].([]any)[0].(map[string]any)
+	if _, ok := soloRaw["alsoInIndices"]; ok {
+		t.Fatalf("member with no alias must omit alsoInIndices: %s", raw)
+	}
+	plain := groups[2]["members"].([]any)[0].(map[string]any)
+	plainIdx, _ := plain["alsoInIndices"].([]any)
+	if len(plain["alsoIn"].([]any)) != 0 || len(plainIdx) != 1 || plainIdx[0].(float64) != 6 {
+		t.Fatalf("unlabeled alias json = %v", plain)
+	}
+	if strings.Contains(string(raw), "null") {
+		t.Fatalf("empty alsoIn must stay an array: %s", raw)
+	}
+	providers, err := json.Marshal(report.Providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(providers), "alsoInIndices") {
+		t.Fatalf("raw providers changed: %s", providers)
 	}
 }
 
@@ -124,7 +199,7 @@ func TestBuildCollectReport_EmptyInputHasEmptyListsNotNull(t *testing.T) {
 	}
 	var doc map[string]any
 	_ = json.Unmarshal(raw, &doc)
-	for _, key := range []string{"providers", "apiUsage", "lowCachePanes", "watchDirs", "watchFiles"} {
+	for _, key := range []string{"providers", "apiUsage", "lowCachePanes", "watchDirs", "watchFiles", "displayGroups"} {
 		if _, ok := doc[key].([]any); !ok {
 			t.Errorf("%s = %v, want []", key, doc[key])
 		}

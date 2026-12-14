@@ -16,7 +16,10 @@
  */
 package limits
 
-import "math"
+import (
+	"math"
+	"strconv"
+)
 
 // RunOutOptions bundles history + rate options for EnrichRunOut.
 type RunOutOptions struct {
@@ -48,6 +51,13 @@ const (
 
 func keyFor(providerID string, kind windowKind) string {
 	return providerID + ":" + string(kind)
+}
+
+func extraWindowKind(idx int, w *LimitWindow) windowKind {
+	if w != nil && w.Label != "" {
+		return windowKind("extra:" + w.Label)
+	}
+	return windowKind("extra:" + strconv.Itoa(idx))
 }
 
 // ElapsedAverageRatePerMin is the long-window pace (%/min): used% divided by
@@ -137,6 +147,12 @@ func EnrichRunOut(
 		next.Primary = withRunOut(p.ProviderID, kindPrimary, p.Primary)
 		next.Secondary = withRunOut(p.ProviderID, kindSecondary, p.Secondary)
 		next.Tertiary = withRunOut(p.ProviderID, kindTertiary, p.Tertiary)
+		if len(p.Extra) > 0 {
+			next.Extra = make([]*LimitWindow, len(p.Extra))
+			for idx, w := range p.Extra {
+				next.Extra[idx] = withRunOut(p.ProviderID, extraWindowKind(idx, w), w)
+			}
+		}
 		nextProviders[i] = next
 	}
 

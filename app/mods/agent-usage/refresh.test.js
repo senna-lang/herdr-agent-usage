@@ -259,3 +259,203 @@ test("the Full panel omits the login note when the report has no login email", a
   assert.ok(rendered.includes("73% left"));
   assert.ok(!rendered.some((text) => text.includes("Current login:")));
 });
+
+const deepseek = (over = {}) => ({
+  backendId: "deepseek",
+  label: "DeepSeek",
+  hasCost: true,
+  windows: [{ tag: "24h", tokensText: "332k", tokens: 332000, costText: "$0.02", costUsd: 0.02 }],
+  models: [{ modelId: "deepseek-chat", tokensText: "332k", tokens: 332000, costUsd: 0.02 }],
+  paneActivity: { tag: "24h", panes: [{ label: "api", shareText: "33.3", sharePercent: 33.333 }] },
+  ...over,
+});
+
+async function renderReport(body, { compact = false, showPaneShare = false } = {}) {
+  const { view, collect } = await startOpenCollect();
+  collect.settle(jsonResult({ ...report("open-panes"), ...body }));
+  await flush();
+  if (showPaneShare) view.paths.showPaneShare = true;
+  if (compact) view.setCompact(true, host.cx);
+  return texts(view.render(host.cx));
+}
+
+test("displayGroups render in order and keep a folded profile label", async () => {
+  const rendered = await renderReport({
+    providers: [
+      { providerId: "codex", family: "codex", label: "personal", profileLabel: "personal", identity: "/home/user-1/.codex", status: "ok", windows: [], source: "none", fetchedAtMs: 0 },
+      { providerId: "codex-2", family: "codex", label: "work", profileLabel: "work", status: "ok", windows: [], source: "none", fetchedAtMs: 0 },
+      { providerId: "zzz", family: "zzz", label: "desk", profileLabel: "desk", status: "no-data", windows: [], home: "/home/user-1/.zzz", source: "none", fetchedAtMs: 0 },
+    ],
+    displayGroups: [
+      { family: "zzz", label: "Zed", members: [{ index: 2, alsoIn: [] }] },
+      { family: "codex", label: "Codex", members: [{ index: 0, alsoIn: ["work"] }] },
+    ],
+  });
+  const zed = rendered.indexOf("Zed");
+  const codex = rendered.indexOf("Codex");
+  assert.ok(zed >= 0 && codex > zed, `unknown family title stays first: ${rendered.join(" | ")}`);
+  assert.ok(rendered.includes("~/.codex · also work"));
+  assert.ok(rendered.includes("No usage yet · updates when Zed runs in ~/.zzz"));
+  assert.equal(rendered.filter((text) => text === "work").length, 0);
+});
+
+test("an empty displayGroups list does not regroup providers", async () => {
+  const rendered = await renderReport({
+    emptyMessage: "(no agent panes open)",
+    providers: [{ providerId: "codex", family: "codex", label: "Codex", status: "ok", windows: [], source: "none", fetchedAtMs: 0 }],
+    displayGroups: [],
+  });
+  assert.ok(rendered.includes("No agent panes open"));
+  assert.ok(!rendered.includes("Codex"));
+});
+
+const LONG_TOKENS = "9007199254740993";
+const LONG_COST = "0.02000000000000000041";
+
+function nodesMatching(rendered, re) {
+  return rendered.filter((text) => re.test(String(text)));
+}
+
+test("Full and Compact show pay-as-you-go after subscriptions, with and without cost", async () => {
+  const providers = [{
+    providerId: "codex", family: "codex", label: "Codex", status: "ok", source: "none", fetchedAtMs: 0,
+    windows: [{ tag: "5h", band: "high", barFill: 0.5, displayPercent: 50, resetIn: "1h" }],
+  }];
+  const apiUsage = [
+    deepseek({
+      windows: [
+        { tag: "24h", tokensText: "332k", tokens: 332000, costText: "$0.02", costUsd: 0.02 },
+        { tag: "7d", tokensText: "1.5m", tokens: 1500000, costText: "$1.25", costUsd: 1.25 },
+        { tag: "30d", tokens: LONG_TOKENS, costUsd: LONG_COST },
+      ],
+    }),
+    deepseek({ backendId: "ollama", label: "Ollama", hasCost: false, paneActivity: null, windows: [{ tag: "24h", tokensText: "9k", tokens: 9000, costText: "$1.00", costUsd: 1 }], models: [{ modelId: "llama", tokens: 15 }] }),
+  ];
+  for (const compact of [false, true]) {
+    const rendered = await renderReport({ providers, apiUsage, lowCachePanes: [{ label: "Task A", hitPercent: 35 }] }, { compact, showPaneShare: true });
+    const codexAt = rendered.indexOf("Codex");
+    const deepAt = rendered.indexOf("DeepSeek");
+    const ollamaAt = rendered.indexOf("Ollama");
+    assert.ok(codexAt >= 0 && deepAt > codexAt && ollamaAt > deepAt, `order ${compact}: ${rendered.join(" | ")}`);
+    for (const value of ["DeepSeek", "24h", "7d", "30d", "332k", "$0.02", "1.5m", "$1.25", LONG_TOKENS, LONG_COST, "9k"]) {
+      assert.ok(rendered.some((text) => String(text).includes(value)), `${value} missing (${compact}): ${rendered.join(" | ")}`);
+    }
+    assert.ok(rendered.includes(LONG_TOKENS), "raw token fallback must stay intact");
+    assert.ok(!rendered.some((text) => String(text).includes(LONG_TOKENS) && String(text) !== LONG_TOKENS));
+    assert.ok(!rendered.includes("$1.00"));
+    assert.ok(rendered.includes("⚠ low cache performance: Task A 35.0%"));
+    if (compact) {
+      assert.deepEqual(nodesMatching(rendered, /^(?:deepseek-chat|llama)\s/), []);
+      assert.deepEqual(nodesMatching(rendered, /api\s+\S*%|33\.3%/), []);
+    } else {
+      assert.deepEqual(nodesMatching(rendered, /^deepseek-chat 332k$/), ["deepseek-chat 332k"]);
+      assert.deepEqual(nodesMatching(rendered, /^llama 15$/), ["llama 15"]);
+      assert.deepEqual(nodesMatching(rendered, /^api 33\.3%$/), ["api 33.3%"]);
+    }
+  }
+});
+
+test("a pay-as-you-go-only report is not an empty panel", async () => {
+  const rendered = await renderReport({
+    emptyMessage: "(no agent panes open)",
+    providers: [],
+    displayGroups: [],
+    apiUsage: [deepseek({ hasCost: false, windows: [{ tag: "5h", tokens: 40, costUsd: 3 }] })],
+  });
+  assert.ok(rendered.includes("DeepSeek"));
+  assert.ok(rendered.includes("40"));
+  assert.equal(rendered.filter((text) => text === "3").length, 0);
+  assert.ok(!rendered.includes("No agent panes open"));
+});
+
+test("Full shows primary and folded profile shares; Compact and a hidden share do not", async () => {
+  const third = 1 / 3;
+  const twoThirds = 2 / 3;
+  const providers = [
+    {
+      providerId: "codex", family: "codex", label: "Codex", profileLabel: "personal", identity: "user@example",
+      status: "ok", windows: [], source: "none", fetchedAtMs: 0,
+      paneActivity: { tag: "5h", panes: [{ label: "api", shareText: "33.3", sharePercent: 33.333 }, { label: "web", sharePercent: 10 }] },
+    },
+    {
+      providerId: "codex-2", family: "codex", label: "Codex", profileLabel: "", accountLabel: "work",
+      status: "ok", windows: [], source: "none", fetchedAtMs: 0,
+      paneActivity: { tag: "24h", panes: [{ label: "cli", sharePercent: twoThirds }] },
+    },
+    {
+      providerId: "codex-3", family: "codex", label: "", profileLabel: "", accountLabel: "",
+      status: "ok", windows: [], source: "none", fetchedAtMs: 0,
+      paneActivity: { tag: "7d", panes: [{ label: "ide", sharePercent: third }] },
+    },
+  ];
+  const body = {
+    providers,
+    displayGroups: [{
+      family: "codex",
+      label: "Codex",
+      members: [{ index: 0, alsoIn: ["ignored"], alsoInIndices: [1, 2] }],
+    }],
+  };
+  const primaryText = "api 33.3% · web 10%";
+  const workText = `cli ${twoThirds}%`;
+  const bareText = `ide ${third}%`;
+  for (const compact of [false, true]) {
+    for (const showPaneShare of [false, true]) {
+      const rendered = await renderReport(body, { compact, showPaneShare });
+      const show = !compact && showPaneShare;
+      assert.equal(rendered.includes(primaryText), show, `primary ${compact} ${showPaneShare}`);
+      assert.equal(rendered.includes(workText), show, `work ${compact} ${showPaneShare}`);
+      assert.equal(rendered.includes(bareText), show, `bare ${compact} ${showPaneShare}`);
+      assert.equal(rendered.includes("user@example · also work"), !compact);
+      assert.ok(!rendered.some((text) => String(text).includes("ignored")));
+      if (show) {
+        assert.ok(rendered.includes("5h share"));
+        assert.ok(!rendered.some((text) => String(text).startsWith("5h share ·")));
+        assert.ok(rendered.includes("24h share · work"));
+        assert.ok(rendered.includes("7d share"));
+        assert.ok(!rendered.some((text) => /7d share\s*·/.test(String(text))));
+        assert.ok(!rendered.some((text) => String(text).includes("33.3") && String(text).includes(String(twoThirds))));
+        assert.ok(!rendered.some((text) => String(text).includes(String(third)) && String(text).includes(String(twoThirds))));
+      } else {
+        assert.deepEqual(nodesMatching(rendered, /share|api\s+33\.3%|cli\s+|ide\s+/), []);
+      }
+    }
+  }
+});
+
+test("both quota diagnostics sit above pay-as-you-go in Full and Compact", async () => {
+  const cases = [
+    ["(subscription quotas disabled)", "Subscription quotas disabled"],
+    ["(invalid [ui] providers; quotas disabled)", "Invalid [ui] providers; quotas disabled"],
+  ];
+  for (const [emptyMessage, title] of cases) {
+    for (const compact of [false, true]) {
+      const rendered = await renderReport({
+        emptyMessage,
+        providers: [],
+        displayGroups: [],
+        apiUsage: [deepseek()],
+      }, { compact });
+      const titleAt = rendered.indexOf(title);
+      const nameAt = rendered.indexOf("DeepSeek");
+      assert.ok(titleAt >= 0 && nameAt > titleAt, `${title} before DeepSeek (${compact}): ${rendered.join(" | ")}`);
+      assert.ok(!rendered.includes("No usage data yet"));
+      assert.ok(!rendered.includes("No agent panes open"));
+      assert.ok(rendered.includes("(no usage data yet)") === false);
+    }
+  }
+});
+
+test("Compact pay-as-you-go-only still shows the backend window", async () => {
+  const rendered = await renderReport({
+    emptyMessage: "(no usage data yet)",
+    providers: [],
+    apiUsage: [deepseek()],
+  }, { compact: true });
+  assert.ok(rendered.includes("DeepSeek"));
+  assert.ok(rendered.includes("24h"));
+  assert.ok(rendered.includes("332k"));
+  assert.ok(rendered.includes("$0.02"));
+  assert.ok(!rendered.includes("No usage data yet"));
+  assert.ok(!rendered.includes("deepseek-chat"));
+});
