@@ -2,8 +2,8 @@
  * Shared, JSON-free presentation of quota rows for the text panel and the
  * collect v1 document.
  *
- * One ordered walk of the primary, secondary and tertiary slots supplies
- * tags, percents, bar fill, colour band, reset and run-out wording. Only
+ * One ordered walk of the primary, secondary, tertiary and extra windows
+ * supplies tags, percents, bar fill, colour band, reset and run-out wording. Only
  * slots the provider reported are presented. The text panel alone adds empty
  * 5h and 7d placeholders when a row has no windows.
  *
@@ -57,18 +57,24 @@ type displayMember struct {
 	AlsoInIndices []int
 }
 
-// presentLimitSlots returns reported windows in primary, secondary, tertiary
-// order. Missing slots are omitted; fallback tags are 5h, 7d and 30d.
+// presentLimitSlots returns primary, secondary and tertiary windows, followed
+// by extra windows in provider order. Missing slots are omitted. Only the
+// first three slots have fallback tags: 5h, 7d and 30d.
 func presentLimitSlots(p ProviderLimits) []limitSlot {
 	candidates := []limitSlot{
 		{name: "primary", fallback: "5h", window: p.Primary},
 		{name: "secondary", fallback: "7d", window: p.Secondary},
 		{name: "tertiary", fallback: "30d", window: p.Tertiary},
 	}
-	out := make([]limitSlot, 0, len(candidates))
+	out := make([]limitSlot, 0, len(candidates)+len(p.Extra))
 	for _, slot := range candidates {
 		if slot.window != nil {
 			out = append(out, slot)
+		}
+	}
+	for _, extra := range p.Extra {
+		if extra != nil {
+			out = append(out, limitSlot{name: "extra", window: extra})
 		}
 	}
 	return out

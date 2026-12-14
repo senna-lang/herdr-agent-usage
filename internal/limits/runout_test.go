@@ -258,3 +258,89 @@ func TestEnrichRunOut_ShortWindowBoundaryRecordsHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestEnrichRunOut_ExtraWindows_LongAndShortWithoutMutatingInput(t *testing.T) {
+	longWM := week
+	longReset := int64(math.Round(float64(runNow)/1000 + float64(6*day)*60))
+	longWin := &LimitWindow{
+		Label:          "Opus 7d",
+		UsedPercentage: 60,
+		WindowMinutes:  &longWM,
+		ResetsAt:       &longReset,
+	}
+
+	shortWM := 300
+	shortReset := int64(math.Round(float64(runNow)/1000 + 120*60))
+
+	// Feed a ramp for two short Extra windows (one labeled, one unlabeled)
+	// alongside a long Extra window and a nil slot.
+	history := UsageHistory{}
+	var lastRes EnrichRunOutResult
+	var lastInputExtra []*LimitWindow
+	const count = 11
+	for i := count - 1; i >= 0; i-- {
+		ts := runNow - int64(i)*runMin
+		used := 80.0 - 2.0*float64(i)
+		labeledShort := &LimitWindow{
+			Label:          "Burst 5h",
+			UsedPercentage: used,
+			WindowMinutes:  &shortWM,
+			ResetsAt:       &shortReset,
+		}
+		unlabeledShort := &LimitWindow{
+			UsedPercentage: used,
+			WindowMinutes:  &shortWM,
+			ResetsAt:       &shortReset,
+		}
+		extraSlice := []*LimitWindow{longWin, labeledShort, unlabeledShort, nil}
+		p := testProvider(nil, nil)
+		p.Extra = extraSlice
+		lastInputExtra = extraSlice
+		lastRes = EnrichRunOut([]ProviderLimits{p}, history, ts, runOpts)
+		history = lastRes.History
+	}
+
+	gotExtra := lastRes.Providers[0].Extra
+	if len(gotExtra) != 4 {
+		t.Fatalf("len(Extra)=%d want 4", len(gotExtra))
+	}
+
+	// Long window in Extra gets elapsed-average projection without history.
+	if gotExtra[0] == nil || gotExtra[0].RunOut == nil || !gotExtra[0].RunOut.EmptyBeforeReset {
+		t.Fatalf("long Extra[0] runOut=%#v", gotExtra[0])
+	}
+	wantLongMin := (40.0 / 60.0) * float64(day)
+	if math.Abs(gotExtra[0].RunOut.MinutesToEmpty-wantLongMin) > 1 {
+		t.Fatalf("long Extra[0] minutesToEmpty=%v want ~%v", gotExtra[0].RunOut.MinutesToEmpty, wantLongMin)
+	}
+	if _, ok := history["p:extra:Opus 7d"]; ok {
+		t.Fatalf("long Extra window must not record history: %v", history)
+	}
+
+	// Short windows in Extra get recent-pace projections with stable keys.
+	if gotExtra[1] == nil || gotExtra[1].RunOut == nil || !gotExtra[1].RunOut.EmptyBeforeReset {
+		t.Fatalf("labeled short Extra[1] runOut=%#v", gotExtra[1])
+	}
+	if _, ok := history["p:extra:Burst 5h"]; !ok {
+		t.Fatalf("missing labeled history key p:extra:Burst 5h in %v", history)
+	}
+	if gotExtra[2] == nil || gotExtra[2].RunOut == nil || !gotExtra[2].RunOut.EmptyBeforeReset {
+		t.Fatalf("unlabeled short Extra[2] runOut=%#v", gotExtra[2])
+	}
+	if _, ok := history["p:extra:2"]; !ok {
+		t.Fatalf("missing index-fallback history key p:extra:2 in %v", history)
+	}
+	if gotExtra[3] != nil {
+		t.Fatalf("expected nil Extra[3], got %#v", gotExtra[3])
+	}
+
+	// Caller's input slice and window structs must not be mutated.
+	if &gotExtra[0] == &lastInputExtra[0] {
+		t.Fatal("Extra slice backing array was shared with input")
+	}
+	for idx, w := range lastInputExtra {
+		if w != nil && w.RunOut != nil {
+			t.Fatalf("input Extra[%d] was mutated with RunOut=%#v", idx, w.RunOut)
+		}
+	}
+}

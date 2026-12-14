@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  HOST_ICON_OVERRIDES, OPEN_COMMAND, bandColors, fillWidth, emptyTitle, clock, tilde, sourceText, ago, openPanes,
+  HOST_ICON_OVERRIDES, OPEN_COMMAND, bandColors, fillWidth, windowTagWidth, emptyTitle, clock, tilde, sourceText, ago, openPanes,
   groupAccounts, groupName, accountTitle, hint, percentWord, shareLine, accountShareLines, apiWindowParts, apiModelsText,
   noDataText, metaText, calloutParts, compactName, compactPlaceholder, lowCacheText, emptyStateTitle, quotaPolicyTitle,
   footerText, errorText, toastNotifications, hostIconSpec, GENERIC_USAGE_ICON,
@@ -40,6 +40,12 @@ test("fillWidth clamps to 0-100% with one decimal", () => {
   assert.equal(fillWidth({ barFill: 0.4567 }), "45.7%");
   assert.equal(fillWidth({ barFill: 1.7 }), "100%");
   assert.equal(fillWidth({ barFill: -0.2 }), "0%");
+});
+
+test("windowTagWidth keeps 24px for standard tags and widens for bucket labels", () => {
+  assert.equal(windowTagWidth([{ tag: "5h" }, { tag: "7d" }, { tag: "30d" }]), 24);
+  assert.equal(windowTagWidth([]), 24);
+  assert.equal(windowTagWidth([{ tag: "5h" }, { tag: "7d" }, { tag: "Fable 7d" }]), 62);
 });
 
 test("emptyTitle strips the parentheses and capitalises", () => {

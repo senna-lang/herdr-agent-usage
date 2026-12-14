@@ -651,33 +651,11 @@ func GrokBackendForModelID(modelID string) string {
 
 // codexPaneBackendID reads session_meta.model_provider from the pane's rollout.
 func codexPaneBackendID(pane OpenPaneSnapshot) string {
-	lines := codexPaneRolloutLines(pane)
-	if lines == nil {
+	path := resolveCodexSessionAcrossHomes(pane.SessionID, pane.Cwd)
+	if path == "" {
 		return ""
 	}
-	return CodexProviderFromLines(lines)
-}
-
-// codexPaneRolloutLines reads the pane's rollout in full. Unlike the
-// rate-limit probe, which tail-scans for the freshest token_count,
-// session_meta sits at the head of the file.
-func codexPaneRolloutLines(pane OpenPaneSnapshot) []string {
-	var sid, cwd *string
-	if pane.SessionID != nil {
-		sid = pane.SessionID
-	}
-	if pane.Cwd != nil {
-		cwd = pane.Cwd
-	}
-	path := resolveCodexSessionAcrossHomes(sid, cwd)
-	if path == "" {
-		return nil
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	return strings.Split(string(raw), "\n")
+	return codex.RolloutModelProvider(path)
 }
 
 // opencodePaneBackendID returns the backend providerID of the pane session's

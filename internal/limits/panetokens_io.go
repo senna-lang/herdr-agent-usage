@@ -448,11 +448,7 @@ func codexTokensForPaneIn(home string, pane OpenPaneSnapshot, startMs, endMs int
 	if path == "" {
 		return 0
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	return SumCodexTokensInWindow(strings.Split(string(raw), "\n"), startMs, endMs)
+	return sumCodexRolloutTokens(path, startMs, endMs)
 }
 
 // opencodeSessionRowsForPane loads the pane's session message rows within
@@ -640,14 +636,20 @@ func claudeTotalIn(root string, startMs, endMs int64) float64 {
 	return sum
 }
 
+func sumCodexRolloutTokens(path string, startMs, endMs int64) float64 {
+	lines, err := codex.ReadTokenCountLines(path)
+	if err != nil {
+		return 0
+	}
+	return SumCodexTokensInWindow(lines, startMs, endMs)
+}
+
 func codexTotalIn(home string, startMs, endMs int64) float64 {
 	var sum float64
 	for _, path := range ListNewestRolloutPathsIn(home, 10_000) {
-		lines := readIfTouchedInWindow(path, startMs)
-		if lines == nil {
-			continue
+		if mtimeMsOrNull(path) >= startMs {
+			sum += sumCodexRolloutTokens(path, startMs, endMs)
 		}
-		sum += SumCodexTokensInWindow(lines, startMs, endMs)
 	}
 	return sum
 }

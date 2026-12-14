@@ -27,6 +27,9 @@ type LimitWindow struct {
 	ResetsAt *int64 `json:"resetsAt,omitempty"`
 	// WindowMinutes hints the window length for display labels.
 	WindowMinutes *int `json:"windowMinutes,omitempty"`
+	// Label overrides the duration-derived window tag (e.g. "5h", "7d") when a
+	// provider reports multiple buckets of the same duration.
+	Label string `json:"label,omitempty"`
 	// RunOut projection from the recent-pace history pass. Nil when there is
 	// not enough history, the pace is flat/negative, or it holds until reset.
 	RunOut *RunOutEstimate `json:"runOut,omitempty"`
@@ -41,7 +44,10 @@ type ProviderLimits struct {
 	// Secondary is the mid window (weekly).
 	Secondary *LimitWindow
 	// Tertiary is the long window (monthly). OpenCode Go etc.
-	Tertiary    *LimitWindow
+	Tertiary *LimitWindow
+	// Extra holds additional windows beyond Primary/Secondary/Tertiary when a
+	// provider exposes more than three quota buckets.
+	Extra       []*LimitWindow
 	PlanType    *string
 	Source      string
 	FetchedAtMs int64
@@ -132,7 +138,15 @@ var AllStatuses = []Status{StatusOK, StatusStale, StatusNeedsLogin, StatusNoData
 
 // HasWindows reports whether any limit window is present.
 func (p ProviderLimits) HasWindows() bool {
-	return p.Primary != nil || p.Secondary != nil || p.Tertiary != nil
+	if p.Primary != nil || p.Secondary != nil || p.Tertiary != nil {
+		return true
+	}
+	for _, w := range p.Extra {
+		if w != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Status derives the entry's health from the structured fields adapters set
