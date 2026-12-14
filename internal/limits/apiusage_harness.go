@@ -24,30 +24,6 @@ import (
 	"strings"
 )
 
-// CodexProviderFromLines reads session_meta.model_provider, the per-session
-// backend label. Empty when the rollout has no session_meta.
-func CodexProviderFromLines(lines []string) string {
-	for _, line := range lines {
-		raw := strings.TrimSpace(line)
-		if raw == "" {
-			continue
-		}
-		var parsed struct {
-			Type    string `json:"type"`
-			Payload *struct {
-				ModelProvider string `json:"model_provider"`
-			} `json:"payload"`
-		}
-		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-			continue
-		}
-		if parsed.Type == "session_meta" && parsed.Payload != nil {
-			return parsed.Payload.ModelProvider
-		}
-	}
-	return ""
-}
-
 // CodexUsageRowsFromLines converts a rollout into per-event usage rows.
 //
 // token_count carries total_token_usage, which is cumulative for the session,

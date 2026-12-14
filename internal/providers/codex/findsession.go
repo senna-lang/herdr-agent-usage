@@ -118,10 +118,9 @@ func FindSessionFileIn(home, sessionID string) string {
 }
 
 type sessionMeta struct {
-	cwd           string
-	sessionID     string
-	id            string
-	modelProvider string
+	cwd       string
+	sessionID string
+	id        string
 }
 
 // sessionMetaCache memoizes session_meta by rollout path for the process.
@@ -149,10 +148,9 @@ func readSessionMetaUncached(path string) sessionMeta {
 	var parsed struct {
 		Type    string `json:"type"`
 		Payload *struct {
-			Cwd           string `json:"cwd"`
-			SessionID     string `json:"session_id"`
-			ID            string `json:"id"`
-			ModelProvider string `json:"model_provider"`
+			Cwd       string `json:"cwd"`
+			SessionID string `json:"session_id"`
+			ID        string `json:"id"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal([]byte(first), &parsed); err != nil {
@@ -162,17 +160,10 @@ func readSessionMetaUncached(path string) sessionMeta {
 		return sessionMeta{}
 	}
 	return sessionMeta{
-		cwd:           parsed.Payload.Cwd,
-		sessionID:     parsed.Payload.SessionID,
-		id:            parsed.Payload.ID,
-		modelProvider: parsed.Payload.ModelProvider,
+		cwd:       parsed.Payload.Cwd,
+		sessionID: parsed.Payload.SessionID,
+		id:        parsed.Payload.ID,
 	}
-}
-
-// RolloutModelProvider reads the model provider from the first session_meta
-// record without reading the rest of the conversation.
-func RolloutModelProvider(path string) string {
-	return readSessionMeta(path).modelProvider
 }
 
 func readSessionMetaCwd(path string) string {
