@@ -131,6 +131,7 @@ func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginC
 				collectOpts := CollectClaudeLimitsOptions{
 					StatusLineCachePath: profile.LimitsCache,
 					ClaudeJSONPath:      profile.JSONPath,
+					ShowModelLimits:     claudeShowModelLimits,
 				}
 				if claudeShowModelLimits {
 					collectOpts.CredentialsPath = claude.CredentialsPath(profile.ConfigDir)

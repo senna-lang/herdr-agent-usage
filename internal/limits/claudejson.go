@@ -19,10 +19,14 @@ const (
 	claudeWeeklyWindowMinutes  = 10080
 )
 
+type aggregateUtilizationWindow struct {
+	Utilization *float64 `json:"utilization"`
+	ResetsAt    *string  `json:"resets_at"`
+}
+
 type utilizationWindow struct {
-	Utilization        *float64 `json:"utilization"`
+	aggregateUtilizationWindow
 	UtilizationPrecise *float64 `json:"utilization_precise"`
-	ResetsAt           *string  `json:"resets_at"`
 }
 
 func (u *utilizationWindow) usedPercent() *float64 {
@@ -227,13 +231,34 @@ func claudeWindowsFromPayload(p *claudeUsagePayload) (primary, secondary, tertia
 	return primary, secondary, tertiary, extra, ok
 }
 
-// ProviderLimitsFromClaudeJSON builds ProviderLimits from a ~/.claude.json body.
+// ProviderLimitsFromClaudeJSON parses all windows from a raw ~/.claude.json
+// body. CollectClaudeLimits applies the model-limit setting during collection.
 func ProviderLimitsFromClaudeJSON(rawJSON string, nowMs int64) *ProviderLimits {
-	limits, _ := limitsAndPlanFromClaudeJSON([]byte(rawJSON), nowMs)
+	limits, _ := limitsAndPlanFromClaudeJSON([]byte(rawJSON), nowMs, true)
 	return limits
 }
 
-func limitsAndPlanFromClaudeJSON(rawJSON []byte, nowMs int64) (*ProviderLimits, *string) {
+type aggregateClaudeUsagePayload struct {
+	FiveHour *aggregateUtilizationWindow `json:"five_hour"`
+	SevenDay *aggregateUtilizationWindow `json:"seven_day"`
+}
+
+type claudeUsageCache[T any] struct {
+	FetchedAtMs *float64 `json:"fetchedAtMs"`
+	Utilization *T       `json:"utilization"`
+}
+
+func decodeClaudeUsageCache[T any](rawJSON []byte) *claudeUsageCache[T] {
+	var parsed struct {
+		Cache *claudeUsageCache[T] `json:"cachedUsageUtilization"`
+	}
+	if err := json.Unmarshal(rawJSON, &parsed); err != nil || parsed.Cache == nil || parsed.Cache.Utilization == nil {
+		return nil
+	}
+	return parsed.Cache
+}
+
+func limitsAndPlanFromClaudeJSON(rawJSON []byte, nowMs int64, showModelLimits bool) (*ProviderLimits, *string) {
 	// Account metadata is valid independently of whether native windows
 	// exist or decode. A malformed plan still invalidates the native
 	// candidate, as in the original combined decode.
@@ -241,27 +266,42 @@ func limitsAndPlanFromClaudeJSON(rawJSON []byte, nowMs int64) (*ProviderLimits, 
 	if !ok {
 		return nil, nil
 	}
-	var parsed struct {
-		CachedUsageUtilization *struct {
-			FetchedAtMs *float64            `json:"fetchedAtMs"`
-			Utilization *claudeUsagePayload `json:"utilization"`
-		} `json:"cachedUsageUtilization"`
-	}
-	if err := json.Unmarshal(rawJSON, &parsed); err != nil {
-		return nil, plan
-	}
-	cache := parsed.CachedUsageUtilization
-	if cache == nil || cache.Utilization == nil {
-		return nil, plan
-	}
-	primary, secondary, tertiary, extra, ok := claudeWindowsFromPayload(cache.Utilization)
-	if !ok {
-		return nil, plan
+
+	var primary, secondary, tertiary *LimitWindow
+	var extra []*LimitWindow
+	var fetchedAt *float64
+	if showModelLimits {
+		cache := decodeClaudeUsageCache[claudeUsagePayload](rawJSON)
+		if cache == nil {
+			return nil, plan
+		}
+		primary, secondary, tertiary, extra, ok = claudeWindowsFromPayload(cache.Utilization)
+		if !ok {
+			return nil, plan
+		}
+		fetchedAt = cache.FetchedAtMs
+	} else {
+		// Decode only the legacy fields so malformed extensions cannot
+		// invalidate otherwise usable aggregate windows.
+		cache := decodeClaudeUsageCache[aggregateClaudeUsagePayload](rawJSON)
+		if cache == nil {
+			return nil, plan
+		}
+		if w := cache.Utilization.FiveHour; w != nil {
+			primary = WindowFromUtilization(w.Utilization, w.ResetsAt, claudeSessionWindowMinutes)
+		}
+		if w := cache.Utilization.SevenDay; w != nil {
+			secondary = WindowFromUtilization(w.Utilization, w.ResetsAt, claudeWeeklyWindowMinutes)
+		}
+		if primary == nil && secondary == nil {
+			return nil, plan
+		}
+		fetchedAt = cache.FetchedAtMs
 	}
 
 	fetchedAtMs := nowMs
-	if cache.FetchedAtMs != nil && !math.IsNaN(*cache.FetchedAtMs) {
-		fetchedAtMs = int64(*cache.FetchedAtMs)
+	if fetchedAt != nil && !math.IsNaN(*fetchedAt) {
+		fetchedAtMs = int64(*fetchedAt)
 	}
 	ageMin := int(math.Max(0, math.Round(float64(nowMs-fetchedAtMs)/60_000)))
 	out := ProviderLimits{
@@ -318,13 +358,14 @@ func claudePlanFromJSON(rawJSON []byte) (plan *string, ok bool) {
 	return planlabels.ClaudePlanLabel(org, tier), true
 }
 
-// CollectClaudeLimitsFromJSON reads path and parses limits.
+// CollectClaudeLimitsFromJSON reads path and parses all raw windows.
+// CollectClaudeLimits applies the model-limit setting during collection.
 func CollectClaudeLimitsFromJSON(nowMs int64, path string) *ProviderLimits {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	limits, _ := limitsAndPlanFromClaudeJSON(raw, nowMs)
+	limits, _ := limitsAndPlanFromClaudeJSON(raw, nowMs, true)
 	return limits
 }
 

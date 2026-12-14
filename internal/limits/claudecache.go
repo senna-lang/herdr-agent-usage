@@ -46,13 +46,15 @@ type ClaudeLimitsCacheFile struct {
 	OrganizationUUID     string       `json:"organizationUuid,omitempty"`
 }
 
-// CollectClaudeLimitsOptions overrides paths and OAuth fetchers for tests.
+// CollectClaudeLimitsOptions configures collection for one Claude profile.
 type CollectClaudeLimitsOptions struct {
 	StatusLineCachePath string
 	ClaudeJSONPath      string
-	CredentialsPath     string
-	OAuthCachePath      string
-	FetchOAuthUsage     func(accessToken string) (*ClaudeOAuthUsage, error)
+	// ShowModelLimits enables extended Claude JSON windows and OAuth collection.
+	ShowModelLimits bool
+	CredentialsPath string
+	OAuthCachePath  string
+	FetchOAuthUsage func(accessToken string) (*ClaudeOAuthUsage, error)
 }
 
 // ResolveClaudeLimitsCachePath returns the single-default statusLine cache path.
@@ -212,7 +214,7 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 		borrowEmail, org = claudeLoginFromJSON(raw)
 		org = strings.TrimSpace(org)
 		accountKey = claudeAccountKey(borrowEmail, org)
-		fromJSON, plan = limitsAndPlanFromClaudeJSON(raw, nowMs)
+		fromJSON, plan = limitsAndPlanFromClaudeJSON(raw, nowMs, options.ShowModelLimits)
 	}
 
 	var chosen *ProviderLimits
@@ -242,7 +244,7 @@ func CollectClaudeLimits(nowMs int64, options CollectClaudeLimitsOptions) Provid
 	}
 
 	var oauthFresh, oauthPreserved *ProviderLimits
-	if options.CredentialsPath != "" || options.FetchOAuthUsage != nil {
+	if options.ShowModelLimits {
 		if creds := claude.LoadOAuthCredentials(options.CredentialsPath); creds != nil {
 			// Ignore OAuth credentials when they belong to a different
 			// organization than ~/.claude.json.

@@ -195,6 +195,7 @@ func TestCollectClaudeLimits_OAuthOnly_WithProvenanceAndPlan(t *testing.T) {
 	got := CollectClaudeLimits(nowMs, CollectClaudeLimitsOptions{
 		StatusLineCachePath: filepath.Join(dir, "missing-statusline.json"),
 		ClaudeJSONPath:      jsonPath,
+		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      oauthCachePath,
 		FetchOAuthUsage: func(accessToken string) (*ClaudeOAuthUsage, error) {
@@ -257,6 +258,7 @@ func TestCollectClaudeLimits_StatusLineFresherMergesOAuthScopedWindow(t *testing
 	first := CollectClaudeLimits(t0, CollectClaudeLimitsOptions{
 		StatusLineCachePath: statusPath,
 		ClaudeJSONPath:      jsonPath,
+		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      oauthCachePath,
 		FetchOAuthUsage:     fetchFn,
@@ -287,6 +289,7 @@ func TestCollectClaudeLimits_StatusLineFresherMergesOAuthScopedWindow(t *testing
 	got := CollectClaudeLimits(t0+90_000, CollectClaudeLimitsOptions{
 		StatusLineCachePath: statusPath,
 		ClaudeJSONPath:      jsonPath,
+		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      oauthCachePath,
 		FetchOAuthUsage:     fetchFn,
@@ -334,6 +337,7 @@ func TestCollectClaudeLimits_MergedExpiredOAuthTertiaryResetsToZero(t *testing.T
 	_ = CollectClaudeLimits(t0, CollectClaudeLimitsOptions{
 		StatusLineCachePath: statusPath,
 		ClaudeJSONPath:      jsonPath,
+		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      oauthCachePath,
 		FetchOAuthUsage:     fetchFn,
@@ -361,6 +365,7 @@ func TestCollectClaudeLimits_MergedExpiredOAuthTertiaryResetsToZero(t *testing.T
 	got := CollectClaudeLimits(t0+90_000, CollectClaudeLimitsOptions{
 		StatusLineCachePath: statusPath,
 		ClaudeJSONPath:      jsonPath,
+		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      oauthCachePath,
 		FetchOAuthUsage:     fetchFn,
@@ -412,6 +417,7 @@ func TestCollectClaudeLimits_OAuthCachingBackoffPreservationAndNoTokenLeak(t *te
 	opts := CollectClaudeLimitsOptions{
 		StatusLineCachePath: statusPath,
 		ClaudeJSONPath:      jsonPath,
+		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      oauthCachePath,
 		FetchOAuthUsage:     fetchFn,
@@ -519,6 +525,7 @@ func TestCollectClaudeLimits_OAuthAccountIsolationAndOrgMismatch(t *testing.T) {
 	opts := CollectClaudeLimitsOptions{
 		StatusLineCachePath: statusPath,
 		ClaudeJSONPath:      jsonPath,
+		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      oauthCachePath,
 		FetchOAuthUsage:     fetchFn,
@@ -555,6 +562,42 @@ func TestCollectClaudeLimits_OAuthAccountIsolationAndOrgMismatch(t *testing.T) {
 	}
 }
 
+func TestCollectClaudeLimits_OAuthRequiresModelLimitsOptIn(t *testing.T) {
+	const nowMs = int64(1_800_000_000_000)
+	dir := t.TempDir()
+	credsPath := filepath.Join(dir, ".credentials.json")
+	writeTestCredentialsFile(t, credsPath, testOAuthAccessToken, nowMs+3_600_000, "acct-1", "org-1")
+
+	opts := CollectClaudeLimitsOptions{
+		StatusLineCachePath: filepath.Join(dir, "missing-statusline.json"),
+		ClaudeJSONPath:      filepath.Join(dir, "missing-claude.json"),
+		CredentialsPath:     credsPath,
+		OAuthCachePath:      filepath.Join(dir, "claude-oauth-usage.json"),
+	}
+	noFetch := func(string) (*ClaudeOAuthUsage, error) {
+		t.Fatal("unexpected OAuth fetch")
+		return nil, nil
+	}
+	opts.FetchOAuthUsage = noFetch
+	if got := CollectClaudeLimits(nowMs, opts); got.Source != "none" || got.Tertiary != nil {
+		t.Fatalf("expected no OAuth reading without the model-limit opt-in, got %+v", got)
+	}
+
+	opts.ShowModelLimits = true
+	opts.FetchOAuthUsage = func(string) (*ClaudeOAuthUsage, error) { return parseClaudeOAuthUsage(testClaudeOAuthPayloadJSON()) }
+	if got := CollectClaudeLimits(nowMs, opts); got.Tertiary == nil || got.Tertiary.Label != "Fable 7d" {
+		t.Fatalf("expected an OAuth model window to cache, got %+v", got)
+	}
+	opts.FetchOAuthUsage = noFetch
+	if got := CollectClaudeLimits(nowMs+1_000, opts); got.Tertiary == nil || got.Tertiary.Label != "Fable 7d" {
+		t.Fatalf("expected a fresh cached OAuth model window, got %+v", got)
+	}
+	opts.ShowModelLimits = false
+	if got := CollectClaudeLimits(nowMs+2_000, opts); got.Source != "none" || got.Tertiary != nil {
+		t.Fatalf("expected opt-out to ignore fresh OAuth cache, got %+v", got)
+	}
+}
+
 func TestCollectClaudeLimits_ExpiredOAuthTokenSkipsNetwork(t *testing.T) {
 	const nowMs = int64(1_800_000_000_000)
 	dir := t.TempDir()
@@ -565,6 +608,7 @@ func TestCollectClaudeLimits_ExpiredOAuthTokenSkipsNetwork(t *testing.T) {
 	got := CollectClaudeLimits(nowMs, CollectClaudeLimitsOptions{
 		StatusLineCachePath: filepath.Join(dir, "missing-statusline.json"),
 		ClaudeJSONPath:      filepath.Join(dir, "missing-claude.json"),
+		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      filepath.Join(dir, "claude-oauth-usage.json"),
 		FetchOAuthUsage: func(string) (*ClaudeOAuthUsage, error) {
@@ -598,6 +642,7 @@ func TestClaudeOAuthFable7d_FormatProviderBlockAndBuildCollectReport(t *testing.
 	pl := CollectClaudeLimits(nowMs, CollectClaudeLimitsOptions{
 		StatusLineCachePath: filepath.Join(dir, "missing-statusline.json"),
 		ClaudeJSONPath:      jsonPath,
+		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      filepath.Join(dir, "claude-oauth-usage.json"),
 		FetchOAuthUsage: func(string) (*ClaudeOAuthUsage, error) {
