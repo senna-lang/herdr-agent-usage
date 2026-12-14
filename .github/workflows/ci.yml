@@ -147,6 +147,14 @@ jobs:
           TMPDIR: ${{ runner.temp }}/quint
         run: make toast-mbt TOAST_MBT_ARGS="--report $RUNNER_TEMP/quint/mbt.json"
 
+      - name: Verify automatic update checks with Quint and Go
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}/quint
+        run: |
+          make verify-update-check UPDATE_CHECK_MBT_ARGS="--report $RUNNER_TEMP/quint/update-check-mbt.json" 2>&1 |
+            tee "$RUNNER_TEMP/quint/update-check.log"
+
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -154,6 +162,7 @@ jobs:
           path: |
             ${{ runner.temp }}/quint/
             internal/ratelimit/testdata/quint-save-first/*.itf.json
+            internal/updatecheck/testdata/quint-update-check/*.itf.json
           if-no-files-found: ignore
           retention-days: 7
 
