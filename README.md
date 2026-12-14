@@ -371,8 +371,8 @@ collection to those families. Use family IDs (`claude`, `codex`, `opencode`,
 allowed family are eligible. Omit `providers` to allow all quota families, or
 set `providers = []` to disable quota collection. A blank, unknown, or otherwise
 invalid entry disables all quota collection; `usagebar setup` explains the
-error. This does not filter pay-as-you-go usage or context. `--all` does not
-override the allowlist.
+error. This does not filter pay-as-you-go usage or context. `--all` only skips
+open-pane subscription filtering; it still respects the allowlist and `inUse`.
 `delivery = "external"` (optional, under `[notify]`; the default is `"herdr"`) is
 for a host that posts toasts itself: the herdr hooks and the Claude statusLine
 bridge stay silent, and `usagebar notify --json` returns the toasts due now.
@@ -736,6 +736,17 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   `layouts/agent-usage.json` (a clone of `main` that uses those mods and adds
   Usage to the right panel stack).
   It refuses to install over anything it did not install itself.
+- **Pay-as-you-go:** Full and Compact list a backend when collect reports usage
+  for an open pane actually routed to a direct API, including a panel that has
+  only those backends. There is no separate pay-as-you-go panel setting. Both
+  modes show the backend name, window tags, token counts, and recorded cost
+  (`24h` / `7d` / `30d` when present). Compact puts the name on its own row.
+  Full adds model detail when present. Pane shares (subscription, folded
+  profiles, and these backends) appear in Full only when the Desktop mod
+  `local.json` sets `"showPaneShare": true`; that setting is off by default.
+  Compact shows neither shares nor model details. These rows can appear beside
+  a disabled or invalid `[ui] providers` diagnostic. The usual no-agent or
+  no-data wording does not replace or accompany them. All does not add them.
 - **Context in Agents:** The expanded sidebar shows context used beside each
   measurable session (for example `⛁ 42% (84k)`), or a token count when the
   context window is unknown. It refreshes independently of the right Usage
@@ -842,18 +853,24 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   the windows; both must match the current login. Legacy untagged caches and
   readings without organization provenance stay local to their profile.
   Proven duplicates appear once, marked "also <label>" for the other dir.
-  In Open panes mode, only the selected profiles are fetched unless one has
-  a proven account key; only then are siblings fetched for sharing. All mode
-  still collects every configured profile.
+  Folded aliases may also carry `alsoInIndices` into the original `providers`
+  rows; blank `alsoIn` labels can be omitted. Each folded profile keeps its own
+  pane share and original denominator. In Open panes mode, only the selected
+  profiles are fetched unless one has a proven account key; only then are
+  siblings fetched for sharing. All mode still respects `[ui] providers` and
+  `inUse`; it only skips the open-pane subscription filter.
 - The panel lists configured profiles, providers with readings, and installed
   harnesses, including those whose quota fetch failed. Claude installation
   evidence comes from its login/settings/project files, not the
   `herdr-usagebar` directory usagebar creates itself.
   To restrict subscription quotas in the panel, herdr pane, and sidebar, set
-  `[ui] providers = ["claude", "codex"]`. All mode still respects this allowlist
-  and considers all configured profiles in the allowed families. An empty list
+  `[ui] providers = ["claude", "codex"]`. The panel draws `displayGroups`,
+  including `[]`, as the ordered folded subscription list and does not turn
+  raw `providers` into display rows. Older v1 without that field uses legacy
+  grouping. All mode still respects this allowlist and `inUse`, and considers
+  configured profiles in the allowed families that remain in use. An empty list
   disables quotas; an invalid list also disables quotas and `usagebar setup`
-  explains why.
+  explains why. Pay-as-you-go rows are unaffected by that allowlist.
 - The panel's pure logic is in `app/mods/agent-usage/model.js`; the view and
   herdr calls stay in `main.js`. herdr-app loads a mod's modules only from its
   own folder, so `app/mods/agent-usage-tabs/model.js` is a link to that single
