@@ -40,18 +40,19 @@ func TestProviderLimitsFromBillingResult(t *testing.T) {
 		"monthlyLimit": map[string]any{"val": 10000},
 		"usage":        map[string]any{"totalUsed": map[string]any{"val": 2500}},
 	}, 1_700_000_000_000, &email)
-	if result == nil || result.Primary == nil || result.Primary.UsedPercentage != 25 {
+	if result == nil || result.Window(SlotPrimary) == nil || result.Window(SlotPrimary).UsedPercentage != 25 {
 		t.Fatalf("%+v", result)
 	}
 	if result.PlanType != nil {
 		t.Fatal("plan should be unset")
 	}
+	assertWindowIDs(t, result.Windows, "xai-oauth:included:1mo")
 	if result.Note == nil || !containsStr(*result.Note, "$25.00") {
 		t.Fatalf("note=%v", result.Note)
 	}
 	want := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC).Unix()
-	if result.Primary.ResetsAt == nil || *result.Primary.ResetsAt != want {
-		t.Fatalf("resetsAt=%v", result.Primary.ResetsAt)
+	if result.Window(SlotPrimary).ResetsAt == nil || *result.Window(SlotPrimary).ResetsAt != want {
+		t.Fatalf("resetsAt=%v", result.Window(SlotPrimary).ResetsAt)
 	}
 	if ProviderLimitsFromBillingResult(map[string]any{}, 0, nil) != nil {
 		t.Fatal("expected nil")
@@ -193,6 +194,7 @@ func TestCollectGrokLimits_BorrowsAtEveryDeadEnd(t *testing.T) {
 			if got.Source != "omp usage_history" {
 				t.Fatalf("Source: got %q, want the borrowed observation", got.Source)
 			}
+			assertWindowIDs(t, got.Windows, "xai-oauth:credits:1w", "xai-oauth:included:1mo")
 			if got.ProviderID != "grok" || got.Label != "Grok" {
 				t.Fatalf("borrowed row must still be Grok's, got %q/%q", got.ProviderID, got.Label)
 			}
@@ -204,20 +206,20 @@ func TestCollectGrokLimits_BorrowsAtEveryDeadEnd(t *testing.T) {
 			}
 			checkGrokPlan(t, got.PlanType, tc.wantPlan)
 
-			if got.Primary == nil || got.Primary.UsedPercentage != 50 {
-				t.Fatalf("Primary: got %+v, want 50%% used", got.Primary)
+			if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 50 {
+				t.Fatalf("Primary: got %+v, want 50%% used", got.Window(SlotPrimary))
 			}
-			if got.Primary.WindowMinutes == nil || *got.Primary.WindowMinutes != 10080 {
-				t.Fatalf("Primary window minutes: got %v, want the 1w credits meter", got.Primary.WindowMinutes)
+			if got.Window(SlotPrimary).WindowMinutes == nil || *got.Window(SlotPrimary).WindowMinutes != 10080 {
+				t.Fatalf("Primary window minutes: got %v, want the 1w credits meter", got.Window(SlotPrimary).WindowMinutes)
 			}
-			if got.Primary.ResetsAt == nil || *got.Primary.ResetsAt != grokCreditsResetMs/1000 {
-				t.Fatalf("Primary ResetsAt: got %v, want epoch seconds %d", got.Primary.ResetsAt, grokCreditsResetMs/1000)
+			if got.Window(SlotPrimary).ResetsAt == nil || *got.Window(SlotPrimary).ResetsAt != grokCreditsResetMs/1000 {
+				t.Fatalf("Primary ResetsAt: got %v, want epoch seconds %d", got.Window(SlotPrimary).ResetsAt, grokCreditsResetMs/1000)
 			}
-			if got.Secondary == nil || got.Secondary.UsedPercentage != 25 {
-				t.Fatalf("Secondary: got %+v, want 25%% used", got.Secondary)
+			if got.Window(SlotSecondary) == nil || got.Window(SlotSecondary).UsedPercentage != 25 {
+				t.Fatalf("Secondary: got %+v, want 25%% used", got.Window(SlotSecondary))
 			}
-			if got.Secondary.WindowMinutes == nil || *got.Secondary.WindowMinutes != 43200 {
-				t.Fatalf("Secondary window minutes: got %v, want the 1mo included meter", got.Secondary.WindowMinutes)
+			if got.Window(SlotSecondary).WindowMinutes == nil || *got.Window(SlotSecondary).WindowMinutes != 43200 {
+				t.Fatalf("Secondary window minutes: got %v, want the 1mo included meter", got.Window(SlotSecondary).WindowMinutes)
 			}
 		})
 	}
@@ -244,7 +246,7 @@ func TestCollectGrokLimits_DeadEndsKeepIdentityWithoutObservation(t *testing.T) 
 				t.Fatalf("FetchedAtMs: got %d, want %d", got.FetchedAtMs, grokNowMs)
 			}
 			checkGrokPlan(t, got.PlanType, tc.wantPlan)
-			if got.Primary != nil || got.Secondary != nil || got.Tertiary != nil {
+			if got.Window(SlotPrimary) != nil || got.Window(SlotSecondary) != nil || got.Window(SlotTertiary) != nil {
 				t.Fatalf("dead end must carry no windows, got %+v", got)
 			}
 			// A note that tells the user to log in carries the same command as
@@ -276,11 +278,11 @@ func TestCollectGrokLimits_FetchedWindowOutranksObservation(t *testing.T) {
 	if got.Source != "grok.com GetGrokCreditsConfig" {
 		t.Fatalf("Source: got %q, want the first-hand web billing source", got.Source)
 	}
-	if got.Primary == nil || got.Primary.UsedPercentage != 7 {
-		t.Fatalf("Primary: got %+v, want the fetched 7%% window", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 7 {
+		t.Fatalf("Primary: got %+v, want the fetched 7%% window", got.Window(SlotPrimary))
 	}
-	if got.Secondary != nil {
-		t.Fatalf("the observation's weekly meter must not leak in: %+v", got.Secondary)
+	if got.Window(SlotSecondary) != nil {
+		t.Fatalf("the observation's weekly meter must not leak in: %+v", got.Window(SlotSecondary))
 	}
 	if got.FetchedAtMs != grokNowMs {
 		t.Fatalf("FetchedAtMs: got %d, want the fetch time %d", got.FetchedAtMs, grokNowMs)
@@ -311,7 +313,7 @@ func TestCollectGrokLimits_RefusesAnotherAccountsObservation(t *testing.T) {
 			if got.Note == nil || containsStr(*got.Note, otherEmail) {
 				t.Fatalf("Note must not describe the foreign account, got %v", got.Note)
 			}
-			if got.Primary != nil || got.Secondary != nil {
+			if got.Window(SlotPrimary) != nil || got.Window(SlotSecondary) != nil {
 				t.Fatalf("no window may come from a foreign account, got %+v", got)
 			}
 		})

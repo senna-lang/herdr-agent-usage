@@ -864,7 +864,7 @@ func runOpenCodeCheck(policy setup.QuotaPolicy) {
 	pl := limits.ProviderLimitsFromWebSnapshot(*snap, nowMs)
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(pl)
+	_ = enc.Encode(limits.DebugSnapshot(pl))
 }
 
 func runCollectJSON(args []string, cfg setup.PluginConfig) {
@@ -891,10 +891,17 @@ func runCollectJSON(args []string, cfg setup.PluginConfig) {
 	enc.SetIndent("", "  ")
 	if format == "" {
 		// Legacy debug shape: Go field names, unversioned. Kept as-is.
+		var rows []limits.DebugProvider
+		if snap.providers != nil {
+			rows = make([]limits.DebugProvider, len(snap.providers))
+			for i, p := range snap.providers {
+				rows[i] = limits.DebugSnapshot(p)
+			}
+		}
 		_ = enc.Encode(struct {
-			Providers []limits.ProviderLimits   `json:"providers"`
+			Providers []limits.DebugProvider    `json:"providers"`
 			APIUsage  []limits.APIProviderUsage `json:"apiUsage,omitempty"`
-		}{snap.providers, snap.apiUsage})
+		}{rows, snap.apiUsage})
 		return
 	}
 	filter := limits.CollectFilterAll

@@ -59,9 +59,10 @@ func TestCollectKimiLimits_FixtureAndExpiry(t *testing.T) {
 		return fixture, nil
 	}}
 	got := CollectKimiLimits(now, opts)
-	if got.Primary == nil || got.Primary.UsedPercentage != 25 || got.Secondary == nil || got.Secondary.UsedPercentage != 40 || got.Tertiary == nil || got.Tertiary.UsedPercentage != 50 {
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 25 || got.Window(SlotSecondary) == nil || got.Window(SlotSecondary).UsedPercentage != 40 || got.Window(SlotTertiary) == nil || got.Window(SlotTertiary).UsedPercentage != 50 {
 		t.Fatalf("windows: %+v", got)
 	}
+	assertWindowIDs(t, got.Windows, "kimi:5h", "kimi:7d", "kimi:month-code")
 	writeCredential(now/1000 + 60)
 	got = CollectKimiLimits(now, opts)
 	if got.Action == "" || calls != 1 {

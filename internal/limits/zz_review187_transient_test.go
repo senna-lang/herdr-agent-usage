@@ -34,8 +34,8 @@ func TestReview187TransientPartRead(t *testing.T) {
 	t.Logf("first poll: %s", *got.Note)
 	deny.Store(false)
 	got = CollectOpenCodeLimits(now+1000, f.path)
-	if got.Primary == nil || got.Primary.UsedPercentage != 50 {
-		t.Fatalf("after recovery: primary=%+v, note=%v; want 50%%", got.Primary, got.Note)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 50 {
+		t.Fatalf("after recovery: primary=%+v, note=%v; want 50%%", got.Window(SlotPrimary), got.Note)
 	}
-	t.Logf("recovered at %.1f%%", got.Primary.UsedPercentage)
+	t.Logf("recovered at %.1f%%", got.Window(SlotPrimary).UsedPercentage)
 }

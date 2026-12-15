@@ -345,8 +345,9 @@ func TestSidebarSecondRowContract(t *testing.T) {
 			name: "Claude subscription uses provider and shortest numeric window",
 			mode: limits.BillingSubscription, fallback: "claude", display: "claude",
 			providerLimits: &limits.ProviderLimits{
-				Primary:   &limits.LimitWindow{UsedPercentage: 66, WindowMinutes: &seven},
-				Secondary: &limits.LimitWindow{UsedPercentage: 13, WindowMinutes: &five},
+				Windows: []limits.LimitWindow{{Slot: limits.SlotPrimary, UsedPercentage: 66, WindowMinutes: &seven},
+					{Slot: limits.SlotSecondary, UsedPercentage: 13, WindowMinutes: &five},
+				},
 			},
 			wantProvider: "claude", wantLim: "5h 87%",
 		},
@@ -354,7 +355,7 @@ func TestSidebarSecondRowContract(t *testing.T) {
 			name: "routed harness subscription names billing provider",
 			mode: limits.BillingSubscription, fallback: "omp", display: "opencode-go",
 			providerLimits: &limits.ProviderLimits{
-				Primary: &limits.LimitWindow{UsedPercentage: 0, WindowMinutes: &five},
+				Windows: []limits.LimitWindow{{Slot: limits.SlotPrimary, UsedPercentage: 0, WindowMinutes: &five}},
 			},
 			wantProvider: "opencode-go", wantLim: "5h 100%",
 		},
@@ -362,7 +363,7 @@ func TestSidebarSecondRowContract(t *testing.T) {
 			name: "Codex subscription keeps provider supplied seven day minimum",
 			mode: limits.BillingSubscription, fallback: "codex", display: "codex",
 			providerLimits: &limits.ProviderLimits{
-				Primary: &limits.LimitWindow{UsedPercentage: 67, WindowMinutes: &seven},
+				Windows: []limits.LimitWindow{{Slot: limits.SlotPrimary, UsedPercentage: 67, WindowMinutes: &seven}},
 			},
 			wantProvider: "codex", wantLim: "7d 33%",
 		},
@@ -370,7 +371,7 @@ func TestSidebarSecondRowContract(t *testing.T) {
 			name: "Grok subscription uses its seven day provider window",
 			mode: limits.BillingSubscription, fallback: "omp", display: "grok",
 			providerLimits: &limits.ProviderLimits{
-				Primary: &limits.LimitWindow{UsedPercentage: 86, WindowMinutes: &seven},
+				Windows: []limits.LimitWindow{{Slot: limits.SlotPrimary, UsedPercentage: 86, WindowMinutes: &seven}},
 			},
 			wantProvider: "grok", wantLim: "7d 14%",
 		},
@@ -378,7 +379,7 @@ func TestSidebarSecondRowContract(t *testing.T) {
 			name: "unknown billing preserves fail open subscription display",
 			mode: limits.BillingUnknown, fallback: "opencode", display: "",
 			providerLimits: &limits.ProviderLimits{
-				Primary: &limits.LimitWindow{UsedPercentage: 20, WindowMinutes: &five},
+				Windows: []limits.LimitWindow{{Slot: limits.SlotPrimary, UsedPercentage: 20, WindowMinutes: &five}},
 			},
 			wantProvider: "opencode", wantLim: "5h 80%",
 		},

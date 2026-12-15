@@ -10,6 +10,7 @@ package codex
 import (
 	"path/filepath"
 	"regexp"
+	"strconv"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/provider"
@@ -44,3 +45,24 @@ func toContextUsage(usage *TokenUsage) *core.ContextUsage {
 		Cache:         usage.Cache,
 	}
 }
+
+// The wire ordinals can change when a weekly window becomes the only one.
+// A measured period identifies its meter independently of the current slot.
+func (paneProfileProvider) DescribeLimitWindow(id string, observedMinutes int) (provider.LimitWindowDescriptor, bool) {
+	var d provider.LimitWindowDescriptor
+	switch id {
+	case "openai-codex:primary":
+		d.Slot = provider.LimitWindowPrimary
+	case "openai-codex:secondary":
+		d.Slot = provider.LimitWindowSecondary
+	default:
+		return d, false
+	}
+	if observedMinutes > 0 {
+		d.WindowMinutes = observedMinutes
+		d.ID = "codex:" + strconv.Itoa(observedMinutes) + "m"
+	}
+	return d, true
+}
+
+var _ provider.LimitWindowDescriber = Provider

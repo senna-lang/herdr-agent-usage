@@ -272,6 +272,8 @@ func ParseGrokWebBillingResponse(data []byte, nowMs int64) *GrokWebBillingSnapsh
 
 // LimitWindowFromWebBilling maps a web billing snapshot to LimitWindow.
 func LimitWindowFromWebBilling(snap GrokWebBillingSnapshot, nowMs int64) *LimitWindow {
+	// Time to reset can suggest a display period but cannot identify which
+	// meter the billing snapshot represents. Never join history on that guess.
 	windowMinutes := 30 * 24 * 60
 	if snap.ResetsAtEpochSeconds != nil {
 		days := (float64(*snap.ResetsAtEpochSeconds)*1000 - float64(nowMs)) / (24 * 3600_000)

@@ -9,6 +9,8 @@
  */
 package limitscore
 
+import providercontract "github.com/senna-lang/herdr-agent-usage/internal/provider"
+
 // RunOutEstimate projects when a window will be exhausted at the recently
 // observed consumption pace (approach B). Attached to a window after the
 // history pass; the formatter only reads it.
@@ -19,17 +21,34 @@ type RunOutEstimate struct {
 	EmptyBeforeReset bool `json:"emptyBeforeReset"`
 }
 
+// LimitScope is shared by the adapter contract and the canonical snapshot.
+type LimitScope = providercontract.LimitScope
+
+// WindowFromDescriptor applies the same normalized metadata to native and
+// borrowed readings. Missing measurements stay absent.
+func WindowFromDescriptor(d providercontract.LimitWindowDescriptor, used float64) LimitWindow {
+	w := LimitWindow{ID: d.ID, Scope: d.Scope, Slot: d.Slot, UsedPercentage: used}
+	if d.WindowMinutes > 0 {
+		minutes := d.WindowMinutes
+		w.WindowMinutes = &minutes
+	}
+	return w
+}
+
 // LimitWindow is one rate-limit window snapshot.
 type LimitWindow struct {
+	// ID is the adapter's stable account-local meter key, never a display label.
+	ID    string      `json:"id,omitempty"`
+	Scope *LimitScope `json:"scope,omitempty"`
+	// Slot preserves legacy notification and sidebar policy. Zero means extra.
+	Slot providercontract.LimitWindowSlot `json:"slot,omitempty"`
 	// UsedPercentage (0-100). Remaining display = 100 - used.
 	UsedPercentage float64 `json:"usedPercentage"`
 	// ResetsAt is unix epoch seconds. Nil when unknown.
 	ResetsAt *int64 `json:"resetsAt,omitempty"`
 	// WindowMinutes hints the window length for display labels.
 	WindowMinutes *int `json:"windowMinutes,omitempty"`
-	// Label overrides the duration-derived window tag (e.g. "5h", "7d") when a
-	// provider reports multiple buckets of the same duration.
-	Label string `json:"label,omitempty"`
+
 	// RunOut projection from the recent-pace history pass. Nil when there is
 	// not enough history, the pace is flat/negative, or it holds until reset.
 	RunOut *RunOutEstimate `json:"runOut,omitempty"`
@@ -39,15 +58,8 @@ type LimitWindow struct {
 type ProviderLimits struct {
 	ProviderID string
 	Label      string
-	// Primary is the short window (5h / session).
-	Primary *LimitWindow
-	// Secondary is the mid window (weekly).
-	Secondary *LimitWindow
-	// Tertiary is the long window (monthly). OpenCode Go etc.
-	Tertiary *LimitWindow
-	// Extra holds additional windows beyond Primary/Secondary/Tertiary when a
-	// provider exposes more than three quota buckets.
-	Extra       []*LimitWindow
+	// Windows are in adapter order, with absent readings omitted.
+	Windows     []LimitWindow
 	PlanType    *string
 	Source      string
 	FetchedAtMs int64
@@ -136,18 +148,54 @@ const (
 // AllStatuses lists every Status, for exhaustive contract tests.
 var AllStatuses = []Status{StatusOK, StatusStale, StatusNeedsLogin, StatusNoData, StatusUnavailable}
 
-// HasWindows reports whether any limit window is present.
-func (p ProviderLimits) HasWindows() bool {
-	if p.Primary != nil || p.Secondary != nil || p.Tertiary != nil {
-		return true
-	}
-	for _, w := range p.Extra {
+// InSlot returns a copy carrying the legacy policy slot, not an identity.
+func (w LimitWindow) InSlot(slot providercontract.LimitWindowSlot) LimitWindow {
+	w.Slot = slot
+	return w
+}
+
+// WindowsFromSlots normalizes sparse adapter readings once at the boundary.
+func WindowsFromSlots(primary, secondary, tertiary *LimitWindow, extra ...*LimitWindow) []LimitWindow {
+	slots := [...]*LimitWindow{slotPrimary: primary, slotSecondary: secondary, slotTertiary: tertiary}
+	count := len(extra)
+	for _, w := range slots {
 		if w != nil {
-			return true
+			count++
 		}
 	}
-	return false
+	if count == 0 {
+		return nil
+	}
+	windows := make([]LimitWindow, 0, count)
+	for slot, w := range slots {
+		if w != nil {
+			windows = append(windows, w.InSlot(windowSlot(slot)))
+		}
+	}
+	for _, w := range extra {
+		if w != nil {
+			windows = append(windows, w.InSlot(slotNone))
+		}
+	}
+	return windows
 }
+
+func windowBySlot(windows []LimitWindow, slot windowSlot) *LimitWindow {
+	for i := range windows {
+		if windows[i].Slot == slot {
+			return &windows[i]
+		}
+	}
+	return nil
+}
+
+// Window returns a fixed policy slot or nil. List consumers iterate Windows instead.
+func (p ProviderLimits) Window(slot providercontract.LimitWindowSlot) *LimitWindow {
+	return windowBySlot(p.Windows, slot)
+}
+
+// HasWindows reports whether any limit window is present.
+func (p ProviderLimits) HasWindows() bool { return len(p.Windows) != 0 }
 
 // Status derives the entry's health from the structured fields adapters set
 // (Action, StaleMinutes, windows); it never inspects Note. A required login

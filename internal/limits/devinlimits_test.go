@@ -71,7 +71,7 @@ func TestCollectDevinLimits_NoLoginExplainsHowToFix(t *testing.T) {
 	if *calls != 0 {
 		t.Fatal("a missing login must never reach the endpoint")
 	}
-	if pl.Source != "none" || pl.Primary != nil || pl.Secondary != nil {
+	if pl.Source != "none" || pl.Window(SlotPrimary) != nil || pl.Window(SlotSecondary) != nil {
 		t.Fatalf("windows invented without a login: %+v", pl)
 	}
 	if pl.Note == nil || !strings.Contains(*pl.Note, "devin login") {
@@ -88,20 +88,21 @@ func TestCollectDevinLimits_RemainingInvertsToUsed(t *testing.T) {
 	if pl.ProviderID != "devin" || pl.Label != "Devin" {
 		t.Fatalf("identity = %+v", pl)
 	}
-	if pl.Primary == nil || pl.Primary.UsedPercentage != 58 {
-		t.Fatalf("daily = %+v", pl.Primary)
+	assertWindowIDs(t, pl.Windows, "devin:daily", "devin:weekly")
+	if pl.Window(SlotPrimary) == nil || pl.Window(SlotPrimary).UsedPercentage != 58 {
+		t.Fatalf("daily = %+v", pl.Window(SlotPrimary))
 	}
-	if pl.Secondary == nil || pl.Secondary.UsedPercentage != 33 {
-		t.Fatalf("weekly = %+v", pl.Secondary)
+	if pl.Window(SlotSecondary) == nil || pl.Window(SlotSecondary).UsedPercentage != 33 {
+		t.Fatalf("weekly = %+v", pl.Window(SlotSecondary))
 	}
-	if pl.Primary.WindowMinutes == nil || *pl.Primary.WindowMinutes != 1440 {
-		t.Fatalf("daily window = %v", pl.Primary.WindowMinutes)
+	if pl.Window(SlotPrimary).WindowMinutes == nil || *pl.Window(SlotPrimary).WindowMinutes != 1440 {
+		t.Fatalf("daily window = %v", pl.Window(SlotPrimary).WindowMinutes)
 	}
-	if pl.Secondary.WindowMinutes == nil || *pl.Secondary.WindowMinutes != 10080 {
-		t.Fatalf("weekly window = %v", pl.Secondary.WindowMinutes)
+	if pl.Window(SlotSecondary).WindowMinutes == nil || *pl.Window(SlotSecondary).WindowMinutes != 10080 {
+		t.Fatalf("weekly window = %v", pl.Window(SlotSecondary).WindowMinutes)
 	}
-	if pl.Primary.ResetsAt == nil || *pl.Primary.ResetsAt != 1_793_520_000 {
-		t.Fatalf("daily reset = %v", pl.Primary.ResetsAt)
+	if pl.Window(SlotPrimary).ResetsAt == nil || *pl.Window(SlotPrimary).ResetsAt != 1_793_520_000 {
+		t.Fatalf("daily reset = %v", pl.Window(SlotPrimary).ResetsAt)
 	}
 	if pl.PlanType == nil || *pl.PlanType != "Pro" {
 		t.Fatalf("plan = %v", pl.PlanType)
@@ -118,18 +119,19 @@ func TestCollectDevinLimits_HiddenDailyStillSurfacesWhenItIsAllThereIs(t *testin
 	status.WeeklyResetsAt = nil
 	path := devinCredentials(t, "sk-a")
 	pl, _ := collectDevin(t, path, status, nil)
-	if pl.Primary != nil {
-		t.Fatalf("hidden daily must not take the daily slot: %+v", pl.Primary)
+	if pl.Window(SlotPrimary) != nil {
+		t.Fatalf("hidden daily must not take the daily slot: %+v", pl.Window(SlotPrimary))
 	}
-	if pl.Secondary == nil || pl.Secondary.UsedPercentage != 58 {
-		t.Fatalf("metered daily = %+v", pl.Secondary)
+	if pl.Window(SlotSecondary) == nil || pl.Window(SlotSecondary).UsedPercentage != 58 {
+		t.Fatalf("metered daily = %+v", pl.Window(SlotSecondary))
 	}
+	assertWindowIDs(t, pl.Windows, "devin:daily")
 }
 
 func TestCollectDevinLimits_NoQuotaIsNotAFailure(t *testing.T) {
 	path := devinCredentials(t, "sk-a")
 	pl, _ := collectDevin(t, path, &DevinPlanStatus{PlanName: "Free"}, nil)
-	if pl.Primary != nil || pl.Secondary != nil {
+	if pl.Window(SlotPrimary) != nil || pl.Window(SlotSecondary) != nil {
 		t.Fatalf("windows invented: %+v", pl)
 	}
 	if pl.Source != "none" || pl.Note == nil || !strings.Contains(*pl.Note, "no quota") {
@@ -140,7 +142,7 @@ func TestCollectDevinLimits_NoQuotaIsNotAFailure(t *testing.T) {
 func TestCollectDevinLimits_AFailedFetchIsReportedNotGuessed(t *testing.T) {
 	path := devinCredentials(t, "sk-a")
 	pl, _ := collectDevin(t, path, nil, errors.New("connection refused"))
-	if pl.Primary != nil || pl.Secondary != nil {
+	if pl.Window(SlotPrimary) != nil || pl.Window(SlotSecondary) != nil {
 		t.Fatalf("windows invented on failure: %+v", pl)
 	}
 	if pl.Note == nil || !strings.Contains(*pl.Note, "connection refused") {
@@ -168,8 +170,8 @@ func TestCollectDevinLimits_TheCacheServesAFreshReading(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("a fresh reading must not re-fetch, calls = %d", calls)
 	}
-	if again.Primary == nil || again.Primary.UsedPercentage != 58 {
-		t.Fatalf("cached daily = %+v", again.Primary)
+	if again.Window(SlotPrimary) == nil || again.Window(SlotPrimary).UsedPercentage != 58 {
+		t.Fatalf("cached daily = %+v", again.Window(SlotPrimary))
 	}
 }
 
@@ -219,7 +221,7 @@ func TestCollectDevinLimits_AFailedFetchPreservesTheLastGoodReading(t *testing.T
 		t.Fatalf("failed note = %v", failed.Note)
 	}
 	entry, ok := readDevinCache()
-	if !ok || entry.Limits == nil || entry.Limits.Primary == nil || entry.Limits.Primary.UsedPercentage != 58 {
+	if !ok || entry.Limits == nil || entry.Limits.Window(SlotPrimary) == nil || entry.Limits.Window(SlotPrimary).UsedPercentage != 58 {
 		t.Fatalf("last good snapshot lost: %+v", entry.Limits)
 	}
 	if entry.Failure == nil {
@@ -357,7 +359,7 @@ func TestCachedDevinLimits_ReplayKeepsFetchTime(t *testing.T) {
 }
 
 func TestCachedDevinLimits_FailedEntryReplaysFailureNotSnapshot(t *testing.T) {
-	snapshot := &ProviderLimits{ProviderID: "devin", Primary: &LimitWindow{UsedPercentage: 10}}
+	snapshot := &ProviderLimits{ProviderID: "devin", Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 10}}}
 	failure := &ProviderLimits{ProviderID: "devin", Note: strPtr("endpoint down")}
 	entry := devinCacheEntry{
 		FetchedAtMs: nowMs,
@@ -370,7 +372,7 @@ func TestCachedDevinLimits_FailedEntryReplaysFailureNotSnapshot(t *testing.T) {
 	if !ok {
 		t.Fatal("fresh failed entry not served")
 	}
-	if replay.Primary != nil || replay.Note == nil || *replay.Note != "endpoint down" {
+	if replay.Window(SlotPrimary) != nil || replay.Note == nil || *replay.Note != "endpoint down" {
 		t.Fatalf("replayed the preserved snapshot: %+v", replay)
 	}
 }

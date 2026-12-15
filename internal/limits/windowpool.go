@@ -9,8 +9,6 @@ import "github.com/senna-lang/herdr-agent-usage/internal/limitscore"
 
 type AccountWindows = limitscore.AccountWindows
 
-var limitIDSlotTables = limitscore.LimitIDSlotTables
-
 var SelectAccountWindows = limitscore.SelectAccountWindows
 
 var BorrowedProviderLimits = limitscore.BorrowedProviderLimits

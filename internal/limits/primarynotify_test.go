@@ -24,7 +24,7 @@ func notifyTestProvider(overrides func(*ProviderLimits)) ProviderLimits {
 	p := ProviderLimits{
 		ProviderID:  "codex",
 		Label:       "Codex",
-		Primary:     &LimitWindow{UsedPercentage: 55, ResetsAt: &r, WindowMinutes: &wm},
+		Windows:     []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 55, ResetsAt: &r, WindowMinutes: &wm}},
 		Source:      "test",
 		FetchedAtMs: notifyNowMs,
 	}
@@ -77,7 +77,7 @@ func TestCheckProviderPrimaryLimits_NoRenotify(t *testing.T) {
 func TestCheckProviderPrimaryLimitsStartsFreshRetryBudgetAfterRollover(t *testing.T) {
 	const oldNowMs = notifyNowMs - 5*60*60*1000
 	oldWindow := []ProviderLimits{notifyTestProvider(func(p *ProviderLimits) {
-		*p.Primary.ResetsAt = notifyResetsAt - 5*60*60
+		*p.Window(SlotPrimary).ResetsAt = notifyResetsAt - 5*60*60
 		p.FetchedAtMs = oldNowMs
 	})}
 	freshWindow := []ProviderLimits{notifyTestProvider(nil)}
@@ -119,7 +119,7 @@ func TestCheckProviderPrimaryLimitsStartsFreshRetryBudgetAfterRollover(t *testin
 	})
 
 	delayedWindow := []ProviderLimits{notifyTestProvider(func(p *ProviderLimits) {
-		*p.Primary.ResetsAt = notifyResetsAt - 60*60
+		*p.Window(SlotPrimary).ResetsAt = notifyResetsAt - 60*60
 		p.FetchedAtMs = notifyNowMs - 1000
 	})}
 	t.Run("DelayedOldFailurePreservesCurrentWarning", func(t *testing.T) {
@@ -146,12 +146,12 @@ func TestCheckProviderPrimaryLimits_IgnoresClaudeAndSecondary(t *testing.T) {
 	claudeProvider := notifyTestProvider(func(p *ProviderLimits) {
 		p.ProviderID = "claude"
 		p.Label = "Claude"
-		p.Primary = &LimitWindow{UsedPercentage: 99, ResetsAt: &r, WindowMinutes: &wm}
+		p.Windows = []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 99, ResetsAt: &r, WindowMinutes: &wm}}
 	})
 	codexNoPrimary := notifyTestProvider(func(p *ProviderLimits) {
-		p.Primary = nil
+
 		sec := 10080
-		p.Secondary = &LimitWindow{UsedPercentage: 99, ResetsAt: &r, WindowMinutes: &sec}
+		p.Windows = []LimitWindow{{Slot: SlotSecondary, UsedPercentage: 99, ResetsAt: &r, WindowMinutes: &sec}}
 	})
 	var notifications []string
 	next := CheckProviderPrimaryLimits(
@@ -179,7 +179,7 @@ func TestCheckProviderPrimaryLimits_IgnoresConfiguredSecondaryProfile(t *testing
 	secondary := notifyTestProvider(func(p *ProviderLimits) {
 		p.ProviderID = "claude-secondary"
 		p.Label = "Claude (secondary)"
-		p.Primary = &LimitWindow{UsedPercentage: 99, ResetsAt: &r, WindowMinutes: &wm}
+		p.Windows = []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 99, ResetsAt: &r, WindowMinutes: &wm}}
 	})
 	profiles := []claude.ClaudeProfile{{ID: "claude"}, {ID: "claude-secondary"}}
 	var notifications []string
@@ -220,7 +220,7 @@ func TestCheckProviderPrimaryLimitsWithThresholds_UsesConfiguredBuckets(t *testi
 	}
 
 	crossed := notifyTestProvider(func(p *ProviderLimits) {
-		p.Primary.UsedPercentage = 75
+		p.Window(SlotPrimary).UsedPercentage = 75
 	})
 	next = CheckProviderPrimaryLimitsWithThresholds(
 		[]ProviderLimits{crossed},
@@ -245,7 +245,7 @@ func TestCheckProviderPrimaryLimitsWithThresholds_UsesConfiguredBuckets(t *testi
 func TestCheckProviderPrimaryLimitsWithThresholds_UsedInvertsToastBody(t *testing.T) {
 	var notifications []string
 	p := notifyTestProvider(func(pl *ProviderLimits) {
-		pl.Primary.UsedPercentage = 85
+		pl.Window(SlotPrimary).UsedPercentage = 85
 	})
 	CheckProviderPrimaryLimitsWithThresholds(
 		[]ProviderLimits{p},

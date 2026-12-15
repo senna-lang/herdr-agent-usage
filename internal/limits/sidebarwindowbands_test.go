@@ -11,9 +11,10 @@ func TestFormatSidebarWindowBands(t *testing.T) {
 	seven := 10080
 	thirty := 43200
 	p := ProviderLimits{
-		Primary:   &LimitWindow{UsedPercentage: 4, WindowMinutes: &five},
-		Secondary: &LimitWindow{UsedPercentage: 3, WindowMinutes: &seven},
-		Tertiary:  &LimitWindow{UsedPercentage: 63, WindowMinutes: &thirty},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 4, WindowMinutes: &five},
+			{Slot: SlotSecondary, UsedPercentage: 3, WindowMinutes: &seven},
+			{Slot: SlotTertiary, UsedPercentage: 63, WindowMinutes: &thirty},
+		},
 	}
 
 	bands := FormatSidebarWindowBands(p, "", sidebarNowMs)
@@ -35,7 +36,7 @@ func TestFormatSidebarWindowBands(t *testing.T) {
 func TestFormatSidebarWindowBandsSkipsAbsentAndClamps(t *testing.T) {
 	seven := 10080
 	p := ProviderLimits{
-		Secondary: &LimitWindow{UsedPercentage: 90, WindowMinutes: &seven},
+		Windows: []LimitWindow{{Slot: SlotSecondary, UsedPercentage: 90, WindowMinutes: &seven}},
 	}
 	bands := FormatSidebarWindowBands(p, core.LimitPercentUsed, sidebarNowMs)
 	if len(bands) != 1 {
@@ -48,7 +49,7 @@ func TestFormatSidebarWindowBandsSkipsAbsentAndClamps(t *testing.T) {
 		t.Errorf("band = %q, want low", bands[0].Band)
 	}
 
-	over := ProviderLimits{Primary: &LimitWindow{UsedPercentage: 140}}
+	over := ProviderLimits{Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 140}}}
 	bands = FormatSidebarWindowBands(over, "", sidebarNowMs)
 	if len(bands) != 1 || bands[0].Text != "0%" || bands[0].Band != core.LimitLow {
 		t.Fatalf("over-limit: got %+v, want 0%% low", bands)
@@ -59,7 +60,7 @@ func TestSidebarBars(t *testing.T) {
 	SetSidebarBars(true)
 	t.Cleanup(func() { SetSidebarBars(false) })
 	five, seven := 300, 10080
-	p := ProviderLimits{Primary: &LimitWindow{UsedPercentage: 25, WindowMinutes: &five}, Secondary: &LimitWindow{UsedPercentage: 75, WindowMinutes: &seven}}
+	p := ProviderLimits{Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 25, WindowMinutes: &five}, {Slot: SlotSecondary, UsedPercentage: 75, WindowMinutes: &seven}}}
 	bands := FormatSidebarWindowBands(p, core.LimitPercentUsed, sidebarNowMs)
 	if bands[0].Text != "5h ██░░░░░░ 25%" || bands[1].Text != "7d ██████░░ 75%" {
 		t.Fatalf("used bars: %+v", bands)
@@ -75,7 +76,7 @@ func TestSidebarBars(t *testing.T) {
 		used float64
 		want string
 	}{{0, "5h ░░░░░░░░ 0%"}, {100, "5h ████████ 100%"}, {140, "5h ████████ 100%"}, {-10, "5h ░░░░░░░░ 0%"}} {
-		got := FormatSidebarWindowBands(ProviderLimits{Primary: &LimitWindow{UsedPercentage: tc.used, WindowMinutes: &five}}, core.LimitPercentUsed, sidebarNowMs)
+		got := FormatSidebarWindowBands(ProviderLimits{Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: tc.used, WindowMinutes: &five}}}, core.LimitPercentUsed, sidebarNowMs)
 		if len(got) != 1 || got[0].Text != tc.want {
 			t.Fatalf("%v: %+v", tc.used, got)
 		}
@@ -96,12 +97,12 @@ func TestSidebarPaneColoursAndWarnings(t *testing.T) {
 		{50, core.LimitHigh, ""}, {80, core.LimitMid, ""},
 		{81, core.LimitLow, "⚠ 5h quota nearly used"}, {100, core.LimitLow, "⚠ 5h quota exhausted"},
 	} {
-		got := FormatSidebarWindowBands(ProviderLimits{Primary: &LimitWindow{UsedPercentage: tc.used}}, core.LimitPercentUsed, sidebarNowMs)[0]
+		got := FormatSidebarWindowBands(ProviderLimits{Windows: []LimitWindow{{Slot: SlotPrimary, WindowMinutes: intPtr(300), UsedPercentage: tc.used}}}, core.LimitPercentUsed, sidebarNowMs)[0]
 		if got.Band != tc.band || got.Warning != tc.warning {
 			t.Fatalf("%v: %+v", tc.used, got)
 		}
 	}
-	p := ProviderLimits{Primary: &LimitWindow{UsedPercentage: 40, RunOut: &RunOutEstimate{MinutesToEmpty: 44, EmptyBeforeReset: true}}}
+	p := ProviderLimits{Windows: []LimitWindow{{Slot: SlotPrimary, WindowMinutes: intPtr(300), UsedPercentage: 40, RunOut: &RunOutEstimate{MinutesToEmpty: 44, EmptyBeforeReset: true}}}}
 	got := FormatSidebarWindowBands(p, core.LimitPercentUsed, sidebarNowMs)[0]
 	if got.Warning != "⚠ 5h empty in ~44m" {
 		t.Fatal(got.Warning)
@@ -119,7 +120,7 @@ func TestSidebarBarsFractionalPaneColourParity(t *testing.T) {
 			used float64
 			want core.LimitBand
 		}{{50.4, core.LimitHigh}, {80.4, core.LimitMid}} {
-			got := FormatSidebarWindowBands(ProviderLimits{Primary: &LimitWindow{UsedPercentage: tc.used}}, mode, sidebarNowMs)[0]
+			got := FormatSidebarWindowBands(ProviderLimits{Windows: []LimitWindow{{Slot: SlotPrimary, WindowMinutes: intPtr(300), UsedPercentage: tc.used}}}, mode, sidebarNowMs)[0]
 			if got.Band != tc.want {
 				t.Errorf("used=%v mode=%s band=%s, want %s", tc.used, mode, got.Band, tc.want)
 			}

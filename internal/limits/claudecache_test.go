@@ -41,11 +41,12 @@ func TestClaudeLimitsCache_WriteAndRead(t *testing.T) {
 		StatusLineCachePath: cachePath,
 		ClaudeJSONPath:      missingJSON,
 	})
-	if limits.Primary == nil || limits.Primary.UsedPercentage != 30 {
-		t.Fatalf("%+v", limits.Primary)
+	assertWindowIDs(t, limits.Windows, "anthropic:5h", "anthropic:7d")
+	if limits.Window(SlotPrimary) == nil || limits.Window(SlotPrimary).UsedPercentage != 30 {
+		t.Fatalf("%+v", limits.Window(SlotPrimary))
 	}
-	if limits.Secondary == nil || limits.Secondary.UsedPercentage != 50 {
-		t.Fatalf("%+v", limits.Secondary)
+	if limits.Window(SlotSecondary) == nil || limits.Window(SlotSecondary).UsedPercentage != 50 {
+		t.Fatalf("%+v", limits.Window(SlotSecondary))
 	}
 	if limits.Source != "claude statusLine cache" {
 		t.Fatalf("source=%q", limits.Source)
@@ -80,8 +81,8 @@ func TestClaudeLimitsCache_PrefersFresherStatusLine(t *testing.T) {
 		StatusLineCachePath: cachePath,
 		ClaudeJSONPath:      jsonPath,
 	})
-	if limits.Primary == nil || limits.Primary.UsedPercentage != 99 {
-		t.Fatalf("%+v", limits.Primary)
+	if limits.Window(SlotPrimary) == nil || limits.Window(SlotPrimary).UsedPercentage != 99 {
+		t.Fatalf("%+v", limits.Window(SlotPrimary))
 	}
 	if limits.Source != "claude statusLine cache" {
 		t.Fatalf("source=%q", limits.Source)
@@ -116,8 +117,8 @@ func TestClaudeLimitsCache_PrefersFresherJSON(t *testing.T) {
 		StatusLineCachePath: cachePath,
 		ClaudeJSONPath:      jsonPath,
 	})
-	if limits.Primary == nil || limits.Primary.UsedPercentage != 1 {
-		t.Fatalf("%+v", limits.Primary)
+	if limits.Window(SlotPrimary) == nil || limits.Window(SlotPrimary).UsedPercentage != 1 {
+		t.Fatalf("%+v", limits.Window(SlotPrimary))
 	}
 	if !containsStr(limits.Source, "cachedUsageUtilization") {
 		t.Fatalf("source=%q", limits.Source)
@@ -130,7 +131,7 @@ func TestClaudeLimitsCache_Neither(t *testing.T) {
 		StatusLineCachePath: filepath.Join(dir, "missing-cache.json"),
 		ClaudeJSONPath:      filepath.Join(dir, "missing-claude.json"),
 	})
-	if limits.Primary != nil {
+	if limits.Window(SlotPrimary) != nil {
 		t.Fatal("expected no primary")
 	}
 	if limits.Note == nil || !containsStr(*limits.Note, "no ~/.claude.json") {
@@ -165,8 +166,8 @@ func TestWriteClaudeLimitsCacheGuarded_SkipsEmpty(t *testing.T) {
 		StatusLineCachePath: cachePath,
 		ClaudeJSONPath:      filepath.Join(dir, "missing.json"),
 	})
-	if got.Primary == nil || got.Primary.UsedPercentage != 42 {
-		t.Fatalf("prior cache should survive, got %+v", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 42 {
+		t.Fatalf("prior cache should survive, got %+v", got.Window(SlotPrimary))
 	}
 }
 
@@ -196,8 +197,8 @@ func TestWriteClaudeLimitsCacheGuarded_StoresPromptCacheExpiry(t *testing.T) {
 		StatusLineCachePath: cachePath,
 		ClaudeJSONPath:      filepath.Join(dir, "missing.json"),
 	})
-	if limits.Primary == nil || limits.Primary.UsedPercentage != 42 {
-		t.Fatalf("windows must survive a prompt_cache-only write: %+v", limits.Primary)
+	if limits.Window(SlotPrimary) == nil || limits.Window(SlotPrimary).UsedPercentage != 42 {
+		t.Fatalf("windows must survive a prompt_cache-only write: %+v", limits.Window(SlotPrimary))
 	}
 }
 
@@ -214,11 +215,11 @@ func TestWriteClaudeLimitsCacheGuarded_SeparateProfilePaths(t *testing.T) {
 	}
 	a := CollectClaudeLimits(2_000, CollectClaudeLimitsOptions{StatusLineCachePath: pathA, ClaudeJSONPath: filepath.Join(dir, "na.json")})
 	b := CollectClaudeLimits(2_000, CollectClaudeLimitsOptions{StatusLineCachePath: pathB, ClaudeJSONPath: filepath.Join(dir, "nb.json")})
-	if a.Primary == nil || a.Primary.UsedPercentage != 10 {
-		t.Fatalf("profile A = %+v", a.Primary)
+	if a.Window(SlotPrimary) == nil || a.Window(SlotPrimary).UsedPercentage != 10 {
+		t.Fatalf("profile A = %+v", a.Window(SlotPrimary))
 	}
-	if b.Primary == nil || b.Primary.UsedPercentage != 90 {
-		t.Fatalf("profile B = %+v", b.Primary)
+	if b.Window(SlotPrimary) == nil || b.Window(SlotPrimary).UsedPercentage != 90 {
+		t.Fatalf("profile B = %+v", b.Window(SlotPrimary))
 	}
 }
 
@@ -292,11 +293,12 @@ func TestClaudeLimitsCache_BorrowsObservationWhenNoArtifacts(t *testing.T) {
 	if got.Source != "omp usage_history" {
 		t.Fatalf("source = %q, want borrowed observation", got.Source)
 	}
-	if got.Primary == nil || got.Primary.UsedPercentage != 25 {
-		t.Fatalf("primary = %+v, want the borrowed 5h window at 25%%", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 25 {
+		t.Fatalf("primary = %+v, want the borrowed 5h window at 25%%", got.Window(SlotPrimary))
 	}
-	if got.Secondary == nil || got.Secondary.UsedPercentage != 75 {
-		t.Fatalf("secondary = %+v, want the borrowed 7d window at 75%%", got.Secondary)
+	assertWindowIDs(t, got.Windows, "anthropic:5h", "anthropic:7d")
+	if got.Window(SlotSecondary) == nil || got.Window(SlotSecondary).UsedPercentage != 75 {
+		t.Fatalf("secondary = %+v, want the borrowed 7d window at 75%%", got.Window(SlotSecondary))
 	}
 	if got.Note == nil {
 		t.Fatal("borrowed windows must be attributed, got no note")
@@ -361,8 +363,8 @@ func TestClaudeLimitsCache_FirstHandOutranksBorrowed(t *testing.T) {
 			if got.Source != tc.wantSource {
 				t.Fatalf("source = %q, want %q (first-hand must outrank borrowed)", got.Source, tc.wantSource)
 			}
-			if got.Primary == nil || got.Primary.UsedPercentage != tc.wantPct {
-				t.Fatalf("primary = %+v, want the first-hand %v%%", got.Primary, tc.wantPct)
+			if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != tc.wantPct {
+				t.Fatalf("primary = %+v, want the first-hand %v%%", got.Window(SlotPrimary), tc.wantPct)
 			}
 			if got.Note != nil {
 				t.Fatalf("note = %q, want none for a fresh first-hand read", *got.Note)
@@ -399,8 +401,8 @@ func TestClaudeLimitsCache_BorrowRequiresMatchingAccount(t *testing.T) {
 			})
 
 			if !tc.wantBorrow {
-				if got.Primary != nil || got.Secondary != nil {
-					t.Fatalf("borrowed another account's windows: %+v / %+v", got.Primary, got.Secondary)
+				if got.Window(SlotPrimary) != nil || got.Window(SlotSecondary) != nil {
+					t.Fatalf("borrowed another account's windows: %+v / %+v", got.Window(SlotPrimary), got.Window(SlotSecondary))
 				}
 				if got.Source != "none" {
 					t.Fatalf("source = %q, want none", got.Source)
@@ -413,8 +415,8 @@ func TestClaudeLimitsCache_BorrowRequiresMatchingAccount(t *testing.T) {
 			if got.Source != "omp usage_history" {
 				t.Fatalf("source = %q, want borrowed observation", got.Source)
 			}
-			if got.Primary == nil || got.Primary.UsedPercentage != 25 {
-				t.Fatalf("primary = %+v, want the borrowed 5h window at 25%%", got.Primary)
+			if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 25 {
+				t.Fatalf("primary = %+v, want the borrowed 5h window at 25%%", got.Window(SlotPrimary))
 			}
 			if got.Note == nil || !containsStr(*got.Note, "via OMP") {
 				t.Fatalf("note = %v, want observer attribution", got.Note)
@@ -489,11 +491,11 @@ func TestClaudeLimitsCache_FreshestObservationWins(t *testing.T) {
 			if got.Source != tc.wantSource {
 				t.Fatalf("source = %q, want %q (note=%v)", got.Source, tc.wantSource, got.Note)
 			}
-			if got.Primary == nil {
+			if got.Window(SlotPrimary) == nil {
 				t.Fatal("expected a primary window")
 			}
-			if got.Primary.UsedPercentage != tc.wantPrimaryPct {
-				t.Fatalf("primary used = %v%%, want %v%%", got.Primary.UsedPercentage, tc.wantPrimaryPct)
+			if got.Window(SlotPrimary).UsedPercentage != tc.wantPrimaryPct {
+				t.Fatalf("primary used = %v%%, want %v%%", got.Window(SlotPrimary).UsedPercentage, tc.wantPrimaryPct)
 			}
 		})
 	}

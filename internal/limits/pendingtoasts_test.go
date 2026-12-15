@@ -35,10 +35,10 @@ func TestCollectPendingToasts_ReturnsEachDueToastOnce(t *testing.T) {
 	workDir := isolatePendingToastState(t)
 	resets := notifyResetsAt
 	providers := []ProviderLimits{
-		{ProviderID: "claude-work", Label: "work", ProfileLabel: "work", Primary: &LimitWindow{UsedPercentage: 85, ResetsAt: &resets}},
-		{ProviderID: "claude", Label: "personal", ProfileLabel: "personal", Secondary: &LimitWindow{UsedPercentage: 10, ResetsAt: &resets}},
+		{ProviderID: "claude-work", Label: "work", ProfileLabel: "work", Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 85, ResetsAt: &resets}}},
+		{ProviderID: "claude", Label: "personal", ProfileLabel: "personal", Windows: []LimitWindow{{Slot: SlotSecondary, UsedPercentage: 10, ResetsAt: &resets}}},
 		notifyTestProvider(func(p *ProviderLimits) {
-			p.Primary.UsedPercentage = 92
+			p.Window(SlotPrimary).UsedPercentage = 92
 			p.GroupLabel, p.ProfileLabel = "Codex", "personal"
 		}),
 	}
@@ -69,7 +69,7 @@ func TestCollectPendingToasts_ReturnsEachDueToastOnce(t *testing.T) {
 
 func TestCollectPendingToasts_NothingDueIsAnEmptyList(t *testing.T) {
 	isolatePendingToastState(t)
-	got := CollectPendingToasts([]ProviderLimits{notifyTestProvider(func(p *ProviderLimits) { p.Primary.UsedPercentage = 5 })}, notifyNowMs, nil, core.LimitPercentRemaining)
+	got := CollectPendingToasts([]ProviderLimits{notifyTestProvider(func(p *ProviderLimits) { p.Window(SlotPrimary).UsedPercentage = 5 })}, notifyNowMs, nil, core.LimitPercentRemaining)
 	if got.Toasts == nil || len(got.Toasts) != 0 {
 		t.Fatalf("toasts = %#v, want an empty list", got.Toasts)
 	}
@@ -82,7 +82,7 @@ func TestCollectClaudeToasts_SkipsEntriesSharingAnAccount(t *testing.T) {
 	resets := notifyResetsAt
 	profiles := ResolvedClaudeProfiles()
 	providers := []ProviderLimits{
-		{ProviderID: "claude-work", ProfileLabel: "work", SameAccountAs: "claude", Primary: &LimitWindow{UsedPercentage: 85, ResetsAt: &resets}},
+		{ProviderID: "claude-work", ProfileLabel: "work", SameAccountAs: "claude", Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 85, ResetsAt: &resets}}},
 	}
 
 	if got := collectClaudeToasts(providers, profiles, notifyNowMs, nil, core.LimitPercentRemaining); len(got) != 0 {
@@ -120,8 +120,8 @@ func TestCollectPendingToasts_OneToastForTwoProfilesOnOneAccount(t *testing.T) {
 	isolatePendingToastState(t)
 	resets := notifyResetsAt
 	providers := []ProviderLimits{
-		{ProviderID: "claude", ProfileLabel: "personal", Primary: &LimitWindow{UsedPercentage: 85, ResetsAt: &resets}},
-		{ProviderID: "claude-work", ProfileLabel: "work", SameAccountAs: "claude", Primary: &LimitWindow{UsedPercentage: 85, ResetsAt: &resets}},
+		{ProviderID: "claude", ProfileLabel: "personal", Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 85, ResetsAt: &resets}}},
+		{ProviderID: "claude-work", ProfileLabel: "work", SameAccountAs: "claude", Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 85, ResetsAt: &resets}}},
 	}
 
 	got := CollectPendingToasts(providers, notifyNowMs, nil, core.LimitPercentRemaining)

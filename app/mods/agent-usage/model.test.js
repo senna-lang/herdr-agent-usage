@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  HOST_ICON_OVERRIDES, OPEN_COMMAND, bandColors, fillWidth, windowTagWidth, emptyTitle, clock, tilde, sourceText, ago, openPanes,
+  HOST_ICON_OVERRIDES, OPEN_COMMAND, bandColors, fillWidth, windowTagWidth, quotaWindowRows, emptyTitle, clock, tilde, sourceText, ago, openPanes,
   groupAccounts, groupName, accountTitle, hint, percentWord, shareLine, accountShareLines, apiWindowParts, apiModelsText,
   noDataText, metaText, calloutParts, compactName, compactPlaceholder, lowCacheText, emptyStateTitle, quotaPolicyTitle,
   footerText, errorText, toastNotifications, hostIconSpec, GENERIC_USAGE_ICON,
@@ -355,4 +355,24 @@ test("toastNotifications maps toasts to notify arguments with the family icon", 
   assert.equal(toastNotifications(toasts, undefined)[0].icon, undefined);
   assert.equal(toastNotifications(toasts, undefined)[1].icon, undefined);
   assert.equal(toastNotifications([{ providerId: "odd", title: "t", body: "b", level: "error" }], null)[0].icon, undefined);
+});
+
+
+test("quotaWindowRows groups within one account by stable ID, not title or position", () => {
+  const scoped = (id, label, durationTag) => ({ scope: { id, label }, durationTag, tag: [label, durationTag].filter(Boolean).join(" ") });
+  const windows = [
+    { tag: "24h" }, scoped("a", "A", "5h"), scoped("b", "B", "7d"),
+    scoped("a", "Renamed", "7d"), scoped("c", "A", "30d"), scoped("b", "B", "5h"),
+    scoped("d", "No period"), scoped("", "Unknown", "5h"), scoped("", "Unknown", "7d"),
+    { tag: "Old 7d" },
+  ];
+  const rows = quotaWindowRows(windows);
+  assert.deepEqual(rows.map(({ heading, tag, window }) => [heading, tag, windows.indexOf(window)]), [
+    ["", "24h", 0], ["A", "5h", 1], ["", "7d", 3], ["B", "7d", 2], ["", "5h", 5],
+    ["", "A 30d", 4], ["", "No period", 6], ["", "Unknown 5h", 7], ["", "Unknown 7d", 8], ["", "Old 7d", 9],
+  ]);
+  assert.equal(quotaWindowRows([windows[1]])[0].tag, "A 5h");
+  const mixed = quotaWindowRows([scoped("x", "X", "5h"), scoped("x", "X")]);
+  assert.deepEqual(mixed.map((row) => row.tag), ["5h", "—"]);
+  assert.equal(windowTagWidth(mixed), 24);
 });

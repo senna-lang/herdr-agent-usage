@@ -110,7 +110,7 @@ func ProviderLimitsFromBillingResult(result any, nowMs int64, email *string) *Pr
 	}
 	usedPercentage := math.Min(100, math.Max(0, (*usedCents / *limitCents)*100))
 	wm := 30 * 24 * 60
-	primary := &LimitWindow{UsedPercentage: usedPercentage, WindowMinutes: &wm}
+	primary := &LimitWindow{ID: "xai-oauth:included:1mo", UsedPercentage: usedPercentage, WindowMinutes: &wm}
 	if cycle, ok := r["billingCycle"].(map[string]any); ok {
 		if end, ok := cycle["billingPeriodEnd"].(string); ok && end != "" {
 			if sec := parseResetsAtEpochSeconds(end); sec != nil {
@@ -125,7 +125,7 @@ func ProviderLimitsFromBillingResult(result any, nowMs int64, email *string) *Pr
 	return &ProviderLimits{
 		ProviderID:  "grok",
 		Label:       "Grok",
-		Primary:     primary,
+		Windows:     []LimitWindow{primary.InSlot(SlotPrimary)},
 		Source:      "grok agent stdio x.ai/billing",
 		FetchedAtMs: nowMs,
 		Note:        &note,
@@ -346,7 +346,7 @@ func CollectGrokLimits(nowMs int64, opts CollectGrokLimitsOptions) ProviderLimit
 				note = &n
 			}
 			return ProviderLimits{
-				ProviderID: "grok", Label: "Grok", Primary: primary, PlanType: plan,
+				ProviderID: "grok", Label: "Grok", Windows: []LimitWindow{primary.InSlot(SlotPrimary)}, PlanType: plan,
 				Source: "grok.com GetGrokCreditsConfig", FetchedAtMs: nowMs, Note: note,
 			}
 		}

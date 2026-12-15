@@ -16,7 +16,7 @@ func TestMarkInUse(t *testing.T) {
 		want bool
 	}{
 		{"a configured profile with no data yet", ProviderLimits{Configured: true, NoReadingYet: true, Home: missing}, true},
-		{"any reading", ProviderLimits{Primary: window}, true},
+		{"any reading", ProviderLimits{Windows: []LimitWindow{window.InSlot(SlotPrimary)}}, true},
 		{"installed but signed out", ProviderLimits{Action: "grok login", Home: installed}, true},
 		{"installed, nothing recorded yet", ProviderLimits{NoReadingYet: true, Home: installed, Installed: true}, true},
 		{"never installed, asks for a login", ProviderLimits{Action: "grok login", Home: missing}, false},

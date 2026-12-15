@@ -21,7 +21,7 @@ type UsageSample struct {
 	Used float64
 }
 
-// UsageHistory is keyed by `${providerId}:${kind}` (kind = "primary" | "secondary").
+// UsageHistory keys are digests of an account or profile and a stable meter ID.
 type UsageHistory map[string][]UsageSample
 
 // HistoryOptions controls sample retention.
@@ -64,7 +64,15 @@ func RecordSample(history UsageHistory, key string, sample UsageSample, opts His
 	if !isFinite(sample.Used) {
 		return history
 	}
-	prev := history[key]
+	out := make(UsageHistory, len(history)+1)
+	for k, v := range history {
+		out[k] = v
+	}
+	out[key] = recordSeries(history[key], sample, opts)
+	return out
+}
+
+func recordSeries(prev []UsageSample, sample UsageSample, opts HistoryOptions) []UsageSample {
 	var last *UsageSample
 	if len(prev) > 0 {
 		last = &prev[len(prev)-1]
@@ -86,12 +94,7 @@ func RecordSample(history UsageHistory, key string, sample UsageSample, opts His
 		next = next[len(next)-opts.MaxSamples:]
 	}
 
-	out := make(UsageHistory, len(history)+1)
-	for k, v := range history {
-		out[k] = v
-	}
-	out[key] = next
-	return out
+	return next
 }
 
 // RecentRatePerMin returns least-squares slope of used% over time (%/min)

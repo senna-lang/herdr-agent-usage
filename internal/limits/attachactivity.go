@@ -107,8 +107,8 @@ func AttachPaneActivity(
 		}
 
 		var primaryWM *int
-		if p.Primary != nil {
-			primaryWM = p.Primary.WindowMinutes
+		if primary := p.Window(SlotPrimary); primary != nil {
+			primaryWM = primary.WindowMinutes
 		}
 		windowMinutes := ResolveActivityWindowMinutes(primaryWM)
 		startMs := WindowStartMs(nowMs, windowMinutes)

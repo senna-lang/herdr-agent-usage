@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
 	"github.com/senna-lang/herdr-agent-usage/internal/planlabels"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/codex"
 )
@@ -32,9 +33,8 @@ const codexStaleAfterMinutes = 30
 
 // ExtractedCodexRateLimits is the raw extract result (planType still raw).
 type ExtractedCodexRateLimits struct {
-	Primary   *LimitWindow
-	Secondary *LimitWindow
-	PlanType  *string
+	Windows  []LimitWindow
+	PlanType *string
 	// ObservedAtMs is the token_count line's own timestamp, i.e. when Codex
 	// recorded this snapshot. 0 when the line carries no parsable timestamp.
 	ObservedAtMs int64
@@ -79,13 +79,22 @@ func ExtractRateLimitsFromLines(lines []string) *ExtractedCodexRateLimits {
 		if rate == nil {
 			continue
 		}
-		primary := toWindow(rate.Primary)
-		secondary := toWindow(rate.Secondary)
-		if primary == nil && secondary == nil {
+		var windows []LimitWindow
+		for _, source := range []struct {
+			id  string
+			raw *rateWindowRaw
+		}{
+			{"openai-codex:primary", rate.Primary}, {"openai-codex:secondary", rate.Secondary},
+		} {
+			if w := toWindow(source.id, source.raw); w != nil {
+				windows = append(windows, *w)
+			}
+		}
+		if len(windows) == 0 {
 			continue
 		}
 		return &ExtractedCodexRateLimits{
-			Primary: primary, Secondary: secondary, PlanType: rate.PlanType,
+			Windows: windows, PlanType: rate.PlanType,
 			ObservedAtMs: parseLineTimestampMs(parsed.Timestamp),
 		}
 	}
@@ -98,20 +107,24 @@ type rateWindowRaw struct {
 	ResetsAt      *float64 `json:"resets_at"`
 }
 
-func toWindow(raw *rateWindowRaw) *LimitWindow {
+func toWindow(id string, raw *rateWindowRaw) *LimitWindow {
 	if raw == nil || raw.UsedPercent == nil || !isFiniteF(*raw.UsedPercent) {
 		return nil
 	}
-	w := &LimitWindow{UsedPercentage: *raw.UsedPercent}
+	minutes := 0
+	if raw.WindowMinutes != nil && isFiniteF(*raw.WindowMinutes) {
+		minutes = int(*raw.WindowMinutes)
+	}
+	d, ok := codex.Provider.DescribeLimitWindow(id, minutes)
+	if !ok {
+		return nil
+	}
+	w := limitscore.WindowFromDescriptor(d, *raw.UsedPercent)
 	if raw.ResetsAt != nil && isFiniteF(*raw.ResetsAt) {
 		r := int64(*raw.ResetsAt)
 		w.ResetsAt = &r
 	}
-	if raw.WindowMinutes != nil && isFiniteF(*raw.WindowMinutes) {
-		m := int(*raw.WindowMinutes)
-		w.WindowMinutes = &m
-	}
-	return w
+	return &w
 }
 
 func isFiniteF(n float64) bool {
@@ -257,8 +270,7 @@ func collectCodexLimitsIn(home, providerID, label, accountID string, nowMs int64
 		out := ProviderLimits{
 			ProviderID:  providerID,
 			Label:       label,
-			Primary:     extracted.Primary,
-			Secondary:   extracted.Secondary,
+			Windows:     extracted.Windows,
 			PlanType:    planlabels.CodexPlanLabel(extracted.PlanType),
 			Source:      "codex rollout",
 			FetchedAtMs: fetchedMs,

@@ -22,25 +22,25 @@ func TestUsagePaneSubscriptionContract_RendersEveryProviderWindowWithLeftAndRese
 		{
 			name: "Claude 5h and 7d",
 			provider: ProviderLimits{ProviderID: "claude", Label: "Claude",
-				Primary: contractWindow(300, 13, 90), Secondary: contractWindow(10080, 79, 2*24*60)},
+				Windows: []LimitWindow{contractWindow(300, 13, 90).InSlot(SlotPrimary), contractWindow(10080, 79, 2*24*60).InSlot(SlotSecondary)}},
 			want: []string{"Claude", "5h", "87% left", "1h 30m", "7d", "21% left", "2d 0h"},
 		},
 		{
 			name: "Codex provider supplied 7d",
 			provider: ProviderLimits{ProviderID: "codex", Label: "Codex",
-				Primary: contractWindow(10080, 67, 3*24*60)},
+				Windows: []LimitWindow{contractWindow(10080, 67, 3*24*60).InSlot(SlotPrimary)}},
 			want: []string{"Codex", "7d", "33% left", "3d 0h"},
 		},
 		{
 			name: "OpenCode Go 5h 7d and 30d",
 			provider: ProviderLimits{ProviderID: "opencode", Label: "OpenCode Go",
-				Primary: contractWindow(300, 0, 60), Secondary: contractWindow(10080, 20, 4*24*60), Tertiary: contractWindow(43200, 40, 10*24*60)},
+				Windows: []LimitWindow{contractWindow(300, 0, 60).InSlot(SlotPrimary), contractWindow(10080, 20, 4*24*60).InSlot(SlotSecondary), contractWindow(43200, 40, 10*24*60).InSlot(SlotTertiary)}},
 			want: []string{"OpenCode Go", "5h", "100% left", "1h 0m", "7d", "80% left", "4d 0h", "30d", "60% left", "10d 0h"},
 		},
 		{
 			name: "Grok Lite 7d",
 			provider: ProviderLimits{ProviderID: "grok", Label: "Grok",
-				Primary: contractWindow(10080, 86, 5*24*60)},
+				Windows: []LimitWindow{contractWindow(10080, 86, 5*24*60).InSlot(SlotPrimary)}},
 			want: []string{"Grok", "7d", "14% left", "5d 0h"},
 		},
 	}
@@ -59,7 +59,7 @@ func TestUsagePaneSubscriptionContract_RendersEveryProviderWindowWithLeftAndRese
 func TestUsagePaneProviderFirstContract_SubscriptionAcrossHarnessesIsOneBlock(t *testing.T) {
 	provider := ProviderLimits{
 		ProviderID: "opencode", Label: "OpenCode Go",
-		Primary: contractWindow(300, 10, 60),
+		Windows: []LimitWindow{contractWindow(300, 10, 60).InSlot(SlotPrimary)},
 		PaneActivity: &ProviderPaneActivity{WindowMinutes: 300, TotalTokens: 1000, Panes: []PaneActivityShare{
 			{PaneID: "omp", Label: "OMP", Tokens: 600, SharePercent: 60},
 			{PaneID: "opencode", Label: "OpenCode", Tokens: 400, SharePercent: 40},
@@ -100,11 +100,11 @@ func TestUsagePaneContract_ReportWordingMatchesSparseUsedWindow(t *testing.T) {
 	const nowMs int64 = 1_800_000_000_000
 	provider := ProviderLimits{
 		ProviderID: "codex", Label: "Codex", InUse: true,
-		Secondary: &LimitWindow{
+		Windows: []LimitWindow{{Slot: SlotSecondary,
 			UsedPercentage: 91,
 			WindowMinutes:  intPtr(10080),
 			RunOut:         &RunOutEstimate{MinutesToEmpty: 12, EmptyBeforeReset: true},
-		},
+		}},
 	}
 	layout := PanelLayout{Columns: 100, Rows: 40, LimitPercent: core.LimitPercentUsed}
 	text := FormatUsagePanel([]ProviderLimits{provider}, nil, nowMs, layout)

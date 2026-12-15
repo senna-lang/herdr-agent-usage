@@ -8,6 +8,7 @@ package limits
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
 	"math"
 	"os"
 	"path/filepath"
@@ -177,6 +178,10 @@ func percentUsed(spentUSD, capUSD float64) float64 {
 	return math.Round(value*10) / 10
 }
 
+func openCodeWindows(rolling, weekly, monthly *LimitWindow) []LimitWindow {
+	return limitscore.WindowsFromSlots(identifiedWindow(rolling, "rolling-5h"), identifiedWindow(weekly, "weekly"), identifiedWindow(monthly, "monthly"))
+}
+
 func windowFromUsed(usedPercentage float64, windowMinutes int, resetsAt *int64) *LimitWindow {
 	return &LimitWindow{
 		UsedPercentage: usedPercentage,
@@ -225,12 +230,14 @@ func ProviderLimitsFromGoCostEvents(events []CostEvent, nowMs int64) ProviderLim
 		fiveH, OpenCodeGoCaps.FiveHourUsd, week, OpenCodeGoCaps.WeeklyUsd, monthSpend, OpenCodeGoCaps.MonthlyUsd,
 	)
 	return ProviderLimits{
-		ProviderID:  "opencode",
-		Label:       "OpenCode",
-		PlanType:    plan,
-		Primary:     windowFromUsed(percentUsed(fiveH, OpenCodeGoCaps.FiveHourUsd), 300, &fiveResetAt),
-		Secondary:   windowFromUsed(percentUsed(week, OpenCodeGoCaps.WeeklyUsd), 10080, resetsAtFromResetInSec(nowMs, weekResetIn)),
-		Tertiary:    windowFromUsed(percentUsed(monthSpend, OpenCodeGoCaps.MonthlyUsd), 30*24*60, resetsAtFromResetInSec(nowMs, monthResetIn)),
+		ProviderID: "opencode",
+		Label:      "OpenCode",
+		PlanType:   plan,
+		Windows: openCodeWindows(
+			windowFromUsed(percentUsed(fiveH, OpenCodeGoCaps.FiveHourUsd), 300, &fiveResetAt),
+			windowFromUsed(percentUsed(week, OpenCodeGoCaps.WeeklyUsd), 10080, resetsAtFromResetInSec(nowMs, weekResetIn)),
+			windowFromUsed(percentUsed(monthSpend, OpenCodeGoCaps.MonthlyUsd), 30*24*60, resetsAtFromResetInSec(nowMs, monthResetIn)),
+		),
 		Source:      "opencode.db local cost (Go caps, calendar week/month)",
 		FetchedAtMs: nowMs,
 		Note:        &note,
@@ -255,9 +262,7 @@ func ProviderLimitsFromWebSnapshot(snap OpenCodeGoWebSnapshot, nowMs int64) Prov
 		ProviderID:  "opencode",
 		Label:       "OpenCode",
 		PlanType:    plan,
-		Primary:     windowFromUsed(snap.Rolling.UsedPercentage, 300, resetsAtFromResetInSec(nowMs, int64(snap.Rolling.ResetInSec))),
-		Secondary:   weekly,
-		Tertiary:    monthly,
+		Windows:     openCodeWindows(windowFromUsed(snap.Rolling.UsedPercentage, 300, resetsAtFromResetInSec(nowMs, int64(snap.Rolling.ResetInSec))), weekly, monthly),
 		Source:      snap.Source,
 		FetchedAtMs: nowMs,
 	}

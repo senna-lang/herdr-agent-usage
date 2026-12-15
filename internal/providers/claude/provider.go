@@ -43,3 +43,15 @@ func toContextUsage(transcript *TranscriptUsage) *core.ContextUsage {
 	usage := ToContextUsage(*transcript)
 	return &usage
 }
+
+func (paneProfileProvider) DescribeLimitWindow(id string, observedMinutes int) (provider.LimitWindowDescriptor, bool) {
+	switch id {
+	case "anthropic:5h":
+		return provider.FixedLimitWindow(id, provider.LimitWindowPrimary, 300, observedMinutes), true
+	case "anthropic:7d":
+		return provider.FixedLimitWindow(id, provider.LimitWindowSecondary, 10080, observedMinutes), true
+	}
+	return provider.LimitWindowDescriptor{}, false
+}
+
+var _ provider.LimitWindowDescriber = Provider
