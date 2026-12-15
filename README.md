@@ -895,7 +895,12 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   they do not replace running `herdr-app check` (the installer does) or native
   visual checks. CI currently runs only Go checks. The installer excludes test
   files and does not install `app/test-support`.
-- The panel refreshes every 15s while shown and every 60s while hidden.
+- The visible panel refreshes every 15 seconds by default. Click **Every 15s**
+  in the footer, enter a positive whole number of seconds and click **Save**
+  or press Enter. The footer confirms the saved interval and the panel
+  remembers it across restarts. Escape or **Cancel** discards edits.
+  The hidden panel still refreshes every 60 seconds. The setting only
+  affects the visible Desktop panel. Toast polling and the TUI are unchanged.
   Changes to an exact statusLine cache file or a Codex rollout trigger earlier
   visible refreshes; history and notification-state writes do not. Watch-driven
   refreshes are spaced at least 3s apart, including events received during a

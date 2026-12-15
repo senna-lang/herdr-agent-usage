@@ -47,8 +47,8 @@ panel. The preview uses synthetic account data.
     There is no separate pay-as-you-go panel setting. A pay-as-you-go-only panel
     can sit beside a disabled or invalid `[ui] providers` diagnostic; the usual
     no-agent or no-data wording does not replace or accompany those rows.
-  - Footer, h40: `Updated 21:22 · every 15s`, a **Full | Compact** toggle and
-    a **Refresh r** button.
+  - Footer, h40: an **Every 15s** interval control, last update time,
+    a **Full | Compact** toggle and a **Refresh r** button.
 
 ## How it behaves
 
@@ -73,9 +73,11 @@ panel. The preview uses synthetic account data.
   `[ui] providers` and `inUse`, and it does not add pay-as-you-go rows.
   **Compact** folds each subscription account to one line; pay-as-you-go keeps
   a name row plus its windows, with no shares or model details. Both choices persist.
-- The panel refreshes every 15s while shown and every 60s while hidden, and
-  sooner when a Claude statusLine cache or a Codex session file changes (at
-  most once per 3s). Click the panel and press `r` to refresh now.
+- The panel refreshes every 15s by default while shown and every 60s while
+  hidden. Click **Every 15s** in the footer to save a different visible
+  interval. A Claude statusLine cache or Codex session change can refresh the
+  visible panel sooner (at most once per 3s). Click the panel and press `r`
+  to refresh now.
 - Toasts come from the tab bar, which is always visible: it polls every 15s,
   so they arrive even if the panel was never opened. Title
   `Session limit · work` / `Codex limit · personal`, body
