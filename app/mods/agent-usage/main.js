@@ -33,8 +33,21 @@ function find(node, id) {
   return null;
 }
 
+// A block that docks this mod outside the Files/Changes panel, if the layout has one.
+function standaloneDock(node) {
+  if (!node || node.id === "panel-body") return null;
+  if (node.content?.mod === "agent-usage") return node;
+  for (const child of node.children ?? []) {
+    const dock = standaloneDock(child);
+    if (dock) return dock;
+  }
+  return null;
+}
+
 function shown() {
-  const root = layout(), panel = find(root, "panel"), body = find(root, "panel-body");
+  const root = layout(), dock = standaloneDock(root);
+  if (dock) return !dock.hidden;
+  const panel = find(root, "panel"), body = find(root, "panel-body");
   return Boolean(panel && !panel.hidden && body?.active === "usage");
 }
 

@@ -207,6 +207,28 @@ test("a slow same-filter collect that spans two 15s ticks still publishes", asyn
   assert.equal(host.pending("collect").length, 1, "a later tick still queues exactly one follow-up");
 });
 
+test("the standalone usage dock follows its own visibility, not Files or Changes", async () => {
+  const dock = { id: "usage-column", hidden: true, content: { mod: "agent-usage" } };
+  host.layout = { children: [layoutWith({ panelHidden: false, active: "changes" }), dock] };
+  const { collect: initial } = await startOpenCollect();
+  initial.settle(jsonResult(report("open-panes")));
+  await flush();
+
+  await host.advance(VISIBLE_MS);
+  assert.equal(host.pending("collect").length, 0);
+
+  dock.hidden = false;
+  await host.advance(VISIBLE_MS);
+  const [collect] = host.pending("collect");
+  assert.ok(collect, "opening Usage must refresh even with Changes selected");
+  collect.settle(jsonResult(report("open-panes")));
+  await flush();
+
+  dock.hidden = true;
+  await host.advance(VISIBLE_MS);
+  assert.equal(host.pending("collect").length, 0);
+});
+
 test("the usage panel does not call notify --json", async () => {
   const view = new Usage();
   view.init({}, host.cx);
