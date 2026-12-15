@@ -7,6 +7,7 @@ package limits
 
 import (
 	"path/filepath"
+	"slices"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/antigravity"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
@@ -14,6 +15,7 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/devin"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/grok"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/kilo"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/kimi"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/opencode"
 	"github.com/senna-lang/herdr-agent-usage/internal/setup"
 )
@@ -61,6 +63,7 @@ type CollectOptions struct {
 	// Devin likewise keeps one login per machine (credentials.toml), so it is
 	// a single injectable collector too.
 	Devin LimitsCollector
+	Kimi  LimitsCollector
 	// Attach activity after collection (injectable for tests).
 	Attach func(providers []ProviderLimits, nowMs int64) []ProviderLimits
 	// Families restricts collection to these provider families (nil = all):
@@ -110,6 +113,14 @@ func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginC
 		return CollectOptions{Families: families, codexProfiles: codexProfiles}
 	}
 
+	claudeShowModelLimits := false
+	if reportConfig != nil {
+		claudeShowModelLimits = reportConfig.ClaudeShowModelLimits
+	} else {
+		env := processEnvMap()
+		claudeShowModelLimits = setup.LoadPluginConfig(setup.ResolvePluginConfigDir(env)).ClaudeShowModelLimits
+	}
+
 	profiles := ResolvedClaudeProfiles()
 	multiProfile := len(profiles) > 1
 	claudeCollectors := make([]ClaudeProfileCollector, len(profiles))
@@ -118,10 +129,16 @@ func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginC
 			ID:    profile.ID,
 			Label: profile.Label,
 			Collector: func(_ *string, nowMs int64) ProviderLimits {
-				pl := CollectClaudeLimits(nowMs, CollectClaudeLimitsOptions{
+				collectOpts := CollectClaudeLimitsOptions{
 					StatusLineCachePath: profile.LimitsCache,
 					ClaudeJSONPath:      profile.JSONPath,
-				})
+					ShowModelLimits:     claudeShowModelLimits,
+				}
+				if claudeShowModelLimits {
+					collectOpts.CredentialsPath = claude.CredentialsPath(profile.ConfigDir)
+					collectOpts.OAuthCachePath = claude.OAuthUsageCachePath(profile.StateDir)
+				}
+				pl := CollectClaudeLimits(nowMs, collectOpts)
 				pl.ProviderID = profile.ID
 				pl.Label = profile.Label
 				// When 2+ accounts are configured, every row nests under one
@@ -213,6 +230,9 @@ func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginC
 			pl.Installed = dirExists(pl.Home)
 			return pl
 		},
+		Kimi: func(_ *string, nowMs int64) ProviderLimits {
+			return CollectKimiLimits(nowMs, CollectKimiLimitsOptions{})
+		},
 		Devin: func(_ *string, nowMs int64) ProviderLimits {
 			pl := CollectDevinLimits(nowMs, CollectDevinLimitsOptions{})
 			pl.Home = devin.ResolveDevinDataDir()
@@ -266,6 +286,11 @@ var singleCollectorQuotaSpecs = []struct {
 		id:    kilo.Provider.AgentID(),
 		label: "Kilo",
 		field: func(o CollectOptions) LimitsCollector { return o.Kilo },
+	},
+	{
+		id:    kimi.Provider.AgentID(),
+		label: "Kimi",
+		field: func(o CollectOptions) LimitsCollector { return o.Kimi },
 	},
 	{
 		id:    devin.Provider.AgentID(),
@@ -419,6 +444,18 @@ func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []P
 	return base
 }
 
+// expireWindowAt treats one window as fully reset when it was observed before a
+// resetsAt that has since passed. A reading taken at or after resetsAt is left
+// alone because it already reflects the reset.
+func expireWindowAt(w LimitWindow, observedMs, nowMs int64) LimitWindow {
+	if w.ResetsAt != nil {
+		if resetMs := *w.ResetsAt * 1000; observedMs < resetMs && resetMs <= nowMs {
+			w.ResetsAt, w.RunOut, w.UsedPercentage = nil, nil, 0
+		}
+	}
+	return w
+}
+
 // expireElapsedWindows treats a window as fully reset when its usage was
 // observed before a resetsAt that has since passed. Collectors that read a
 // cached snapshot (a Codex rollout, a Claude statusLine cache) keep reporting
@@ -430,18 +467,18 @@ func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []P
 // window), whose resetsAt is only when the oldest event leaves the window and
 // can round down to now while newer usage is still inside it.
 func expireElapsedWindows(p ProviderLimits, nowMs int64) ProviderLimits {
-	expire := func(w *LimitWindow) *LimitWindow {
-		if w == nil || w.ResetsAt == nil {
-			return w
+	copied := false
+	for i, w := range p.Windows {
+		next := expireWindowAt(w, p.FetchedAtMs, nowMs)
+		if next.ResetsAt == w.ResetsAt {
+			continue
 		}
-		if resetMs := *w.ResetsAt * 1000; resetMs > nowMs || p.FetchedAtMs >= resetMs {
-			return w
+		if !copied {
+			p.Windows = slices.Clone(p.Windows)
+			copied = true
 		}
-		return &LimitWindow{UsedPercentage: 0, WindowMinutes: w.WindowMinutes}
+		p.Windows[i] = next
 	}
-	p.Primary = expire(p.Primary)
-	p.Secondary = expire(p.Secondary)
-	p.Tertiary = expire(p.Tertiary)
 	return p
 }
 

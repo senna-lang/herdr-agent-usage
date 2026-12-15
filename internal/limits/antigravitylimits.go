@@ -14,6 +14,8 @@ package limits
 import (
 	"time"
 
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/antigravity"
 )
 
@@ -24,9 +26,6 @@ type CollectAntigravityLimitsOptions struct {
 
 // CollectAntigravityLimits builds a ProviderLimits from the freshest
 // Antigravity statusLine snapshot across every known session.
-//
-// The report distinguishes the 5h and weekly allotments for Gemini and
-// third-party models. The legacy slots keep both weekly allotments.
 func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions) ProviderLimits {
 	const providerID = "agy"
 	const label = "Antigravity"
@@ -59,28 +58,9 @@ func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions)
 		plan := snap.PlanTier
 		pl.PlanType = &plan
 	}
-	for _, bucket := range []struct {
-		id, group, legacySlot string
-		minutes               int
-	}{
-		{"gemini-5h", "Gemini", "", 5 * 60},
-		{"gemini-weekly", "Gemini", "primary", 7 * 24 * 60},
-		{"3p-5h", "Third-party", "", 5 * 60},
-		{"3p-weekly", "Third-party", "secondary", 7 * 24 * 60},
-	} {
-		w, ok := snap.Quota[bucket.id]
-		if !ok {
-			continue
-		}
-		window := quotaLimitWindow(w, bucket.minutes)
-		pl.NamedWindows = append(pl.NamedWindows, NamedLimitWindow{
-			ID: bucket.id, Group: bucket.group, LegacySlot: bucket.legacySlot, Window: window,
-		})
-		switch bucket.legacySlot {
-		case "primary":
-			pl.Primary = &window
-		case "secondary":
-			pl.Secondary = &window
+	for _, meter := range antigravity.QuotaWindows() {
+		if raw, ok := snap.Quota[meter.ID]; ok {
+			pl.Windows = append(pl.Windows, quotaLimitWindow(meter, raw))
 		}
 	}
 	return pl
@@ -90,7 +70,7 @@ func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions)
 // ResetsAt is parsed from the bucket's own absolute reset_time rather than
 // derived from a relative "seconds remaining" figure, which would only be
 // accurate at the instant it was captured.
-func quotaLimitWindow(w antigravity.QuotaWindow, minutes int) LimitWindow {
+func quotaLimitWindow(d provider.LimitWindowDescriptor, w antigravity.QuotaWindow) LimitWindow {
 	used := (1 - w.RemainingFraction) * 100
 	if used < 0 {
 		used = 0
@@ -98,7 +78,7 @@ func quotaLimitWindow(w antigravity.QuotaWindow, minutes int) LimitWindow {
 	if used > 100 {
 		used = 100
 	}
-	window := LimitWindow{UsedPercentage: used, WindowMinutes: &minutes}
+	window := limitscore.WindowFromDescriptor(d, used)
 	if t, err := time.Parse(time.RFC3339, w.ResetTime); err == nil {
 		resetsAt := t.Unix()
 		window.ResetsAt = &resetsAt

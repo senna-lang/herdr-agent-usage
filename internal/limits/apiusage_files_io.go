@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/codex"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/grok"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/omp"
 )
@@ -185,7 +186,7 @@ func scanCodexRows(startMs int64) map[string][]apiUsageRow {
 			if lines == nil {
 				continue
 			}
-			backendID := CodexProviderFromLines(lines)
+			backendID := codex.ModelProviderFromLines(lines)
 			if backendID == "" {
 				continue
 			}
@@ -248,7 +249,7 @@ func fileHarnessPaneActivity(
 			}
 			rows = GrokUsageRowsFromLines(lines)
 		case "codex":
-			if CodexProviderFromLines(lines) != backendID {
+			if codex.ModelProviderFromLines(lines) != backendID {
 				continue
 			}
 			rows = CodexUsageRowsFromLines(lines, "")

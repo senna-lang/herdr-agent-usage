@@ -7,9 +7,10 @@ func TestMinRemainingPercent(t *testing.T) {
 	seven := 10080
 	thirty := 43200
 	p := ProviderLimits{
-		Primary:   &LimitWindow{UsedPercentage: 4, WindowMinutes: &five},
-		Secondary: &LimitWindow{UsedPercentage: 3, WindowMinutes: &seven},
-		Tertiary:  &LimitWindow{UsedPercentage: 63, WindowMinutes: &thirty},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 4, WindowMinutes: &five},
+			{Slot: SlotSecondary, UsedPercentage: 3, WindowMinutes: &seven},
+			{Slot: SlotTertiary, UsedPercentage: 63, WindowMinutes: &thirty},
+		},
 	}
 	if got, want := MinRemainingPercent(p), 37.0; got != want {
 		t.Fatalf("got %v, want %v", got, want)
@@ -19,7 +20,7 @@ func TestMinRemainingPercent(t *testing.T) {
 		t.Fatalf("empty provider: got %v, want -1", got)
 	}
 
-	over := ProviderLimits{Primary: &LimitWindow{UsedPercentage: 140}}
+	over := ProviderLimits{Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 140}}}
 	if got := MinRemainingPercent(over); got != 0 {
 		t.Fatalf("over-limit: got %v, want 0", got)
 	}

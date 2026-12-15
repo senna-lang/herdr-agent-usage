@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
 	"io"
 	"net/http"
 	"net/url"
@@ -157,21 +158,18 @@ func devinProviderLimits(providerID, label string, status *DevinPlanStatus, err 
 	daily := devinQuotaWindow(status.DailyRemainingPercent, status.DailyResetsAt, devinDailyWindowMinutes)
 	weekly := devinQuotaWindow(status.WeeklyRemainingPercent, status.WeeklyResetsAt, devinWeeklyWindowMinutes)
 
-	// A plan that hides its daily window still meters it: the Weekly slot
-	// carries the daily share when no weekly window exists, because a metered
-	// window is better shown under the other label than not shown at all.
+	// Hidden daily quotas retain secondary notification policy when they
+	// are the only available meter, but keep their own duration and identity.
+	identifiedWindow(daily, "devin:daily")
+	identifiedWindow(weekly, "devin:weekly")
 	if status.HideDailyQuota {
-		if weekly != nil {
-			pl.Secondary = weekly
-		} else {
-			pl.Secondary = daily
+		if weekly == nil {
+			weekly = daily
 		}
-	} else {
-		pl.Primary = daily
-		pl.Secondary = weekly
+		daily = nil
 	}
-
-	if pl.Primary == nil && pl.Secondary == nil {
+	pl.Windows = limitscore.WindowsFromSlots(daily, weekly, nil)
+	if !pl.HasWindows() {
 		pl.Source = "none"
 		pl.Note = strPtr("Devin reports no quota for this account")
 		return pl, devinQuotaAnswer

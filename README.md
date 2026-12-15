@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/senna-lang/herdr-agent-usage/actions/workflows/ci.yml/badge.svg)](https://github.com/senna-lang/herdr-agent-usage/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)
-![herdr 0.7.5+](https://img.shields.io/badge/herdr-0.7.5%2B-6E56CF)
-![platforms: linux | macOS](https://img.shields.io/badge/platforms-linux%20%7C%20macOS-lightgrey)
+![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)
+![herdr 0.9.0+](https://img.shields.io/badge/herdr-0.9.0%2B-6E56CF)
+![platforms: linux | macOS | windows](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-lightgrey)
 
-Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app)) and a plugin for [Herdr TUI](https://herdr.dev/tui/).
+Monitor context usage and provider rate limits for agents running in [Herdr](https://herdr.dev): a usage panel for the native Herdr app ([herdr-app](#herdr-app)) and a plugin for [Herdr TUI](https://herdr.dev/tui/). Both support macOS, Linux and Windows.
 
 ![Herdr app with the Agent Usage panel showing Claude, Codex, and OpenCode quota windows](app/preview.png)
 
@@ -35,8 +35,17 @@ herdr plugin action invoke usagebar.open-limits
 
 ## Requirements
 
-- **Herdr ≥ 0.7.5**
-- **macOS or Linux**
+These are for the Herdr TUI plugin. The herdr-app panel has its own
+requirements in [herdr-app](#herdr-app).
+
+| | Herdr TUI plugin | herdr-app panel |
+| --- | --- | --- |
+| macOS | Yes | Yes |
+| Linux | Yes | Yes |
+| Windows | Yes: Windows PowerShell 5.1 runs the build hook. A source install needs Go ≥ 1.26 until the installed ref publishes Windows `.exe` files and `SHA256SUMS` | Yes: install from Git Bash with Go ([details](#herdr-app)) |
+
+- **Herdr ≥ 0.9.0.** This minimum is global: Herdr has no per-platform gate, so macOS and Linux rise with Windows. 0.9.0 is the first tagged Herdr release with the Windows pane resolver ([herdr#3666](https://github.com/herdrdev/herdr/pull/3666)). Windows runtime was manually tested on Herdr 0.9.5. Sidebar tokens still require 0.7.4+. `herdr plugin update` still requires 0.9.4+.
+- **Go ≥ 1.26** to build from source.
 - Agent integrations for reliable session matching (recommended):
 
 ```bash
@@ -63,15 +72,23 @@ herdr plugin action invoke usagebar.enable-toast
 herdr server reload-config
 ```
 
-`herdr plugin install` provisions the `usagebar` binary via the manifest's `[[build]]` hook: it builds with the local Go toolchain (≥ 1.25) when available, and otherwise downloads a prebuilt binary from [GitHub Releases](https://github.com/senna-lang/herdr-agent-usage/releases) (macOS / Linux, arm64 / amd64). `usagebar.setup` repeats this resolution as a fallback for installs predating the build hook. To build manually instead, run `make build` in the plugin root.
+`herdr plugin install` provisions the `usagebar` binary via the manifest's `[[build]]` hook. It builds with the local Go toolchain (≥ 1.26) when that toolchain is available, and otherwise downloads the prebuilt binary of the exact `v<version>` in `herdr-plugin.toml` from [GitHub Releases](https://github.com/senna-lang/herdr-agent-usage/releases). macOS and Linux assets are `usagebar-<os>-<arch>`. The release workflow builds `usagebar-windows-amd64.exe` and `usagebar-windows-arm64.exe` when a tag is published. Published tags v0.5.28 and v0.5.29 do not include them, so a Windows install of this checkout requires Go ≥ 1.26. To build manually, run `make build` in the plugin root. On Windows, from the plugin root:
 
-Release downloads are pinned to the version in `herdr-plugin.toml`: the binary and `SHA256SUMS` must come from that exact `v<version>` release. The installer requires `shasum` or `sha256sum` and verifies the selected file before making it executable or running it. Missing or invalid checksums, unavailable release assets, or verification failures abort installation without replacing the existing binary; a failed install hook lets Herdr retain the previous working installation. There is no automatic fallback to `latest`.
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin\ensure-binary.ps1 --build
+```
+
+Those are the flags the Windows `[[build]]` hook uses, with `--build` so a failed compile is reported instead of downloading a release. `go build` renames a running `bin\usagebar.exe`, so this works while the limits pane still holds the old binary.
+
+Actions and the limits pane run `bin/usagebar` directly on every platform. Herdr rejects two actions with the same id even when their `platforms` differ, so they cannot have per-platform wrappers; on Windows Herdr resolves `bin/usagebar` to `bin\usagebar.exe`. On Windows the event and startup hooks run the binary directly as well, and `bin\ensure-binary.ps1` is the build hook.
+
+Release downloads are pinned to the version in `herdr-plugin.toml`: the binary and `SHA256SUMS` must come from that exact `v<version>` release. There is no automatic fallback to `latest`. The macOS and Linux installer requires `shasum` or `sha256sum` and verifies the selected file before making it executable or running it. The Windows installer hashes with .NET SHA-256 and does not need those tools. It stages under `bin\.usagebar-download.<random>` and does not remove a killed install's directory automatically; delete that directory by hand when no install is running. Missing or invalid checksums, unavailable release assets, or verification failures abort installation without replacing the existing binary; a failed install hook lets Herdr retain the previous working installation.
 
 A release download that is SIGKILLed can leave a staging directory behind in `bin/`, because SIGKILL skips the installer's cleanup trap. Staging directories are named `bin/.usagebar-download.<scope>.<pid>.<random>`. The `<pid>` is the staging subshell that created the directory, not the installer shell that spawned it. The `<scope>` names the boot and, on Linux, the PID namespace that issued that PID: `linux-<boot_id>-pidns<namespace>` on Linux and `darwin-<kern.bootsessionuuid>` on macOS. `bin/` can be shared by installers in several containers or boots, so a bare PID means nothing outside its scope. On the next release download, the installer removes a staging directory only when its scope equals the current installer's scope and the process listing of that PID namespace confirms the PID is no longer running. Directories from another boot or PID namespace, names it cannot parse, and every directory when the current scope is unavailable are left in place; a reused PID or unavailable process listing also leaves a directory in place. An installer that cannot identify its scope stages under `bin/.usagebar-download.unscoped.<random>`, which is never removed automatically. Legacy `bin/.usagebar-download.<random>` directories and owner-only `bin/.usagebar-download.<pid>.<random>` directories from earlier development builds that were never released are never removed automatically either; delete them by hand only when no install is running in any container that shares `bin/`. If temporary directories are unavailable outside `bin/`, an interrupted PID probe can also leave a `bin/usagebar-owner.<random>` directory that requires manual removal.
 
 On Linux the installer also leaves every staging directory in place unless `/proc` shows its own PID namespace: `/proc/self/ns/pid` and `/proc/$$/ns/pid` must name the same namespace, and the innermost `NSpid` value in `/proc/$$/status` must be the installer's own PID. Any unreadable or malformed value skips cleanup only; the install itself still proceeds.
 
-For an unreleased checkout, install Go and run `make build` in that checkout, or select an explicit released ref with `herdr plugin install senna-lang/herdr-agent-usage --ref v<version>`. If verification fails, do not bypass it: check the release assets and retry, or build from source. These checksums detect corruption and artifact mix-ups relative to the release metadata; they do not independently authenticate a compromised publisher.
+Installing on Windows requires a Windows-capable source ref. The released v0.5.28 and v0.5.29 refs themselves do not support Windows, because neither tagged manifest declares it, regardless of whether Go is installed. A Windows-capable source checkout can build on Windows using Go ≥ 1.26 when its manifest pins a release tag without Windows assets (`make build`, or the Windows command above); for an unreleased checkout, that source build is the only path. The version in that selected source ref's manifest, not the CLI `--ref` itself, determines the exact prebuilt release tag. `herdr plugin install senna-lang/herdr-agent-usage --ref v<version>` avoids Go only when that manifest release publishes the matching asset and `SHA256SUMS` and they verify. It never selects `latest`. If verification fails, do not bypass it: check the release assets and retry, or build from source. These checksums detect corruption and artifact mix-ups relative to the release metadata; they do not independently authenticate a compromised publisher.
 
 ## Update
 
@@ -81,7 +98,7 @@ On Herdr 0.9.4+:
 herdr plugin update usagebar --yes
 ```
 
-That refetches the GitHub-managed checkout and runs `[[build]]` again. Running plugin panes keep their original files; new invocations pick up the update without a config reload. Startup hooks run at the next server start. Locally linked plugins are left alone — rebuild those with `make build`.
+That refetches the GitHub-managed checkout and runs `[[build]]` again. Running plugin panes keep their original files; new invocations pick up the update without a config reload. Startup hooks run at the next server start. Locally linked plugins are left alone — rebuild those with `make build` (Windows: `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File bin\ensure-binary.ps1 --build`, which works while the limits pane still runs the old binary).
 
 On Herdr older than 0.9.4 there is no separate update command:
 
@@ -154,11 +171,22 @@ herdr plugin action invoke usagebar.setup
 | **Agent Usage pane** | One block per billing provider, independent of harness. Subscription providers show plan windows and cross-harness pane activity. Pay-as-you-go backends show one merged 24h / 7d / 30d block, model breakdown, and pane share even when multiple harnesses use the same backend. Prompt-cache data stays sidebar-only, except red-band panes (<50% session hit rate), which produce a `⚠ low cache performance` warning |
 | **Toasts** (optional) | Remaining-limit warnings at configured thresholds (default 50 / 20 / 10 / 5 % left) |
 
+For Claude Code, the context meter uses the window size reported by the
+session's statusLine when available. Token counts still come from the transcript.
+The observed size is scoped to the Claude profile and expires after 24 hours;
+without a recent observation the meter falls back to the model's default.
+When a pane refresh or periodic sidebar update finds the same session in
+multiple profiles, it clears the previous account, context and cache values.
+Once the session matches just one profile again, the periodic update restores
+its readings, even with quota collection turned off. A pane event with quotas
+disabled keeps the last account and context readings if the transcript is only
+temporarily missing.
+
 ### Supported agents
 
 | Agent | Sidebar context + limit | Limits pane | Notes |
 | --- | --- | --- | --- |
-| Antigravity CLI | Yes | Yes | The CLI statusLine supplies context and quota. The TUI shows the weekly windows, and the desktop panel also shows 5-hour windows for Gemini and third-party models when reported. See [Desktop setup](#herdr-app) or run `usagebar setup` for the TUI. |
+| Antigravity CLI | Yes | Yes | The CLI statusLine supplies context plus 5-hour and weekly quotas for Gemini and third-party models when available. See [Desktop setup](#herdr-app) or run `usagebar setup` for the TUI. |
 | Claude Code | Yes | Yes | Subscription windows from `~/.claude.json` / statusLine cache. Pay-as-you-go (API key, Bedrock, Vertex, Foundry, gateway) hides those windows and labels the backend from deployment env / settings |
 | Codex | Yes | Yes | Context + rate windows from local rollouts; custom `model_provider` panes are pay-as-you-go |
 | OpenCode | Yes | Yes | The `opencode-go` subscription keeps no usage numbers on disk, so its windows come from opencode.ai, authenticated by `OPENCODE_GO_COOKIE` or a browser session imported via the Keychain ([details](#opencode-go-official-usage)); without either it degrades to a local SQLite estimate. Other backends (e.g. DeepSeek) show token/cost spend instead of plan windows |
@@ -167,10 +195,14 @@ herdr plugin action invoke usagebar.setup
 | Grok | Yes | Yes | Context from `signals.json`; SuperGrok credits when auth is present. Custom models (`~/.grok/config.toml` `[model.*]` with `base_url`) are pay-as-you-go and labelled from the endpoint host (openai, ollama, …) |
 | OMP (Oh My Pi) | Yes | Yes | Session jsonl plus its credential metadata. Subscription routes: OpenCode Go, Grok OAuth, Anthropic OAuth → Claude, and OpenAI Codex OAuth → Codex. API-key backends show backend-scoped session burn |
 | Kilo Code | Yes | Yes | Context from the session store's `step-finish` parts; Kilo Pass monthly credit window from the account's own allowance, authenticated with the gateway login in `auth.json`. Kilo publishes no 5h/7d bucket, so those stay empty. Without a Kilo Pass the account pays from a shared credit balance, which Kilo reports without a limit — that shows as a balance note, never a fabricated percentage. A Kilo pane running on OpenCode Go routes to that account's windows. See [docs/kilo-contract.md](docs/kilo-contract.md) |
+| Kimi Code CLI | Yes | Yes | Exact session lookup through `$KIMI_CODE_HOME/session_index.jsonl` (default `~/.kimi-code`); the latest main-agent turn's recorded input tokens give the last measured prompt size. No context-window denominator is inferred. Managed subscription quota is read from the official `/coding/v1/usages` endpoint using the CLI’s unexpired OAuth access token, without token refresh. Zero ratios require matching independent absolute counters; inconsistent windows are hidden. Users must run `herdr integration install kimi` to provide the exact session ID; without it, the context row stays empty. This targets the current TypeScript Kimi Code CLI, not the retired Python `kimi-cli`. |
 | Pi coding agent | Yes | Yes | Session jsonl plus `~/.pi/agent/auth.json`; context windows come from Pi's `models-store.json` / `models.json`, and session trees plus compaction boundaries are respected. Uses the same recognized OAuth/subscription routes and pay-as-you-go rules as OMP |
 | Devin | Yes | Yes | Context occupancy from the newest request's `context_input_tokens` in `cli/sessions.db` (no local context-limit catalog, so the count has no denominator); daily and weekly plan-quota windows from the seat-status call Devin's own tooling makes, authenticated with the CLI login in `credentials.toml`. A non-zero extra-usage balance shows as a note, never a bar. Session-wide token aggregates are deliberately not read — the store grows to tens of GB and per-request dedup would parse every node — so `$cache_*` shows the newest request's rate and the limits pane shows no token-share row. See [docs/devin-contract.md](docs/devin-contract.md) |
 
 Percentages in the limits pane default to **remaining** (`% left`). Higher is safer.
+
+Kimi Code CLI's [session layout](https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/configuration/data-locations.md) and [durable usage records](https://github.com/MoonshotAI/kimi-code/blob/main/packages/agent-core-v2/src/features/usage/agent/usageOps.ts) support the context reading above. The CLI obtains plan quota through an authenticated [managed usage request](https://github.com/MoonshotAI/kimi-code/blob/main/packages/oauth/src/managed-usage.ts), not a local session record. Because of reported [zero-ratio inconsistencies](https://github.com/MoonshotAI/kimi-code/issues/3908), this collector joins `usages` ratios to the separate `usage` and `limits` counters by window and reset time, hides uncorroborated zero windows, and rejects conflicting values. The endpoint is restricted to `https://api.kimi.com/coding/v1/usages` or `https://api.kimi.ai/coding/v1/usages`; redirects and custom hosts are rejected. It selects the managed base URL from Kimi’s `config.toml` when no environment override is set. An expired login requires `/login` inside Kimi Code.
+
 Set `[ui] limit_percent = "used"` to show consumption instead; the bar fills as
 the window burns, but colour still tracks remaining headroom. Set `[ui] cache_display = false`
 to hide cache data from both the sidebar and Agent Usage pane.
@@ -339,8 +371,8 @@ collection to those families. Use family IDs (`claude`, `codex`, `opencode`,
 allowed family are eligible. Omit `providers` to allow all quota families, or
 set `providers = []` to disable quota collection. A blank, unknown, or otherwise
 invalid entry disables all quota collection; `usagebar setup` explains the
-error. This does not filter pay-as-you-go usage or context. `--all` does not
-override the allowlist.
+error. This does not filter pay-as-you-go usage or context. `--all` only skips
+open-pane subscription filtering; it still respects the allowlist and `inUse`.
 `delivery = "external"` (optional, under `[notify]`; the default is `"herdr"`) is
 for a host that posts toasts itself: the herdr hooks and the Claude statusLine
 bridge stay silent, and `usagebar notify --json` returns the toasts due now.
@@ -561,10 +593,13 @@ Two ways to authenticate that fetch, tried in this order:
 
 Without either, usage falls back to an estimate from local
 `~/.local/share/opencode/opencode.db` (5h rolling, UTC week, calendar month),
-labeled `est.` in the panel note. Be aware that this estimate only sees spend
-recorded by the OpenCode CLI itself: sessions billed to the same subscription
-through another harness (OMP / Pi) are not in that database, so a pane can look
-idle while the real window is nearly full.
+labeled `est.` in the panel note. The saved complete event history under
+`~/.claude/herdr-usagebar/` is reused while the main database and its WAL are
+unchanged, without opening SQLite. When the main DB or WAL changes, the next refresh reads the complete history and recomputes the local estimate.
+Be aware that this estimate only sees spend recorded by the OpenCode
+CLI itself: sessions billed to the same subscription through another harness
+(OMP / Pi) are not in that database, so a pane can look idle while the real
+window is nearly full.
 
 To see which stage is working:
 
@@ -588,7 +623,7 @@ For Claude 5h / 7d windows and toasts, pipe the status line through this plugin.
 }
 ```
 
-After install, resolve the path with `herdr plugin list` (plugin root under Herdr’s config). `usagebar.setup` prints a ready-to-paste command when `HERDR_PLUGIN_ROOT` is available.
+On Windows, do not save a direct path to `usagebar.exe`. Run `herdr plugin action invoke usagebar.setup` and paste the `statusLine` command it prints. That command resolves the current plugin through Herdr on each launch, so a later update does not leave Claude pointing at a removed checkout. Chain it with an existing statusLine rather than replacing one.
 
 ## Rate-limit alerts
 
@@ -701,6 +736,17 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   `layouts/agent-usage.json` (a clone of `main` that uses those mods and adds
   Usage to the right panel stack).
   It refuses to install over anything it did not install itself.
+- **Pay-as-you-go:** Full and Compact list a backend when collect reports usage
+  for an open pane actually routed to a direct API, including a panel that has
+  only those backends. There is no separate pay-as-you-go panel setting. Both
+  modes show the backend name, window tags, token counts, and recorded cost
+  (`24h` / `7d` / `30d` when present). Compact puts the name on its own row.
+  Full adds model detail when present. Pane shares (subscription, folded
+  profiles, and these backends) appear in Full only when the Desktop mod
+  `local.json` sets `"showPaneShare": true`; that setting is off by default.
+  Compact shows neither shares nor model details. These rows can appear beside
+  a disabled or invalid `[ui] providers` diagnostic. The usual no-agent or
+  no-data wording does not replace or accompany them. All does not add them.
 - **Context in Agents:** The expanded sidebar shows context used beside each
   measurable session (for example `⛁ 42% (84k)`), or a token count when the
   context window is unknown. It refreshes independently of the right Usage
@@ -766,6 +812,20 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   row's identity: a saved rollout may predate an account switch. The email
   does not identify the quota's owner or affect account matching. TUI panels
   and notifications do not show the email.
+- **Claude model-scoped weekly limits (optional):** To show model-scoped weekly
+  quotas such as `Fable 7d`, `Opus 7d`, or `Sonnet 7d` alongside the `5h` and
+  `7d` bars, add this to your plugin `config.toml`:
+
+  ```toml
+  [claude]
+  show_model_limits = true
+  ```
+
+  The default is off. When enabled, `usagebar` queries Anthropic's
+  `/api/oauth/usage` endpoint using each profile's `.credentials.json` (cached
+  locally for 3 minutes, with a 10-minute backoff on failure) and merges any
+  model-scoped weekly limits returned by the account onto fresher `statusLine`
+  readings.
 - **Claude Code status line (recommended).** Merge this block into
   `~/.claude/settings.json`, or into `$CLAUDE_CONFIG_DIR/settings.json` for
   each custom profile. This example uses the default Desktop install paths on
@@ -812,11 +872,12 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   Start or resume a signed-in conversation so the CLI can report a session
   and quota. Then select **Usage → All** and click **Refresh**. The panel
   shows the 5-hour and 7-day windows the CLI reports for **Gemini** and
-  **Third-party** models. Use **All** to include a session outside a detected
-  Herdr pane. `/statusline delete` restores the built-in Antigravity status line.
+  **Third-party** models. Choose **All** if the session runs outside a Herdr pane.
+  `/statusline delete` restores the built-in Antigravity status line.
 
-  The panel reads snapshots on the machine running Herdr Desktop. Use the same
-  binary and config folder as the panel if you changed the install paths.
+  To keep the built-in line, set `"stack_with_default": true` inside
+  `statusLine`. The panel reads snapshots on the machine running Desktop.
+  If you changed the install paths, use the panel's binary and config directory.
   Enable `claude` or `agy` in `[ui] providers` if you use a quota allowlist.
 - **Windows:** run the install script from Git Bash (Git for Windows), with Go
   and herdr-app on `PATH`. It builds `~/.local/bin/usagebar.exe` and writes
@@ -824,24 +885,30 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   `--config-dir`, since Windows has no `/usr/bin/env` and herdr-app's `exec()`
   takes no environment. A checkout without symlink support is fine: install
   copies the target of `agent-usage-tabs/model.js`. The herdr TUI plugin
-  itself remains macOS and Linux only.
+  supports Windows too (see [Install](#install)).
 - Config dirs share windows only when the observation proves the same account.
   For Claude, the statusLine bridge records email and organization UUID with
   the windows; both must match the current login. Legacy untagged caches and
   readings without organization provenance stay local to their profile.
   Proven duplicates appear once, marked "also <label>" for the other dir.
-  In Open panes mode, only the selected profiles are fetched unless one has
-  a proven account key; only then are siblings fetched for sharing. All mode
-  still collects every configured profile.
+  Folded aliases may also carry `alsoInIndices` into the original `providers`
+  rows; blank `alsoIn` labels can be omitted. Each folded profile keeps its own
+  pane share and original denominator. In Open panes mode, only the selected
+  profiles are fetched unless one has a proven account key; only then are
+  siblings fetched for sharing. All mode still respects `[ui] providers` and
+  `inUse`; it only skips the open-pane subscription filter.
 - The panel lists configured profiles, providers with readings, and installed
   harnesses, including those whose quota fetch failed. Claude installation
   evidence comes from its login/settings/project files, not the
   `herdr-usagebar` directory usagebar creates itself.
   To restrict subscription quotas in the panel, herdr pane, and sidebar, set
-  `[ui] providers = ["claude", "codex"]`. All mode still respects this allowlist
-  and considers all configured profiles in the allowed families. An empty list
+  `[ui] providers = ["claude", "codex"]`. The panel draws `displayGroups`,
+  including `[]`, as the ordered folded subscription list and does not turn
+  raw `providers` into display rows. Older v1 without that field uses legacy
+  grouping. All mode still respects this allowlist and `inUse`, and considers
+  configured profiles in the allowed families that remain in use. An empty list
   disables quotas; an invalid list also disables quotas and `usagebar setup`
-  explains why.
+  explains why. Pay-as-you-go rows are unaffected by that allowlist.
 - The panel's pure logic is in `app/mods/agent-usage/model.js`; the view and
   herdr calls stay in `main.js`. herdr-app loads a mod's modules only from its
   own folder, so `app/mods/agent-usage-tabs/model.js` is a link to that single
@@ -852,13 +919,12 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   they do not replace running `herdr-app check` (the installer does) or native
   visual checks. CI currently runs only Go checks. The installer excludes test
   files and does not install `app/test-support`.
-- The visible panel refreshes every 15 seconds by default. Click **Every 15s**
-  in the footer, enter a whole number of seconds, and click **Save** or press
-  Enter to change the interval. The panel remembers your choice and keeps a
-  60-second interval while hidden. Click **Refresh** or focus the panel and
-  press `r` to update immediately. Changes to a watched status-line cache or
-  Codex rollout can refresh the visible panel sooner, with at least three
-  seconds between those updates.
+- The panel refreshes every 15s while shown and every 60s while hidden.
+  Changes to an exact statusLine cache file or a Codex rollout trigger earlier
+  visible refreshes; history and notification-state writes do not. Watch-driven
+  refreshes are spaced at least 3s apart, including events received during a
+  collect; the latest held event runs after the deadline. Hidden watch events
+  wait for the normal hidden cadence. Click the panel and press `r` to refresh.
 
 ## Data handling
 
@@ -866,7 +932,7 @@ Local usage is read from files that the agents already keep on your machine:
 
 | Harness | Local sources read |
 | --- | --- |
-| Antigravity CLI | Snapshots under `~/.gemini/antigravity-cli/herdr-usagebar/` (or `USAGEBAR_STATE_DIR`), written from the CLI statusLine payload. See [the Antigravity CLI contract](docs/antigravity-contract.md). |
+| Antigravity CLI | Snapshots under `~/.gemini/antigravity-cli/herdr-usagebar/` (or `USAGEBAR_STATE_DIR`), written from the CLI statusLine payload — the only local surface reporting context and quota usage; Antigravity's own `conversations/*.db` is not read (SQLite with protobuf-encoded columns; see [docs/antigravity-contract.md](docs/antigravity-contract.md)) |
 | Claude Code | `~/.claude.json`, statusLine cache under `~/.claude/herdr-usagebar/`, `settings.json` (deployment env) |
 | Codex | rollout files under `~/.codex/sessions/` |
 | OpenCode | `~/.local/share/opencode/opencode.db` (session usage), `~/.local/share/opencode/auth.json` (credential kind only), and — for OpenCode Go's official windows — the `opencode.ai` cookie in a local Chromium profile plus that browser's Keychain "Safe Storage" password (read-only, never persisted; see [OpenCode Go official usage](#opencode-go-official-usage)) |
@@ -969,19 +1035,20 @@ Network requests happen in the following cases:
 
 - `opencode.ai` — only when a session is available: `OPENCODE_GO_COOKIE`, or an `opencode.ai` cookie in a local Chromium profile. Results are cached for 2 minutes (10 after a failure), so a sidebar refresh does not mean a request. Disable with `USAGEBAR_DISABLE_BROWSER_COOKIES=1`
 - `grok.com` — only when `~/.grok/auth.json` exists (you ran `grok login`)
+- `api.kimi.com` or `api.kimi.ai` — only with an unexpired Kimi Code managed OAuth login. One read-only GET per collection to the official `/coding/v1/usages` endpoint. Custom hosts and redirects are rejected; the access token is never refreshed or stored by this plugin.
 - `api.kilo.ai` — only when `~/.local/share/kilo/auth.json` holds a Kilo Gateway device login (you ran `kilo auth login`). Two GETs per refresh: the credit balance and the Kilo Pass allowance. The host is pinned and redirects are not followed, so the login is never replayed elsewhere; `KILO_API_URL` is deliberately not honoured. Results are cached for 2 minutes (10 after a failure) and keyed to the login, so a second account never sees the first one's numbers. The gateway token is never written to disk
 - the `api_server_url` recorded in `~/.local/share/devin/credentials.toml` (`server.codeium.com` by default) — only when that file holds a Devin CLI login (you ran `devin login`). One POST per refresh: the seat status carrying daily/weekly quota. The host must be https, redirects are not followed, and results are cached for 2 minutes (10 after a failure) keyed to the login's hash; the key itself is never written to disk
-- `api.github.com` — on the first pane focus and then at most once every 24 hours, to check this plugin's latest public release. The request has no credentials and sends no usage or session data. Disable with `USAGEBAR_DISABLE_UPDATE_CHECK=1` (any non-empty value): no request is made and no update-check lock or state is created, including for the **Check for updates** action, which prints a disabled message instead. Usage monitoring is unaffected, and `notify.enabled = false` alone does not stop the check.
+- `api.github.com` — on the first pane focus, to check this plugin's latest public release. After a successful check, automatic checks wait until 24 hours have elapsed since that check started. If a check fails, the next focus event can retry. The request has no credentials and sends no usage or session data. Disable with `USAGEBAR_DISABLE_UPDATE_CHECK=1` (any non-empty value): no request is made and no update-check lock or state is created, including for the **Check for updates** action, which prints a disabled message instead. Usage monitoring is unaffected, and `notify.enabled = false` alone does not stop the check.
 
 No telemetry, no analytics, or usage/session data is sent. State written by the plugin (config, notification state, update-check state, usage history) stays under `~/.config/herdr/plugins/config/usagebar/` and `~/.claude/herdr-usagebar/`.
 
-State files written by the plugin (caches, usage history, notification state, heartbeats, locks, update-check state, statusLine snapshots) are created owner-only (`0600`) through a private temporary file and an atomic rename, and directories the plugin creates for that state are `0700`. A pre-existing `0644` state file becomes `0600` the next time the plugin rewrites it; existing directories, including `~/.claude` and any directory named by an override such as `USAGEBAR_STATE_DIR`, keep their current mode and are never chmod-ed. If a state path is a symlink, the rewrite replaces the link with a regular file instead of writing through it. The plugin and Herdr configuration files are user config and keep their usual modes.
+State files written by the plugin (caches, usage history, notification state, heartbeats, update-check state, statusLine snapshots) are created owner-only (`0600`) through a private temporary file and an atomic rename, and directories the plugin creates for that state are `0700`. A pre-existing `0644` state file becomes `0600` the next time the plugin rewrites it; existing directories, including `~/.claude` and any directory named by an override such as `USAGEBAR_STATE_DIR`, keep their current mode and are never chmod-ed. If a state path is a symlink, the rewrite replaces the link with a regular file instead of writing through it. The update-check lock file is created owner-only and stays in place after a check; the operating system releases the lock when the checker exits. The plugin and Herdr configuration files are user config and keep their usual modes.
 
 ## Limitations
 
 - **Not a billing dashboard.** Local transcripts / rollouts / signals (and optional OpenCode web / Grok.com credits) can differ from official consoles (other machines, server-side windows).
 - **Herdr core config is not rewritten on install.** Use `usagebar.setup` / `usagebar.enable-toast` or edit by hand.
-- **macOS / Linux** only. On Herdr 0.9+, `$context` length follows the configured `ui.sidebar_width`, not a drag-resized or per-client sidebar.
+- On Herdr 0.9+, `$context` length follows the configured `ui.sidebar_width`, not a drag-resized or per-client sidebar.
 
 ## Contributing
 

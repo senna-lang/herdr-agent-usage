@@ -207,95 +207,6 @@ test("a slow same-filter collect that spans two 15s ticks still publishes", asyn
   assert.equal(host.pending("collect").length, 1, "a later tick still queues exactly one follow-up");
 });
 
-test("submitting a new interval saves it and replaces visible polling", async () => {
-  host.layout = layoutWith({ panelHidden: false, active: "usage" });
-  const { view, collect } = await startOpenCollect();
-  collect.settle(jsonResult(report("open-panes")));
-  await flush();
-
-  await host.advance(4000);
-  assert.ok(texts(view.render(host.cx)).includes("Every 15s"));
-  assert.equal(elementWithId(view.render(host.cx), "refresh-editor"), undefined);
-  click(view, "edit-refresh-interval");
-  await host.advance(0);
-  const input = host.inputs.at(-1);
-  assert.equal(input.value(), "15");
-  assert.equal(input.focused, true);
-  assert.deepEqual(input.selected_range(), { start: 0, end: 2 });
-  input.type("7");
-  assert.equal(host.storage.getItem("refresh-seconds"), null);
-  click(view, "save-refresh-interval");
-  assert.equal(host.storage.getItem("refresh-seconds"), "7");
-  assert.equal(input.focused, false);
-  assert.equal(elementWithId(view.render(host.cx), "refresh-editor"), undefined);
-  assert.ok(texts(view.render(host.cx)).includes("✓ Saved · 7s"));
-
-  await host.advance(2500);
-  assert.ok(texts(view.render(host.cx)).includes("Every 7s"));
-  await host.advance(4499);
-  assert.equal(host.count("collect"), 1);
-  await host.advance(1);
-  const [refresh] = host.pending("collect");
-  assert.ok(refresh, "the new poll is due seven seconds after applying it");
-  refresh.settle(jsonResult(report("open-panes")));
-  await flush();
-  await host.advance(4000);
-  assert.equal(host.count("collect"), 2, "the original 15-second timer was cancelled");
-});
-
-test("a saved interval loads without changing the hidden poll", async () => {
-  host.storage.setItem("refresh-seconds", "4");
-  const { collect } = await startOpenCollect();
-  assert.equal(host.inputs.at(-1).value(), "4");
-  collect.settle(jsonResult(report("open-panes")));
-  await flush();
-
-  await host.advance(59999);
-  assert.equal(host.count("collect"), 1);
-  await host.advance(1);
-  assert.equal(host.count("collect"), 2);
-});
-
-test("an invalid stored interval uses the default poll", async () => {
-  host.storage.setItem("refresh-seconds", "-1");
-  const { view } = await startOpenCollect();
-  assert.ok(texts(view.render(host.cx)).includes("Every 15s"));
-});
-
-test("an invalid interval leaves the saved cadence in place", async () => {
-  host.layout = layoutWith({ panelHidden: false, active: "usage" });
-  host.storage.setItem("refresh-seconds", "6");
-  const { view, collect } = await startOpenCollect();
-  collect.settle(jsonResult(report("open-panes")));
-  await flush();
-
-  const input = host.inputs.at(-1);
-  click(view, "edit-refresh-interval");
-  input.type("0");
-  input.submit();
-  assert.equal(host.storage.getItem("refresh-seconds"), "6");
-  assert.ok(texts(view.render(host.cx)).includes("Enter whole seconds (1 or more)."));
-  click(view, "cancel-refresh-interval");
-  assert.equal(elementWithId(view.render(host.cx), "refresh-editor"), undefined);
-  await host.advance(6000);
-  assert.equal(host.count("collect"), 2);
-});
-
-test("reopening the editor restores the saved interval, and Enter saves", async () => {
-  host.storage.setItem("refresh-seconds", "12");
-  const { view } = await startOpenCollect();
-  const input = host.inputs.at(-1);
-  click(view, "edit-refresh-interval");
-  input.type("30");
-  click(view, "cancel-refresh-interval");
-  click(view, "edit-refresh-interval");
-  assert.equal(input.value(), "12");
-  input.type("18");
-  input.submit();
-  assert.equal(host.storage.getItem("refresh-seconds"), "18");
-  assert.ok(texts(view.render(host.cx)).includes("✓ Saved · 18s"));
-});
-
 test("the usage panel does not call notify --json", async () => {
   const view = new Usage();
   view.init({}, host.cx);
@@ -312,46 +223,6 @@ function texts(tree) {
   if (typeof tree === "string") return [tree];
   return tree?.elements?.flatMap(texts) ?? [];
 }
-
-function elementWithId(tree, id) {
-  if (tree?.attrs?.id === id) return tree;
-  for (const child of tree?.elements ?? []) {
-    const match = elementWithId(child, id);
-    if (match) return match;
-  }
-}
-
-function click(view, id) {
-  const element = elementWithId(view.render(host.cx), id);
-  assert.ok(element, `missing control ${id}`);
-  element.attrs.on_click({}, host.cx);
-}
-
-test("quota rows spell out Antigravity model groups and the exhaustion estimate", async () => {
-  const { view, collect } = await startOpenCollect();
-  const quota = { band: "high", barFill: 0.8, displayPercent: 80, resetIn: "6d" };
-  const providers = [
-    { providerId: "agy", family: "agy", status: "ok", windows: [{ ...quota, tag: "7d" }],
-      namedWindows: [
-        { ...quota, id: "gemini-5h", group: "Gemini", tag: "5h" },
-        { ...quota, id: "3p-weekly", group: "Third-party", tag: "7d" },
-      ] },
-    { providerId: "claude", family: "claude", status: "ok", windows: [
-      { ...quota, tag: "7d", runOut: { text: "empty in ~5d 18h" } },
-    ] },
-  ];
-  collect.settle(jsonResult({ ...report("open-panes"), providers }));
-  await flush();
-
-  const full = texts(view.render(host.cx));
-  assert.ok(full.includes("Gemini 5h"));
-  assert.ok(full.includes("Third-party 7d"));
-  assert.ok(full.includes("⚠ empty in ~5d 18h"));
-  view.setCompact(true, host.cx);
-  const compact = texts(view.render(host.cx));
-  assert.ok(compact.includes("Gemini"));
-  assert.ok(compact.includes("Third-party"));
-});
 
 async function renderCodex(overrides = {}) {
   const home = `${HOME}/.codex`;
@@ -387,4 +258,232 @@ test("the Full panel omits the login note when the report has no login email", a
   assert.ok(rendered.includes("~/.codex"));
   assert.ok(rendered.includes("73% left"));
   assert.ok(!rendered.some((text) => text.includes("Current login:")));
+});
+
+const deepseek = (over = {}) => ({
+  backendId: "deepseek",
+  label: "DeepSeek",
+  hasCost: true,
+  windows: [{ tag: "24h", tokensText: "332k", tokens: 332000, costText: "$0.02", costUsd: 0.02 }],
+  models: [{ modelId: "deepseek-chat", tokensText: "332k", tokens: 332000, costUsd: 0.02 }],
+  paneActivity: { tag: "24h", panes: [{ label: "api", shareText: "33.3", sharePercent: 33.333 }] },
+  ...over,
+});
+
+async function renderReport(body, { compact = false, showPaneShare = false } = {}) {
+  const { view, collect } = await startOpenCollect();
+  collect.settle(jsonResult({ ...report("open-panes"), ...body }));
+  await flush();
+  if (showPaneShare) view.paths.showPaneShare = true;
+  if (compact) view.setCompact(true, host.cx);
+  return texts(view.render(host.cx));
+}
+
+test("displayGroups render in order and keep a folded profile label", async () => {
+  const rendered = await renderReport({
+    providers: [
+      { providerId: "codex", family: "codex", label: "personal", profileLabel: "personal", identity: "/home/user-1/.codex", status: "ok", windows: [], source: "none", fetchedAtMs: 0 },
+      { providerId: "codex-2", family: "codex", label: "work", profileLabel: "work", status: "ok", windows: [], source: "none", fetchedAtMs: 0 },
+      { providerId: "zzz", family: "zzz", label: "desk", profileLabel: "desk", status: "no-data", windows: [], home: "/home/user-1/.zzz", source: "none", fetchedAtMs: 0 },
+    ],
+    displayGroups: [
+      { family: "zzz", label: "Zed", members: [{ index: 2, alsoIn: [] }] },
+      { family: "codex", label: "Codex", members: [{ index: 0, alsoIn: ["work"] }] },
+    ],
+  });
+  const zed = rendered.indexOf("Zed");
+  const codex = rendered.indexOf("Codex");
+  assert.ok(zed >= 0 && codex > zed, `unknown family title stays first: ${rendered.join(" | ")}`);
+  assert.ok(rendered.includes("~/.codex · also work"));
+  assert.ok(rendered.includes("No usage yet · updates when Zed runs in ~/.zzz"));
+  assert.equal(rendered.filter((text) => text === "work").length, 0);
+});
+
+test("an empty displayGroups list does not regroup providers", async () => {
+  const rendered = await renderReport({
+    emptyMessage: "(no agent panes open)",
+    providers: [{ providerId: "codex", family: "codex", label: "Codex", status: "ok", windows: [], source: "none", fetchedAtMs: 0 }],
+    displayGroups: [],
+  });
+  assert.ok(rendered.includes("No agent panes open"));
+  assert.ok(!rendered.includes("Codex"));
+});
+
+const LONG_TOKENS = "9007199254740993";
+const LONG_COST = "0.02000000000000000041";
+
+function nodesMatching(rendered, re) {
+  return rendered.filter((text) => re.test(String(text)));
+}
+
+test("Full and Compact show pay-as-you-go after subscriptions, with and without cost", async () => {
+  const providers = [{
+    providerId: "codex", family: "codex", label: "Codex", status: "ok", source: "none", fetchedAtMs: 0,
+    windows: [{ tag: "5h", band: "high", barFill: 0.5, displayPercent: 50, resetIn: "1h" }],
+  }];
+  const apiUsage = [
+    deepseek({
+      windows: [
+        { tag: "24h", tokensText: "332k", tokens: 332000, costText: "$0.02", costUsd: 0.02 },
+        { tag: "7d", tokensText: "1.5m", tokens: 1500000, costText: "$1.25", costUsd: 1.25 },
+        { tag: "30d", tokens: LONG_TOKENS, costUsd: LONG_COST },
+      ],
+    }),
+    deepseek({ backendId: "ollama", label: "Ollama", hasCost: false, paneActivity: null, windows: [{ tag: "24h", tokensText: "9k", tokens: 9000, costText: "$1.00", costUsd: 1 }], models: [{ modelId: "llama", tokens: 15 }] }),
+  ];
+  for (const compact of [false, true]) {
+    const rendered = await renderReport({ providers, apiUsage, lowCachePanes: [{ label: "Task A", hitPercent: 35 }] }, { compact, showPaneShare: true });
+    const codexAt = rendered.indexOf("Codex");
+    const deepAt = rendered.indexOf("DeepSeek");
+    const ollamaAt = rendered.indexOf("Ollama");
+    assert.ok(codexAt >= 0 && deepAt > codexAt && ollamaAt > deepAt, `order ${compact}: ${rendered.join(" | ")}`);
+    for (const value of ["DeepSeek", "24h", "7d", "30d", "332k", "$0.02", "1.5m", "$1.25", LONG_TOKENS, LONG_COST, "9k"]) {
+      assert.ok(rendered.some((text) => String(text).includes(value)), `${value} missing (${compact}): ${rendered.join(" | ")}`);
+    }
+    assert.ok(rendered.includes(LONG_TOKENS), "raw token fallback must stay intact");
+    assert.ok(!rendered.some((text) => String(text).includes(LONG_TOKENS) && String(text) !== LONG_TOKENS));
+    assert.ok(!rendered.includes("$1.00"));
+    assert.ok(rendered.includes("⚠ low cache performance: Task A 35.0%"));
+    if (compact) {
+      assert.deepEqual(nodesMatching(rendered, /^(?:deepseek-chat|llama)\s/), []);
+      assert.deepEqual(nodesMatching(rendered, /api\s+\S*%|33\.3%/), []);
+    } else {
+      assert.deepEqual(nodesMatching(rendered, /^deepseek-chat 332k$/), ["deepseek-chat 332k"]);
+      assert.deepEqual(nodesMatching(rendered, /^llama 15$/), ["llama 15"]);
+      assert.deepEqual(nodesMatching(rendered, /^api 33\.3%$/), ["api 33.3%"]);
+    }
+  }
+});
+
+test("a pay-as-you-go-only report is not an empty panel", async () => {
+  const rendered = await renderReport({
+    emptyMessage: "(no agent panes open)",
+    providers: [],
+    displayGroups: [],
+    apiUsage: [deepseek({ hasCost: false, windows: [{ tag: "5h", tokens: 40, costUsd: 3 }] })],
+  });
+  assert.ok(rendered.includes("DeepSeek"));
+  assert.ok(rendered.includes("40"));
+  assert.equal(rendered.filter((text) => text === "3").length, 0);
+  assert.ok(!rendered.includes("No agent panes open"));
+});
+
+test("Full shows primary and folded profile shares; Compact and a hidden share do not", async () => {
+  const third = 1 / 3;
+  const twoThirds = 2 / 3;
+  const providers = [
+    {
+      providerId: "codex", family: "codex", label: "Codex", profileLabel: "personal", identity: "user@example",
+      status: "ok", windows: [], source: "none", fetchedAtMs: 0,
+      paneActivity: { tag: "5h", panes: [{ label: "api", shareText: "33.3", sharePercent: 33.333 }, { label: "web", sharePercent: 10 }] },
+    },
+    {
+      providerId: "codex-2", family: "codex", label: "Codex", profileLabel: "", accountLabel: "work",
+      status: "ok", windows: [], source: "none", fetchedAtMs: 0,
+      paneActivity: { tag: "24h", panes: [{ label: "cli", sharePercent: twoThirds }] },
+    },
+    {
+      providerId: "codex-3", family: "codex", label: "", profileLabel: "", accountLabel: "",
+      status: "ok", windows: [], source: "none", fetchedAtMs: 0,
+      paneActivity: { tag: "7d", panes: [{ label: "ide", sharePercent: third }] },
+    },
+  ];
+  const body = {
+    providers,
+    displayGroups: [{
+      family: "codex",
+      label: "Codex",
+      members: [{ index: 0, alsoIn: ["ignored"], alsoInIndices: [1, 2] }],
+    }],
+  };
+  const primaryText = "api 33.3% · web 10%";
+  const workText = `cli ${twoThirds}%`;
+  const bareText = `ide ${third}%`;
+  for (const compact of [false, true]) {
+    for (const showPaneShare of [false, true]) {
+      const rendered = await renderReport(body, { compact, showPaneShare });
+      const show = !compact && showPaneShare;
+      assert.equal(rendered.includes(primaryText), show, `primary ${compact} ${showPaneShare}`);
+      assert.equal(rendered.includes(workText), show, `work ${compact} ${showPaneShare}`);
+      assert.equal(rendered.includes(bareText), show, `bare ${compact} ${showPaneShare}`);
+      assert.equal(rendered.includes("user@example · also work"), !compact);
+      assert.ok(!rendered.some((text) => String(text).includes("ignored")));
+      if (show) {
+        assert.ok(rendered.includes("5h share"));
+        assert.ok(!rendered.some((text) => String(text).startsWith("5h share ·")));
+        assert.ok(rendered.includes("24h share · work"));
+        assert.ok(rendered.includes("7d share"));
+        assert.ok(!rendered.some((text) => /7d share\s*·/.test(String(text))));
+        assert.ok(!rendered.some((text) => String(text).includes("33.3") && String(text).includes(String(twoThirds))));
+        assert.ok(!rendered.some((text) => String(text).includes(String(third)) && String(text).includes(String(twoThirds))));
+      } else {
+        assert.deepEqual(nodesMatching(rendered, /share|api\s+33\.3%|cli\s+|ide\s+/), []);
+      }
+    }
+  }
+});
+
+test("both quota diagnostics sit above pay-as-you-go in Full and Compact", async () => {
+  const cases = [
+    ["(subscription quotas disabled)", "Subscription quotas disabled"],
+    ["(invalid [ui] providers; quotas disabled)", "Invalid [ui] providers; quotas disabled"],
+  ];
+  for (const [emptyMessage, title] of cases) {
+    for (const compact of [false, true]) {
+      const rendered = await renderReport({
+        emptyMessage,
+        providers: [],
+        displayGroups: [],
+        apiUsage: [deepseek()],
+      }, { compact });
+      const titleAt = rendered.indexOf(title);
+      const nameAt = rendered.indexOf("DeepSeek");
+      assert.ok(titleAt >= 0 && nameAt > titleAt, `${title} before DeepSeek (${compact}): ${rendered.join(" | ")}`);
+      assert.ok(!rendered.includes("No usage data yet"));
+      assert.ok(!rendered.includes("No agent panes open"));
+      assert.ok(rendered.includes("(no usage data yet)") === false);
+    }
+  }
+});
+
+test("Compact pay-as-you-go-only still shows the backend window", async () => {
+  const rendered = await renderReport({
+    emptyMessage: "(no usage data yet)",
+    providers: [],
+    apiUsage: [deepseek()],
+  }, { compact: true });
+  assert.ok(rendered.includes("DeepSeek"));
+  assert.ok(rendered.includes("24h"));
+  assert.ok(rendered.includes("332k"));
+  assert.ok(rendered.includes("$0.02"));
+  assert.ok(!rendered.includes("No usage data yet"));
+  assert.ok(!rendered.includes("deepseek-chat"));
+});
+
+
+test("Full nests quota periods once per scope; Compact keeps each complete tag", async () => {
+  const meter = (id, label, durationTag, displayPercent) => ({
+    scope: { id, label }, tag: [label, durationTag].filter(Boolean).join(" "), durationTag,
+    displayPercent, band: "high", barFill: displayPercent / 100, resetIn: "2h 14m",
+  });
+  const windows = [
+    meter("a", "North", "5h", 81), meter("b", "South", "7d", 82),
+    { ...meter("a", "North", "7d", 83), runOut: { text: "empty in ~31m" } },
+    meter("b", "South", "5h", 84), meter("c", "Solo", "24h", 85), meter("d", "Unknown", "", 86),
+    { tag: "Old 7d", displayPercent: 87, band: "high", barFill: 0.87, resetIn: "" },
+    { tag: "5h", durationTag: "5h", displayPercent: 88, band: "high", barFill: 0.88, resetIn: "" },
+  ];
+  const providers = [{ providerId: "zeta", family: "zeta", label: "Zeta", status: "ok", source: "local", fetchedAtMs: 0, windows }];
+  const full = await renderReport({ providers });
+  assert.deepEqual(nodesMatching(full, /^(North|South|5h|7d|Solo|Unknown|Old|8[1-8]%|⚠ empty)/), [
+    "North", "5h", "81% left", "7d", "83% left", "⚠ empty in ~31m",
+    "South", "7d", "82% left", "5h", "84% left", "Solo 24h", "85% left", "Unknown", "86% left", "Old 7d", "87% left",
+    "5h", "88% left",
+  ]);
+  assert.equal(full.filter((text) => text === "2h 14m").length, 6);
+  const compact = await renderReport({ providers }, { compact: true });
+  assert.deepEqual(nodesMatching(compact, /^(North|South|Solo|Unknown|Old|5h|7d|\d+%|⚠)/), [
+    "North 5h", "81%", "South 7d", "82%", "North 7d", "83%", "South 5h", "84%",
+    "Solo 24h", "85%", "Unknown", "86%", "Old 7d", "87%", "5h", "88%", "⚠",
+  ]);
 });

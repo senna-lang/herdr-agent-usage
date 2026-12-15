@@ -1,0 +1,19 @@
+{
+  "quint": "0.34.0",
+  "corpora": {
+    "rate-limit-toast": {
+      "spec": "quint-specs/rate_limit_toast_save_first.qnt",
+      "args": ["--init", "replayInit", "--step", "replayStep", "--backend", "typescript", "--max-steps", "8", "--max-samples", "32"],
+      "seed": "0x157",
+      "traces": 32,
+      "regressions": "internal/ratelimit/testdata/quint-save-first"
+    },
+    "update-check": {
+      "spec": "quint-specs/update_check.qnt",
+      "args": ["--init", "replayInit", "--backend", "typescript", "--max-steps", "12"],
+      "seed": "0x16c",
+      "traces": 64,
+      "regressions": "internal/updatecheck/testdata/quint-update-check"
+    }
+  }
+}

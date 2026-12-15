@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
@@ -19,7 +20,7 @@ func TestBuildCollectReport_PinsTheV1FieldNames(t *testing.T) {
 	report := BuildCollectReport(CollectReportInput{
 		Providers: []ProviderLimits{{
 			ProviderID: "claude", Label: "personal", PlanType: &plan,
-			Primary:      &LimitWindow{UsedPercentage: 38, ResetsAt: int64Ptr(nowMs/1000 + 2*3600 + 14*60), WindowMinutes: intPtr(300), RunOut: &RunOutEstimate{MinutesToEmpty: 38, EmptyBeforeReset: true}},
+			Windows:      []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 38, ResetsAt: int64Ptr(nowMs/1000 + 2*3600 + 14*60), WindowMinutes: intPtr(300), RunOut: &RunOutEstimate{MinutesToEmpty: 38, EmptyBeforeReset: true}}},
 			PaneActivity: &ProviderPaneActivity{WindowMinutes: 300, TotalTokens: 10, Panes: []PaneActivityShare{{PaneID: "p1", Label: "api", Tokens: 10, SharePercent: 100}}},
 		}},
 		APIUsage: []APIProviderUsage{{BackendID: "deepseek", Label: "DeepSeek", Windows: []APIUsageWindow{{WindowMinutes: 1440, Tokens: 5}}, Models: []APIModelUsage{{ModelID: "m"}}}},
@@ -51,12 +52,17 @@ func TestBuildCollectReport_PinsTheV1FieldNames(t *testing.T) {
 		got  []string
 		want []string
 	}{
-		{"document", keysOf(doc), []string{"apiUsage", "emptyMessage", "filter", "generatedAtMs", "limitPercent", "lowCachePanes", "providers", "version", "watchDirs", "watchFiles"}},
+		{"document", keysOf(doc), []string{"apiUsage", "displayGroups", "emptyMessage", "filter", "generatedAtMs", "limitPercent", "lowCachePanes", "providers", "version", "watchDirs", "watchFiles"}},
 		{"provider", keysOf(provider), []string{"account", "accountLabel", "action", "configured", "family", "fetchedAtMs", "groupLabel", "home", "identity", "inUse", "label", "note", "paneActivity", "planType", "profileId", "profileLabel", "providerId", "sameAccountAs", "source", "staleMinutes", "status", "windows"}},
 		{"window", keysOf(window), []string{"band", "barFill", "displayPercent", "remainingPercent", "resetIn", "resetsAt", "runOut", "slot", "tag", "usedPercentage", "windowMinutes"}},
 		{"runOut", keysOf(window["runOut"]), []string{"emptyBeforeReset", "minutesToEmpty", "text"}},
 		{"paneActivity", keysOf(provider["paneActivity"]), []string{"panes", "tag", "totalTokens", "windowMinutes"}},
 		{"apiUsage", keysOf(api), []string{"backendId", "hasCost", "label", "models", "paneActivity", "windows"}},
+		{"pane", keysOf(provider["paneActivity"].(map[string]any)["panes"].([]any)[0]), []string{"label", "paneId", "sharePercent", "shareText", "tokens"}},
+		{"apiWindow", keysOf(api["windows"].([]any)[0]), []string{"costText", "costUsd", "tag", "tokens", "tokensText", "windowMinutes"}},
+		{"apiModel", keysOf(api["models"].([]any)[0]), []string{"costUsd", "modelId", "tokens", "tokensText"}},
+		{"displayGroup", keysOf(doc["displayGroups"].([]any)[0]), []string{"family", "label", "members"}},
+		{"displayMember", keysOf(doc["displayGroups"].([]any)[0].(map[string]any)["members"].([]any)[0]), []string{"alsoIn", "index"}},
 	}
 	for _, tc := range cases {
 		if !reflect.DeepEqual(tc.got, tc.want) {
@@ -68,55 +74,72 @@ func TestBuildCollectReport_PinsTheV1FieldNames(t *testing.T) {
 	}
 }
 
-func TestBuildCollectReport_AddsNamedWindowsWithoutChangingLegacyWindows(t *testing.T) {
-	nowMs := int64(1_000_000_000_000)
-	weekly := LimitWindow{
-		UsedPercentage: 75,
-		WindowMinutes:  intPtr(10080),
-		RunOut:         &RunOutEstimate{MinutesToEmpty: 31, EmptyBeforeReset: true},
+func TestBuildCollectReport_AlsoInIndicesKeepOriginalOrder(t *testing.T) {
+	rows := []ProviderLimits{
+		{ProviderID: "home", Family: claudeFamily, Label: "Claude", ProfileLabel: "home", InUse: true},
+		{ProviderID: "skipped", Family: claudeFamily, Label: "Skipped", InUse: false},
+		{ProviderID: "work", Family: claudeFamily, Label: "Claude", ProfileLabel: "work", SameAccountAs: "home", InUse: true},
+		{ProviderID: "bare", Family: claudeFamily, SameAccountAs: "home", InUse: true},
+		{ProviderID: "solo", Family: codexFamily, Label: "Codex", ProfileLabel: "solo", InUse: true},
+		{ProviderID: "zeta", Family: "zeta", Label: "Zeta", InUse: true},
+		{ProviderID: "plain", Family: "zeta", SameAccountAs: "zeta", InUse: true},
 	}
-	input := CollectReportInput{
-		Providers: []ProviderLimits{{ProviderID: "example", Primary: &weekly}},
-		NowMs:     nowMs,
-	}
-	wireProvider := func() map[string]json.RawMessage {
-		t.Helper()
-		raw, err := json.Marshal(BuildCollectReport(input))
-		if err != nil {
-			t.Fatal(err)
+	before := append([]ProviderLimits(nil), rows...)
+	report := BuildCollectReport(CollectReportInput{Providers: rows, Collected: true, NowMs: 1})
+	for i := range rows {
+		if rows[i].ProviderID != before[i].ProviderID || rows[i].Label != before[i].Label {
+			t.Fatalf("raw input mutated at %d", i)
 		}
-		var report struct{ Providers []map[string]json.RawMessage }
-		if err := json.Unmarshal(raw, &report); err != nil {
-			t.Fatal(err)
-		}
-		return report.Providers[0]
 	}
-
-	legacy := wireProvider()["windows"]
-	input.Providers[0].NamedWindows = []NamedLimitWindow{
-		{ID: "week", Group: "Standard", LegacySlot: "primary", Window: LimitWindow{UsedPercentage: 10, WindowMinutes: intPtr(10080)}},
-		{ID: "short", Group: "Standard", LegacySlot: "secondary", Window: LimitWindow{UsedPercentage: 20, WindowMinutes: intPtr(300)}},
+	if len(report.Providers) != len(rows) || report.Providers[1].ProviderID != "skipped" || report.Providers[3].ProviderID != "bare" {
+		t.Fatalf("raw providers = %+v", report.Providers)
 	}
-	provider := wireProvider()
-	if string(provider["windows"]) != string(legacy) {
-		t.Fatalf("legacy windows changed from %s to %s", legacy, provider["windows"])
+	home := report.DisplayGroups[0].Members[0]
+	if home.Index != 0 || strings.Join(home.AlsoIn, ",") != "work" || !reflect.DeepEqual(home.AlsoInIndices, []int{2, 3}) {
+		t.Fatalf("home = %+v", home)
 	}
-	var named []map[string]any
-	if err := json.Unmarshal(provider["namedWindows"], &named); err != nil {
+	solo := report.DisplayGroups[1].Members[0]
+	if solo.Index != 4 || len(solo.AlsoIn) != 0 || solo.AlsoInIndices != nil {
+		t.Fatalf("solo = %+v", solo)
+	}
+	unlabeled := report.DisplayGroups[2].Members[0]
+	if unlabeled.Index != 5 || len(unlabeled.AlsoIn) != 0 || !reflect.DeepEqual(unlabeled.AlsoInIndices, []int{6}) {
+		t.Fatalf("unlabeled alias = %+v", unlabeled)
+	}
+	raw, err := json.Marshal(report.DisplayGroups)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(named) != 2 {
-		t.Fatalf("named windows = %v", named)
+	var groups []map[string]any
+	if err := json.Unmarshal(raw, &groups); err != nil {
+		t.Fatal(err)
 	}
-	if _, exists := named[0]["slot"]; exists {
-		t.Fatalf("named window leaked its legacy slot: %v", named[0])
+	member := groups[0]["members"].([]any)[0].(map[string]any)
+	indices, _ := member["alsoInIndices"].([]any)
+	if len(indices) != 2 || indices[0].(float64) != 2 || indices[1].(float64) != 3 {
+		t.Fatalf("serialized indices = %v", member["alsoInIndices"])
 	}
-	if got := named[0]; got["id"] != "week" || got["group"] != "Standard" || got["tag"] != "7d" ||
-		got["usedPercentage"] != float64(75) || got["runOut"].(map[string]any)["text"] != "empty in ~31m" {
-		t.Fatalf("named weekly window did not use the enriched legacy reading: %v", got)
+	if got := member["alsoIn"].([]any); len(got) != 1 || got[0] != "work" {
+		t.Fatalf("serialized labels = %v", member["alsoIn"])
 	}
-	if got := named[1]; got["id"] != "short" || got["tag"] != "5h" || got["usedPercentage"] != float64(20) {
-		t.Fatalf("named window lost its own reading when the legacy slot was empty: %v", got)
+	soloRaw := groups[1]["members"].([]any)[0].(map[string]any)
+	if _, ok := soloRaw["alsoInIndices"]; ok {
+		t.Fatalf("member with no alias must omit alsoInIndices: %s", raw)
+	}
+	plain := groups[2]["members"].([]any)[0].(map[string]any)
+	plainIdx, _ := plain["alsoInIndices"].([]any)
+	if len(plain["alsoIn"].([]any)) != 0 || len(plainIdx) != 1 || plainIdx[0].(float64) != 6 {
+		t.Fatalf("unlabeled alias json = %v", plain)
+	}
+	if strings.Contains(string(raw), "null") {
+		t.Fatalf("empty alsoIn must stay an array: %s", raw)
+	}
+	providers, err := json.Marshal(report.Providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(providers), "alsoInIndices") {
+		t.Fatalf("raw providers changed: %s", providers)
 	}
 }
 
@@ -128,11 +151,12 @@ func TestBuildCollectReport_DerivesTheTextPanelsWording(t *testing.T) {
 	report := BuildCollectReport(CollectReportInput{
 		Providers: []ProviderLimits{{
 			ProviderID: "codex",
-			Primary:    &LimitWindow{UsedPercentage: 91, ResetsAt: int64Ptr(nowMs/1000 + 44*60), WindowMinutes: intPtr(300), RunOut: &RunOutEstimate{MinutesToEmpty: 31, EmptyBeforeReset: true}},
-			Secondary:  &LimitWindow{UsedPercentage: 56, WindowMinutes: intPtr(10080)},
-			Tertiary:   &LimitWindow{UsedPercentage: 20},
+			Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 91, ResetsAt: int64Ptr(nowMs/1000 + 44*60), WindowMinutes: intPtr(300), RunOut: &RunOutEstimate{MinutesToEmpty: 31, EmptyBeforeReset: true}},
+				{Slot: SlotSecondary, UsedPercentage: 56, WindowMinutes: intPtr(10080)},
+				{Slot: SlotTertiary, UsedPercentage: 20},
+			},
 		}, {
-			ProviderID: "codex-dev", Secondary: &LimitWindow{UsedPercentage: 27}, StaleMinutes: &stale,
+			ProviderID: "codex-dev", Windows: []LimitWindow{{Slot: SlotSecondary, UsedPercentage: 27}}, StaleMinutes: &stale,
 		}, {
 			ProviderID: "grok", Action: "grok login",
 		}},
@@ -157,8 +181,8 @@ func TestBuildCollectReport_DerivesTheTextPanelsWording(t *testing.T) {
 	if got := codex.Windows[1]; got.Tag != "7d" || got.Band != "mid" || got.ResetIn != "" || got.RunOut != nil {
 		t.Fatalf("secondary window = %+v", got)
 	}
-	// A window without WindowMinutes falls back to its slot's tag.
-	if got := codex.Windows[2]; got.Slot != "tertiary" || got.Tag != "30d" || got.Band != "high" {
+	// A slot alone does not establish a duration.
+	if got := codex.Windows[2]; got.Slot != "tertiary" || got.Tag != "—" || got.Band != "high" {
 		t.Fatalf("tertiary window = %+v", got)
 	}
 	if dev := report.Providers[1]; dev.Status != StatusStale || *dev.StaleMinutes != 42 || dev.Windows[0].Slot != "secondary" {
@@ -176,7 +200,7 @@ func TestBuildCollectReport_EmptyInputHasEmptyListsNotNull(t *testing.T) {
 	}
 	var doc map[string]any
 	_ = json.Unmarshal(raw, &doc)
-	for _, key := range []string{"providers", "apiUsage", "lowCachePanes", "watchDirs", "watchFiles"} {
+	for _, key := range []string{"providers", "apiUsage", "lowCachePanes", "watchDirs", "watchFiles", "displayGroups"} {
 		if _, ok := doc[key].([]any); !ok {
 			t.Errorf("%s = %v, want []", key, doc[key])
 		}

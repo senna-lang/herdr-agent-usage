@@ -86,8 +86,8 @@ reads whichever snapshot is freshest across every known session, not one tied
 to a specific pane, since any pane's observation of a shared account speaks
 for the whole account.
 
-The desktop structured report includes each window the CLI reports in
-`namedWindows`. The panel shows the duration and model group for each
-window. The TUI text pane, sidebar, and legacy `windows` array keep
-`gemini-weekly` in the primary slot and `3p-weekly` in the secondary slot.
-[Structured report contract](collect-json-v1.md#named-quota-windows)
+The [v1 report](collect-json-v1.md) uses the CLI bucket ID for each
+meter in `windows`. The weekly meters retain their original slots,
+`primary` for Gemini and `secondary` for Third-party. The 5-hour meters
+use `extra`. Each pair shares a `scope.id` (`gemini` or `3p`) so the full
+view can group the two periods. The collector omits missing buckets.

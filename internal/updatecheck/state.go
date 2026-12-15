@@ -11,7 +11,8 @@ import (
 
 const (
 	stateFileName = "update-check-state.json"
-	lockFileName  = "update-check.lock"
+	// Use a different name so older versions cannot unlink the locked file.
+	lockFileName = "update-check.flock"
 )
 
 // CheckInterval is the minimum interval between automatic checks.
@@ -48,25 +49,24 @@ func writeState(dir string, state State) error {
 	return fsutil.WritePrivateFile(statePath(dir), raw)
 }
 
-// acquireLock lets simultaneous focus events coalesce to one check. A stale
-// lock from a killed process is discarded after two minutes.
-func acquireLock(dir string, now time.Time) (func(), bool) {
+// acquireLock coalesces simultaneous checks without waiting. The lock file
+// persists so all callers lock the same file; the OS releases the lock on exit.
+func acquireLock(dir string) (func(), bool) {
 	if err := fsutil.MkdirPrivate(dir); err != nil {
 		return nil, false
 	}
-	path := lockPath(dir)
-	f, err := fsutil.OpenPrivateExclusive(path)
-	if err != nil {
-		if info, statErr := os.Stat(path); statErr == nil && now.Sub(info.ModTime()) > 2*time.Minute {
-			_ = os.Remove(path)
-			f, err = fsutil.OpenPrivateExclusive(path)
-		}
-	}
+	f, err := fsutil.OpenPrivateLock(lockPath(dir))
 	if err != nil {
 		return nil, false
 	}
-	_ = f.Close()
-	return func() { _ = os.Remove(path) }, true
+	if err := fsutil.LockExclusive(f, false); err != nil {
+		_ = f.Close()
+		return nil, false
+	}
+	return func() {
+		_ = fsutil.Unlock(f)
+		_ = f.Close()
+	}, true
 }
 
 func shouldCheck(state State, now time.Time, force bool) bool {

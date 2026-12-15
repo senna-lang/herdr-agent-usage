@@ -1,8 +1,7 @@
 /**
  * The versioned JSON contract of `usagebar collect --format v1`.
  *
- * The legacy `collect` output marshals ProviderLimits as-is, so its field
- * names are Go identifiers and move with refactors. This view is a separate,
+ * The legacy `collect` output uses Go field names. This view is a separate,
  * explicitly tagged document for programs that render the panel themselves
  * (the herdr-app mod): it carries the same facts plus the derived values the
  * text panel computes (window tag, remaining percent, colour band, reset and
@@ -45,6 +44,26 @@ type CollectReport struct {
 	// exact Claude statusLine cache paths (see WatchFiles).
 	WatchDirs  []string `json:"watchDirs"`
 	WatchFiles []string `json:"watchFiles"`
+	// DisplayGroups is the ordered presentation plan. Indexes refer to
+	// Providers. Raw rows stay in Providers even when a group omits them.
+	DisplayGroups []ProviderDisplayGroup `json:"displayGroups"`
+}
+
+// ProviderDisplayGroup is one contiguous family (or legacy GroupLabel) run.
+type ProviderDisplayGroup struct {
+	Family  string                  `json:"family"`
+	Label   string                  `json:"label"`
+	Members []ProviderDisplayMember `json:"members"`
+}
+
+// ProviderDisplayMember is one visible provider. Index is zero-based into
+// Providers. AlsoIn lists folded duplicate labels. AlsoInIndices lists the
+// original provider indexes of those folded rows, including unlabeled ones,
+// and is omitted when the member has no alias.
+type ProviderDisplayMember struct {
+	Index         int      `json:"index"`
+	AlsoIn        []string `json:"alsoIn"`
+	AlsoInIndices []int    `json:"alsoInIndices,omitempty"`
 }
 
 // ProviderReport is one subscription account.
@@ -76,28 +95,20 @@ type ProviderReport struct {
 	Status       Status  `json:"status"`
 	StaleMinutes *int    `json:"staleMinutes"`
 	Action       string  `json:"action"`
-	// Windows are in legacy slot order. NamedWindows can provide a grouped view.
+	// Windows are in display order (primary, secondary, tertiary, extras) and hold
+	// only the windows the provider reported.
 	Windows      []WindowReport      `json:"windows"`
-	NamedWindows []NamedWindowReport `json:"namedWindows,omitempty"`
 	PaneActivity *PaneActivityReport `json:"paneActivity"`
 }
 
-// WindowReport is one limit window in a legacy slot.
+// WindowReport is one limit window with its display values precomputed.
 type WindowReport struct {
-	// Slot is "primary", "secondary" or "tertiary".
-	Slot string `json:"slot"`
-	WindowDisplayReport
-}
-
-// NamedWindowReport is one limit window in a provider-specific group.
-type NamedWindowReport struct {
-	ID    string `json:"id"`
-	Group string `json:"group"`
-	WindowDisplayReport
-}
-
-// WindowDisplayReport contains the rendering fields shared by both window lists.
-type WindowDisplayReport struct {
+	ID    string      `json:"id,omitempty"`
+	Scope *LimitScope `json:"scope,omitempty"`
+	// DurationTag is the duration alone for rendering beneath a scope heading.
+	DurationTag string `json:"durationTag,omitempty"`
+	// Slot is "primary", "secondary", "tertiary" or "extra".
+	Slot          string  `json:"slot"`
 	Tag           string  `json:"tag"`
 	WindowMinutes *int    `json:"windowMinutes"`
 	UsedPercent   float64 `json:"usedPercentage"`
@@ -135,6 +146,8 @@ type PaneShareEntry struct {
 	Label        string  `json:"label"`
 	Tokens       float64 `json:"tokens"`
 	SharePercent float64 `json:"sharePercent"`
+	// ShareText is the panel's number wording without a percent sign.
+	ShareText string `json:"shareText"`
 }
 
 // APIUsageReport is one pay-as-you-go backend.
@@ -153,13 +166,17 @@ type APIWindowEntry struct {
 	Tag           string  `json:"tag"`
 	Tokens        float64 `json:"tokens"`
 	CostUSD       float64 `json:"costUsd"`
+	TokensText    string  `json:"tokensText"`
+	// CostText includes the dollar sign. It is empty when the backend has no cost.
+	CostText string `json:"costText"`
 }
 
 // APIModelEntry is one model's 24h contribution.
 type APIModelEntry struct {
-	ModelID string  `json:"modelId"`
-	Tokens  float64 `json:"tokens"`
-	CostUSD float64 `json:"costUsd"`
+	ModelID    string  `json:"modelId"`
+	Tokens     float64 `json:"tokens"`
+	CostUSD    float64 `json:"costUsd"`
+	TokensText string  `json:"tokensText"`
 }
 
 // LowCachePaneEntry is a pane with a red-band prompt-cache hit rate.
@@ -178,6 +195,10 @@ type CollectReportInput struct {
 	Filter        CollectFilter
 	LimitPercent  core.LimitPercent
 	NowMs         int64
+	// Collected is set when Providers already ran MarkInUse. Display groups
+	// then omit InUse false. A configured no-reading row is already in use.
+	// The Providers slice itself is still copied in full.
+	Collected bool
 }
 
 // BuildCollectReport converts a collected snapshot into the v1 document.
@@ -202,6 +223,7 @@ func BuildCollectReport(in CollectReportInput) CollectReport {
 	for _, p := range in.Providers {
 		report.Providers = append(report.Providers, providerReport(p, percent, in.NowMs))
 	}
+	report.DisplayGroups = displayGroupReports(planDisplayGroups(in.Providers, in.Collected))
 	for _, u := range in.APIUsage {
 		report.APIUsage = append(report.APIUsage, apiUsageReport(u))
 	}
@@ -242,38 +264,10 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 		Status:            p.Status(),
 		StaleMinutes:      p.StaleMinutes,
 		Action:            p.Action,
-		Windows:           make([]WindowReport, 0, 3),
+		Windows:           make([]WindowReport, 0, len(p.Windows)),
 	}
-	// Same slots and fallback tags as the text panel's richBlock.
-	slots := []struct {
-		name, fallback string
-		window         *LimitWindow
-	}{
-		{"primary", "5h", p.Primary},
-		{"secondary", "7d", p.Secondary},
-		{"tertiary", "30d", p.Tertiary},
-	}
-	for _, slot := range slots {
-		if slot.window != nil {
-			out.Windows = append(out.Windows, WindowReport{
-				Slot:                slot.name,
-				WindowDisplayReport: windowDisplayReport(windowTag(slot.window, slot.fallback), *slot.window, percent, nowMs),
-			})
-		}
-	}
-	for _, named := range p.NamedWindows {
-		w := &named.Window
-		for _, slot := range slots {
-			if slot.name == named.LegacySlot && slot.window != nil {
-				w = slot.window
-				break
-			}
-		}
-		out.NamedWindows = append(out.NamedWindows, NamedWindowReport{
-			ID:                  named.ID,
-			Group:               named.Group,
-			WindowDisplayReport: windowDisplayReport(windowTag(w, ""), *w, percent, nowMs),
-		})
+	for i := range p.Windows {
+		out.Windows = append(out.Windows, windowReport(&p.Windows[i], percent, nowMs))
 	}
 	if p.PaneActivity != nil {
 		out.PaneActivity = paneActivityReport(*p.PaneActivity)
@@ -281,26 +275,58 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 	return out
 }
 
-func windowDisplayReport(tag string, w LimitWindow, percent core.LimitPercent, nowMs int64) WindowDisplayReport {
-	rem := remainingOf(w.UsedPercentage)
-	out := WindowDisplayReport{
-		Tag:              tag,
+func windowReport(w *LimitWindow, percent core.LimitPercent, nowMs int64) WindowReport {
+	view := viewWindow(w, percent, nowMs)
+	out := WindowReport{
+		ID: w.ID, Scope: w.Scope,
+		Tag:              view.tag,
 		WindowMinutes:    w.WindowMinutes,
 		UsedPercent:      w.UsedPercentage,
-		RemainingPercent: rem,
-		DisplayPercent:   percent.DisplayPercent(rem),
-		BarFill:          percent.BarFill(rem) / 100,
-		Band:             bar.ToneForRemaining(float64(rem)),
+		RemainingPercent: view.remain,
+		DisplayPercent:   view.display,
+		BarFill:          view.barFill,
+		Band:             view.band,
 		ResetsAt:         w.ResetsAt,
+		ResetIn:          view.resetIn,
 	}
-	if w.ResetsAt != nil && *w.ResetsAt > 0 {
-		out.ResetIn = formatResetIn(*w.ResetsAt*1000 - nowMs)
+	switch w.Slot {
+	case SlotPrimary:
+		out.Slot = "primary"
+	case SlotSecondary:
+		out.Slot = "secondary"
+	case SlotTertiary:
+		out.Slot = "tertiary"
+	default:
+		out.Slot = "extra"
+	}
+	if w.Scope != nil {
+		out.DurationTag = quotaDuration(w)
 	}
 	if w.RunOut != nil {
-		out.RunOut = &RunOutEntry{MinutesToEmpty: w.RunOut.MinutesToEmpty, EmptyBeforeReset: w.RunOut.EmptyBeforeReset}
-		if w.RunOut.EmptyBeforeReset {
-			out.RunOut.Text = "empty in ~" + formatShortDuration(w.RunOut.MinutesToEmpty)
+		out.RunOut = &RunOutEntry{
+			MinutesToEmpty:   w.RunOut.MinutesToEmpty,
+			EmptyBeforeReset: w.RunOut.EmptyBeforeReset,
+			Text:             view.warnText,
 		}
+	}
+	return out
+}
+
+func displayGroupReports(groups []displayGroup) []ProviderDisplayGroup {
+	out := make([]ProviderDisplayGroup, 0, len(groups))
+	for _, group := range groups {
+		members := make([]ProviderDisplayMember, 0, len(group.Members))
+		for _, member := range group.Members {
+			also := member.AlsoIn
+			if also == nil {
+				also = []string{}
+			}
+			members = append(members, ProviderDisplayMember{Index: member.Index, AlsoIn: also, AlsoInIndices: member.AlsoInIndices})
+		}
+		if members == nil {
+			members = []ProviderDisplayMember{}
+		}
+		out = append(out, ProviderDisplayGroup{Family: group.Family, Label: group.Label, Members: members})
 	}
 	return out
 }
@@ -313,7 +339,14 @@ func paneActivityReport(a ProviderPaneActivity) *PaneActivityReport {
 		Panes:         make([]PaneShareEntry, 0, len(a.Panes)),
 	}
 	for _, pane := range a.Panes {
-		out.Panes = append(out.Panes, PaneShareEntry(pane))
+		entry := PaneShareEntry{
+			PaneID:       pane.PaneID,
+			Label:        pane.Label,
+			Tokens:       pane.Tokens,
+			SharePercent: pane.SharePercent,
+			ShareText:    shareText(pane.SharePercent),
+		}
+		out.Panes = append(out.Panes, entry)
 	}
 	return out
 }
@@ -327,10 +360,22 @@ func apiUsageReport(u APIProviderUsage) APIUsageReport {
 		Models:    make([]APIModelEntry, 0, len(u.Models)),
 	}
 	for _, w := range u.Windows {
-		out.Windows = append(out.Windows, APIWindowEntry{WindowMinutes: w.WindowMinutes, Tag: minutesTag(w.WindowMinutes), Tokens: w.Tokens, CostUSD: w.CostUSD})
+		out.Windows = append(out.Windows, APIWindowEntry{
+			WindowMinutes: w.WindowMinutes,
+			Tag:           minutesTag(w.WindowMinutes),
+			Tokens:        w.Tokens,
+			CostUSD:       w.CostUSD,
+			TokensText:    formatCompactTokens(w.Tokens),
+			CostText:      costText(u.HasCost, w.CostUSD),
+		})
 	}
 	for _, m := range u.Models {
-		out.Models = append(out.Models, APIModelEntry(m))
+		out.Models = append(out.Models, APIModelEntry{
+			ModelID:    m.ModelID,
+			Tokens:     m.Tokens,
+			CostUSD:    m.CostUSD,
+			TokensText: formatCompactTokens(m.Tokens),
+		})
 	}
 	if u.PaneActivity != nil {
 		out.PaneActivity = paneActivityReport(*u.PaneActivity)

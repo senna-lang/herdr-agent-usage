@@ -70,11 +70,11 @@ func TestBorrowWindowsReadsSeededOMPUsageHistory(t *testing.T) {
 		if got == nil {
 			t.Fatal("BorrowWindows(account-1) = nil, want borrowed limits")
 		}
-		if got.Primary == nil {
+		if got.Window(slotPrimary) == nil {
 			t.Fatal("Primary = nil, want the anthropic:5h window")
 		}
-		if got.Primary.UsedPercentage != 25 {
-			t.Errorf("Primary.UsedPercentage = %v, want 25", got.Primary.UsedPercentage)
+		if got.Window(slotPrimary).UsedPercentage != 25 {
+			t.Errorf("Primary.UsedPercentage = %v, want 25", got.Window(slotPrimary).UsedPercentage)
 		}
 		if got.Source != "omp usage_history" {
 			t.Errorf("Source = %q, want %q", got.Source, "omp usage_history")

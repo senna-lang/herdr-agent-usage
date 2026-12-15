@@ -9,23 +9,6 @@ package limits
 
 import "testing"
 
-func TestCodexProviderFromLines_ReadsSessionMeta(t *testing.T) {
-	lines := []string{
-		`{"type":"session_meta","payload":{"session_id":"x","model_provider":"ollama-launch"}}`,
-		`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":10}}}}`,
-	}
-	if got := CodexProviderFromLines(lines); got != "ollama-launch" {
-		t.Fatalf("got %q want %q", got, "ollama-launch")
-	}
-}
-
-func TestCodexProviderFromLines_EmptyWithoutSessionMeta(t *testing.T) {
-	lines := []string{`{"type":"event_msg","payload":{"type":"token_count"}}`, "", "junk"}
-	if got := CodexProviderFromLines(lines); got != "" {
-		t.Fatalf("got %q want empty", got)
-	}
-}
-
 func TestCodexUsageRowsFromLines_EmitsDeltasNotCumulativeTotals(t *testing.T) {
 	// total_token_usage is cumulative per session; summing the raw totals
 	// (100+250+400) would report 750 instead of the true 400.

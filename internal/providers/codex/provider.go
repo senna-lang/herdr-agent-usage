@@ -10,16 +10,17 @@ package codex
 import (
 	"path/filepath"
 	"regexp"
+	"strconv"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 )
 
 // Provider is the Codex UsageProvider.
-var Provider = provider.FuncOpenTranscriptProvider{
+var Provider = paneProfileProvider{provider.FuncOpenTranscriptProvider{
 	FuncProvider:       provider.FuncProvider{ID: "codex", Func: resolveCodexUsage},
 	OpenTranscriptFunc: resolveOpenTranscriptUsage,
-}
+}}
 
 var openRolloutPath = regexp.MustCompile(`/(sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}|archived_sessions)/rollout-([^/]*-)?[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}\.jsonl$`)
 
@@ -44,3 +45,24 @@ func toContextUsage(usage *TokenUsage) *core.ContextUsage {
 		Cache:         usage.Cache,
 	}
 }
+
+// The wire ordinals can change when a weekly window becomes the only one.
+// A measured period identifies its meter independently of the current slot.
+func (paneProfileProvider) DescribeLimitWindow(id string, observedMinutes int) (provider.LimitWindowDescriptor, bool) {
+	var d provider.LimitWindowDescriptor
+	switch id {
+	case "openai-codex:primary":
+		d.Slot = provider.LimitWindowPrimary
+	case "openai-codex:secondary":
+		d.Slot = provider.LimitWindowSecondary
+	default:
+		return d, false
+	}
+	if observedMinutes > 0 {
+		d.WindowMinutes = observedMinutes
+		d.ID = "codex:" + strconv.Itoa(observedMinutes) + "m"
+	}
+	return d, true
+}
+
+var _ provider.LimitWindowDescriber = Provider

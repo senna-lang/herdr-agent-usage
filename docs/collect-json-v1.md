@@ -17,14 +17,49 @@ usagebar collect --format v1 [--all] [--quotas-only] [--panes JSON|-]
   all configured profiles in each allowed family. It does not filter
   pay-as-you-go usage. Omit the key to allow all quota families; an empty or
   invalid list yields no quota providers. `--all` skips only open-pane
-  filtering; it does not override this allowlist.
+  subscription filtering; it still respects this allowlist and `inUse`.
 - `--quotas-only` skips pane shares, pay-as-you-go blocks and cache warnings.
+  The quota-family allowlist does not filter pay-as-you-go.
 - Without `--format` the command prints the older, unversioned debug shape.
 - `--format` and `--panes` require non-empty values. Missing values and
   `--panes null` (including stdin `null`) exit 2 with no JSON output; use `[]`
   for an empty pane list. Pane validation also runs when notifications are off.
 
-Adding fields is compatible. Renaming or removing one bumps `version`.
+Adding fields is compatible and does not bump `version`. Renaming or removing
+one does. `displayGroups`, including `[]`, is the authoritative collected
+ordered and folded subscription list. It omits raw `inUse: false` rows. Hosts
+draw that list in the given order and use each member `index` into `providers`;
+they do not regroup or use `providers` as display rows. Raw `providers` stays
+in the contract. Older v1 may omit `displayGroups`; Desktop then uses its
+legacy grouping. `label` is the family display name even when the group has
+one profile. `alsoIn` remains compatibility profile labels and may omit blank
+labels. Optional `alsoInIndices` lists ordered zero-based indexes into the
+original `providers` for folded aliases, and is omitted when there are no
+aliases. With those indexes, resolve the raw rows and use `profileLabel`,
+`accountLabel`, or `label` as available. Keep the primary member's pane share
+unchanged and show each folded profile's own share separately, with its
+original denominator; do not sum or rebase. Reports without the indexes stay
+as before. `paneActivity.panes[].shareText` (subscription
+and API) is the share as a number string without `%`, for example `33.3`.
+`apiUsage[].windows[]` adds `tokensText` (lowercase `k`, for example `332k`)
+and `costText` (includes `$`, or `""` when `hasCost` is false).
+`apiUsage[].models[]` adds `tokensText`. Raw counts and costs stay. Older v1
+binaries omit the new fields.
+
+Each account has one `windows` list in provider order: primary, secondary,
+tertiary, then any number of extras. Absent windows are omitted. `slot` is a
+compatibility position, not a duration or identifier. Optional `id` identifies
+one meter within the account. `scope`, when present, names a resource pool;
+its `id` can be empty when the source supplies only a display label.
+
+`tag` is ready to print (for example `Fable 7d`). Compact views and older
+clients can keep using it. In a full view, group windows with the same
+nonempty `scope.id` **within one account**, in first-seen order. For a group
+of two or more, show `scope.label` once and each `durationTag` beneath it in
+provider order. A missing duration under a heading is `—`. Otherwise show
+`tag` inline, including for older v1 reports without scope data. Do not infer
+identity or period from a label. `windowMinutes` can be null; a scoped window
+without a known duration uses just its scope name as `tag`.
 
 ```jsonc
 {
@@ -58,8 +93,11 @@ Adding fields is compatible. Renaming or removing one bumps `version`.
     "staleMinutes": null,            // set with status "stale"
     "action": "",                    // e.g. "grok login" with status "needs-login"
     "windows": [{
-      "slot": "primary",             // primary | secondary | tertiary
-      "tag": "5h",                   // 5h | 24h | 7d | 30d | <n>m
+      "slot": "primary",             // primary | secondary | tertiary | extra
+      "id": "pool-a:session",         // optional, stable within the account
+      "scope": { "id": "pool-a", "label": "Pool A" }, // optional
+      "durationTag": "5h",           // optional, duration alone for grouped rows
+      "tag": "Pool A 5h",            // complete display text
       "windowMinutes": 300,
       "usedPercentage": 38,
       "remainingPercent": 62,
@@ -72,13 +110,23 @@ Adding fields is compatible. Renaming or removing one bumps `version`.
     }],
     "paneActivity": {                // null with --quotas-only or no activity
       "windowMinutes": 300, "tag": "5h", "totalTokens": 1234,
-      "panes": [{ "paneId": "p1", "label": "api", "tokens": 876, "sharePercent": 71 }]
+      "panes": [{ "paneId": "p1", "label": "api", "tokens": 876, "sharePercent": 71, "shareText": "71" }]
     }
+  }],
+  "displayGroups": [{            // supplied order; index into providers
+    "family": "claude",
+    "label": "Claude",           // family display name, including a lone profile
+    "members": [{ "index": 0 }]
+    // When aliases exist, add "alsoIn" (non-blank labels) and
+    // "alsoInIndices" (ordered indexes into this providers array). Omit both otherwise.
   }],
   "apiUsage": [{
     "backendId": "deepseek", "label": "DeepSeek", "hasCost": true,
-    "windows": [{ "windowMinutes": 1440, "tag": "24h", "tokens": 332000, "costUsd": 0.02 }],
-    "models": [{ "modelId": "deepseek-chat", "tokens": 332000, "costUsd": 0.02 }],
+    "windows": [{
+      "windowMinutes": 1440, "tag": "24h", "tokens": 332000, "tokensText": "332k",
+      "costUsd": 0.02, "costText": "$0.02"
+    }],
+    "models": [{ "modelId": "deepseek-chat", "tokens": 332000, "tokensText": "332k", "costUsd": 0.02 }],
     "paneActivity": null
   }],
   "lowCachePanes": [{ "label": "Task A", "hitPercent": 35 }],
@@ -114,26 +162,6 @@ alone is not evidence that an input file changed: compare that exact file's
 contents before collecting. `watchDirs` contains input-only rollout trees, not
 the plugin's writable cache folders. Hidden panels defer watch-driven work to
 their normal hidden cadence.
-
-## Named quota windows
-
-A provider can supply an optional `namedWindows` array with its complete set
-of reported windows in display order. Use it when present and fall back to
-`windows` otherwise. Each row has a stable provider-specific `id` and a
-display `group`. It uses the same duration `tag`, usage, reset, and forecast
-fields as a row in `windows`, with `id` instead of `slot`.
-
-Antigravity reports the following rows when available.
-
-| `id` | `group` | `tag` | `windowMinutes` |
-| --- | --- | --- | --- |
-| `gemini-5h` | Gemini | `5h` | 300 |
-| `gemini-weekly` | Gemini | `7d` | 10080 |
-| `3p-5h` | Third-party | `5h` | 300 |
-| `3p-weekly` | Third-party | `7d` | 10080 |
-
-For existing consumers, the Antigravity `windows` array retains the Gemini
-and third-party weekly rows in the primary and secondary slots.
 
 ## `usagebar notify --json [--panes JSON|-]`
 

@@ -43,8 +43,8 @@ func OpenPrivateExclusive(path string) (*os.File, error) {
 }
 
 // OpenPrivateLock opens a persistent lock file, creating it owner-only when
-// it is missing. The file is never truncated or replaced when it already
-// exists.
+// it is missing. An existing file is never truncated or replaced, and a
+// symbolic link in the final path component is not followed.
 func OpenPrivateLock(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_CREATE|os.O_RDWR, PrivateFileMode)
+	return os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, PrivateFileMode)
 }

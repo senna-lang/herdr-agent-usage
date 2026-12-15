@@ -3,8 +3,8 @@
 test:
 	go test ./...
 
-.PHONY: verify-rate-limit-toast toast-scenarios toast-invariants toast-traces toast-replay
-verify-rate-limit-toast: toast-scenarios toast-invariants toast-traces toast-replay
+.PHONY: verify-rate-limit-toast toast-scenarios toast-invariants toast-replay toast-mbt
+verify-rate-limit-toast: toast-scenarios toast-invariants toast-mbt
 
 toast-scenarios:
 	@set -e; for suite in quint-specs/rate_limit_toast_test.qnt quint-specs/rate_limit_toast_save_first_test.qnt; do \
@@ -16,19 +16,39 @@ toast-invariants:
 	quint verify quint-specs/rate_limit_toast_save_first.qnt --backend tlc \
 		--invariants atMostOneToast noToastWithoutSave --verbosity 3 </dev/null
 
-toast-traces:
-	@set -eu; \
-	dir=$$(mktemp -d "$${TMPDIR:-/tmp}/toast-traces.XXXXXX"); \
-	echo "Generated traces: $$dir"; \
-	set -- --backend rust --n-threads 1 --seed 0x157 --max-samples 256 --max-steps 8 --n-traces 256 --mbt; \
-	quint run quint-specs/rate_limit_toast_save_first.qnt "$$@" --out-itf "$$dir/trace_{seq}.itf.json" --verbosity 1; \
-	jq -es --arg generator "Quint $$(quint --version) $$*" \
-		--slurpfile fixture internal/ratelimit/testdata/quint_save_first_traces.json \
-		-f quint-specs/check_save_first_replay.jq "$$dir"/trace_*.itf.json; \
-	rm -r "$$dir"
-
 toast-replay:
 	go test ./internal/ratelimit -run '^TestQuintSaveFirstReplay$$' -count=1
+
+# Kit can replay an unchecked regression and still exit 0.
+define run-mbt
+	@set -eu; \
+	log=$$(mktemp "$${TMPDIR:-/tmp}/$(1)-mbt.XXXXXX"); \
+	trap 'rm -f "$$log"' EXIT; \
+	status=0; \
+	npx --yes quint-mbt-kit@0.2.1 run $(1) --require-completion $(2) -- \
+		$(3) >"$$log" 2>&1 || status=$$?; \
+	cat "$$log"; \
+	test "$$status" -eq 0 || exit "$$status"; \
+	awk '/^[0-9]+ of [0-9]+ regression traces still fit the model$$/ { checked = ($$1 == $$3 && $$3 > 0) } \
+		END { if (!checked) { print "Expected Quint to recheck every saved trace." > "/dev/stderr"; exit 1 } }' "$$log"
+endef
+
+toast-mbt:
+	$(call run-mbt,rate-limit-toast,$(TOAST_MBT_ARGS),go test ./internal/ratelimit -run '^TestQuintSaveFirstKitReplay$$' -count=1)
+
+.PHONY: verify-update-check update-check-scenarios update-check-invariants update-check-mbt
+verify-update-check: update-check-scenarios update-check-invariants update-check-mbt
+
+update-check-scenarios:
+	quint typecheck quint-specs/update_check_test.qnt
+	quint test quint-specs/update_check_test.qnt --backend typescript
+
+update-check-invariants:
+	quint verify quint-specs/update_check.qnt --backend tlc \
+		--invariants noOverlappingFetches noFetchDuringCooldown --verbosity 3 </dev/null
+
+update-check-mbt:
+	$(call run-mbt,update-check,$(UPDATE_CHECK_MBT_ARGS),go test ./internal/updatecheck -run '^TestQuintUpdateCheckKitReplay$$' -count=1)
 
 # --build always compiles from source and fails hard, so a broken tree is
 # reported rather than papered over with a prebuilt release download. The

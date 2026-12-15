@@ -9,13 +9,29 @@
  */
 package limits
 
-import "github.com/senna-lang/herdr-agent-usage/internal/limitscore"
+import (
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
+)
 
 type RunOutEstimate = limitscore.RunOutEstimate
 
 type LimitWindow = limitscore.LimitWindow
+type LimitScope = limitscore.LimitScope
 
-type NamedLimitWindow = limitscore.NamedLimitWindow
+const (
+	SlotPrimary   = provider.LimitWindowPrimary
+	SlotSecondary = provider.LimitWindowSecondary
+	SlotTertiary  = provider.LimitWindowTertiary
+)
+
+// identifiedWindow stamps an adapter-owned reading before normalization.
+func identifiedWindow(w *LimitWindow, id string) *LimitWindow {
+	if w != nil {
+		w.ID = id
+	}
+	return w
+}
 
 type ProviderLimits = limitscore.ProviderLimits
 

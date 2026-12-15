@@ -363,6 +363,34 @@ func TestResolvePluginConfigDir_Precedence(t *testing.T) {
 	}
 }
 
+func TestResolvePluginConfigDir_Windows(t *testing.T) {
+	withBridgeOS(t, "windows")
+	appdata := `C:\Users\me\AppData\Roaming`
+	explicit := `D:\plugin-config`
+	if got := ResolvePluginConfigDir(map[string]string{
+		"HERDR_PLUGIN_CONFIG_DIR": explicit,
+		"HERDR_CONFIG":            `D:\legacy.toml`,
+		"HERDR_CONFIG_PATH":       `D:\custom.toml`,
+		"XDG_CONFIG_HOME":         `D:\xdg`,
+		"APPDATA":                 appdata,
+	}); got != explicit {
+		t.Fatalf("explicit plugin dir: got %q", got)
+	}
+	if got := ResolvePluginConfigDir(map[string]string{
+		"HERDR_CONFIG_PATH": `D:\custom.toml`,
+		"XDG_CONFIG_HOME":   `D:\xdg`,
+		"APPDATA":           appdata,
+	}); got != filepath.Join(`D:\xdg`, "herdr", "plugins", "config", "usagebar") {
+		t.Fatalf("custom herdr config file moved plugin dir: %q", got)
+	}
+	if got := ResolvePluginConfigDir(map[string]string{
+		"APPDATA":           appdata,
+		"HERDR_CONFIG_PATH": `D:\custom.toml`,
+	}); got != filepath.Join(appdata, "herdr", "plugins", "config", "usagebar") {
+		t.Fatalf("APPDATA default: got %q", got)
+	}
+}
+
 func TestLoadPluginConfig_ReadsConfigFile(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(PluginConfigPath(dir), []byte("[notify]\nremaining_thresholds = [30, 10]\n"), 0o644); err != nil {
@@ -411,5 +439,22 @@ func TestParsePluginConfigTOML_CodexShowEmail(t *testing.T) {
 	cfg := ParsePluginConfigTOML("[codex]\nshow_email = true\n\n[[codex.profiles]]\nid = \"dev\"\ncodex_home = \"~/.codex-dev\"\n")
 	if !cfg.CodexShowEmail || len(cfg.CodexProfiles) != 1 {
 		t.Fatalf("show_email with profiles: %+v", cfg)
+	}
+}
+
+func TestParsePluginConfigTOML_ClaudeShowModelLimits(t *testing.T) {
+	if ParsePluginConfigTOML("").ClaudeShowModelLimits {
+		t.Fatal("show_model_limits must default to false")
+	}
+	if !ParsePluginConfigTOML("[claude]\nshow_model_limits = true").ClaudeShowModelLimits {
+		t.Fatal("[claude] show_model_limits = true not applied")
+	}
+	if ParsePluginConfigTOML("[claude]\nshow_model_limits = false").ClaudeShowModelLimits {
+		t.Fatal("[claude] show_model_limits = false not applied")
+	}
+	// It sits beside the profiles array without disturbing it.
+	cfg := ParsePluginConfigTOML("[claude]\nshow_model_limits = true\n\n[[claude.profiles]]\nid = \"work\"\nconfig_dir = \"~/.claude-work\"\n")
+	if !cfg.ClaudeShowModelLimits || len(cfg.ClaudeProfiles) != 1 {
+		t.Fatalf("show_model_limits with profiles: %+v", cfg)
 	}
 }

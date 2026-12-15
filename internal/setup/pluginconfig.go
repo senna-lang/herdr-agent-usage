@@ -54,6 +54,10 @@ type PluginConfig struct {
 	// ClaudeProfiles are the configured [[claude.profiles]] entries (unresolved).
 	// Empty means the single implicit "claude" profile is synthesized downstream.
 	ClaudeProfiles []claude.ProfileSpec
+	// ClaudeShowModelLimits opts into showing model-scoped weekly quota buckets
+	// (e.g. Fable 7d, Opus 7d, Sonnet 7d) fetched from Anthropic's
+	// /api/oauth/usage endpoint using Claude Code's .credentials.json.
+	ClaudeShowModelLimits bool
 	// CodexProfiles are the configured [[codex.profiles]] entries (unresolved).
 	// Empty means the single implicit "codex" profile is synthesized downstream.
 	CodexProfiles []codex.ProfileSpec
@@ -149,7 +153,8 @@ type pluginConfigWire struct {
 		Providers any `toml:"providers"`
 	} `toml:"ui"`
 	Claude struct {
-		Profiles []profileWire `toml:"profiles"`
+		ShowModelLimits *bool         `toml:"show_model_limits"`
+		Profiles        []profileWire `toml:"profiles"`
 	} `toml:"claude"`
 	Codex struct {
 		ShowEmail *bool              `toml:"show_email"`
@@ -189,17 +194,16 @@ type openCodeProfileWire struct {
 	DataDir string `toml:"data_dir"`
 }
 
-// ResolvePluginConfigDir resolves the config directory.
-// HERDR_PLUGIN_CONFIG_DIR → else ~/.config/herdr/plugins/config/usagebar
+// ResolvePluginConfigDir resolves the plugin config directory.
+// HERDR_PLUGIN_CONFIG_DIR wins. Otherwise the directory is
+// <Herdr config dir>/plugins/config/usagebar, the same place Herdr's
+// plugin_config_dir("usagebar") uses. HERDR_CONFIG and HERDR_CONFIG_PATH
+// name the Herdr config file only; they do not move this directory.
 func ResolvePluginConfigDir(env map[string]string) string {
 	if fromEnv := env["HERDR_PLUGIN_CONFIG_DIR"]; fromEnv != "" {
 		return fromEnv
 	}
-	if xdg := env["XDG_CONFIG_HOME"]; xdg != "" {
-		return filepath.Join(xdg, "herdr", "plugins", "config", "usagebar")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "herdr", "plugins", "config", "usagebar")
+	return filepath.Join(herdrConfigDir(env), "plugins", "config", "usagebar")
 }
 
 // PluginConfigPath is config.toml under the plugin config dir.
@@ -264,6 +268,12 @@ func DefaultPluginConfigTOML(config PluginConfig) string {
 		"# id = \"claude-secondary\"",
 		"# label = \"Claude (secondary)\"",
 		"# config_dir = \"~/.claude-secondary\"",
+		"",
+		"# Show Claude model-scoped weekly limits (e.g. Fable 7d, Opus 7d, Sonnet 7d).",
+		"# Off by default. Queries Anthropic's /api/oauth/usage using Claude Code's",
+		"# .credentials.json (cached locally for 3m).",
+		"# [claude]",
+		"# show_model_limits = true",
 		"",
 		"# Multi-account Codex: uncomment and add one block per CODEX_HOME.",
 		"# Absence of any profile keeps the single default account at ~/.codex.",
@@ -352,6 +362,9 @@ func ParsePluginConfigTOML(raw string) PluginConfig {
 	}
 	if wire.UI.CacheDisplay != nil {
 		cfg.CacheDisplay = *wire.UI.CacheDisplay
+	}
+	if wire.Claude.ShowModelLimits != nil {
+		cfg.ClaudeShowModelLimits = *wire.Claude.ShowModelLimits
 	}
 	if wire.Codex.ShowEmail != nil {
 		cfg.CodexShowEmail = *wire.Codex.ShowEmail

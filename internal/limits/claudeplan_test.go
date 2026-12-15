@@ -53,8 +53,8 @@ func TestCollectClaudeLimits_ProvenStatusLineKeepsLoginPlan(t *testing.T) {
 			review141WriteJSON(t, cachePath, review141ProvenanceCache(email, org, 15, review141Now-60_000))
 
 			got := CollectClaudeLimits(review141Now, CollectClaudeLimitsOptions{StatusLineCachePath: cachePath, ClaudeJSONPath: jsonPath})
-			if got.Primary == nil || got.Primary.UsedPercentage != 15 || got.Source != "claude statusLine cache" {
-				t.Fatalf("Primary = %+v, Source = %q, want the fresher statusLine 15%%", got.Primary, got.Source)
+			if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 15 || got.Source != "claude statusLine cache" {
+				t.Fatalf("Primary = %+v, Source = %q, want the fresher statusLine 15%%", got.Window(SlotPrimary), got.Source)
 			}
 			if got.Account == "" {
 				t.Fatal("a matching statusLine reading must carry the sharing key")
@@ -80,8 +80,8 @@ func TestCollectClaudeLimits_UntaggedStatusLineGetsNoPlan(t *testing.T) {
 	review141WriteJSON(t, cachePath, review141ProvenanceCache("", "", 15, review141Now-60_000))
 
 	got := CollectClaudeLimits(review141Now, CollectClaudeLimitsOptions{StatusLineCachePath: cachePath, ClaudeJSONPath: jsonPath})
-	if got.Primary == nil || got.Primary.UsedPercentage != 15 {
-		t.Fatalf("Primary = %+v, want the fresher statusLine 15%%", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 15 {
+		t.Fatalf("Primary = %+v, want the fresher statusLine 15%%", got.Window(SlotPrimary))
 	}
 	if got.PlanType != nil {
 		t.Fatalf("PlanType = %q, want none for an unproven reading", *got.PlanType)
@@ -102,8 +102,8 @@ func TestCollectClaudeLimits_OldOrganizationStatusLineFallsBackToNative(t *testi
 	review141WriteJSON(t, cachePath, review141ProvenanceCache(email, oldOrg, 15, review141Now-60_000))
 
 	got := CollectClaudeLimits(review141Now, CollectClaudeLimitsOptions{StatusLineCachePath: cachePath, ClaudeJSONPath: jsonPath})
-	if got.Primary == nil || got.Primary.UsedPercentage != 40 || got.Source != "claude.json cachedUsageUtilization" {
-		t.Fatalf("Primary = %+v, Source = %q, want the native 40%%", got.Primary, got.Source)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 40 || got.Source != "claude.json cachedUsageUtilization" {
+		t.Fatalf("Primary = %+v, Source = %q, want the native 40%%", got.Window(SlotPrimary), got.Source)
 	}
 	if got.Account != "" {
 		t.Fatal("a native reading must not carry the sharing key")

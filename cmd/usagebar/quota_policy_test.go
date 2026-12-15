@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/antigravity"
+	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
 )
 
 func writeQuotaFixture(t *testing.T, path, content string) {
@@ -283,11 +285,43 @@ func TestClaudeStatusLineQuotaDisabledPreservesPromptCache(t *testing.T) {
 		t.Fatal("disabled quota payload created a cache without prompt_cache")
 	}
 
-	// A TTL-only write must not refresh or reattribute an existing quota window.
-	writeQuotaFixture(t, cachePath, `{"fetchedAtMs":123,"fiveHour":{"usedPercentage":25},"accountEmail":"previous@example.test","organizationUuid":"previous-org"}`)
+	// An observation plus a TTL-only write must not refresh or reattribute quotas.
+	fiveReset := now.Add(2 * time.Hour).Unix()
+	sevenReset := now.Add(24 * time.Hour).Unix()
+	wantQuota := limits.ClaudeLimitsCacheFile{
+		FetchedAtMs:      123,
+		FiveHour:         &limits.LimitWindow{UsedPercentage: 25, ResetsAt: &fiveReset},
+		SevenDay:         &limits.LimitWindow{UsedPercentage: 40, ResetsAt: &sevenReset},
+		AccountEmail:     "previous@example.test",
+		OrganizationUUID: "previous-org",
+	}
+	seed, err := json.Marshal(wantQuota)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeQuotaFixture(t, cachePath, string(seed))
+
+	const (
+		sessionID = "11111111-2222-4333-8444-555555555555"
+		window    = 200_000
+	)
+	projects := filepath.Join(root, "home", ".claude", "projects")
+	writeQuotaFixture(t, filepath.Join(projects, "repo", sessionID+".jsonl"),
+		fmt.Sprintf(`{"type":"assistant","sessionId":%q,"timestamp":%q,"message":{"model":"claude-opus-5","usage":{"input_tokens":1000}}}`+"\n",
+			sessionID, now.UTC().Format(time.RFC3339Nano)))
 	expiry := now.Add(time.Minute).Unix()
-	invoke(fmt.Sprintf(`{%s,"prompt_cache":{"expires_at":%d}}`, windows, expiry))
-	readCache := func() limits.ClaudeLimitsCacheFile {
+	invoke(fmt.Sprintf(`{%s,"session_id":%q,"context_window":{"context_window_size":%d},"prompt_cache":{"expires_at":%d}}`, windows, sessionID, window, expiry))
+
+	transcript := claude.ResolveUsageForSessionIn(projects, sessionID)
+	if transcript == nil {
+		t.Fatal("Claude transcript was not resolved")
+	}
+	if got := claude.ToContextUsage(*transcript); got.WindowTokens == nil {
+		t.Errorf("resolved Claude context window is absent, want %d", window)
+	} else if *got.WindowTokens != window {
+		t.Errorf("resolved Claude context window = %d, want observed %d", *got.WindowTokens, window)
+	}
+	readExpiry := func() *int64 {
 		t.Helper()
 		raw, err := os.ReadFile(cachePath)
 		if err != nil {
@@ -297,16 +331,18 @@ func TestClaudeStatusLineQuotaDisabledPreservesPromptCache(t *testing.T) {
 		if err := json.Unmarshal(raw, &cache); err != nil {
 			t.Fatal(err)
 		}
-		if cache.FetchedAtMs != 123 || cache.FiveHour == nil || cache.FiveHour.UsedPercentage != 25 || cache.AccountEmail != "previous@example.test" || cache.OrganizationUUID != "previous-org" {
+		expiry := cache.PromptCacheExpiresAt
+		cache.PromptCacheExpiresAt = nil
+		if !reflect.DeepEqual(cache, wantQuota) {
 			t.Fatalf("disabled quota changed cached windows or provenance: %s", raw)
 		}
-		return cache
+		return expiry
 	}
-	if cache := readCache(); cache.PromptCacheExpiresAt == nil || *cache.PromptCacheExpiresAt != expiry {
+	if got := readExpiry(); got == nil || *got != expiry {
 		t.Fatal("prompt-cache TTL was not updated")
 	}
 	invoke(`{"prompt_cache":{"expires_at":null}}`)
-	if cache := readCache(); cache.PromptCacheExpiresAt != nil {
+	if got := readExpiry(); got != nil {
 		t.Fatal("cold prompt cache did not clear the previous TTL")
 	}
 }
@@ -345,7 +381,6 @@ func TestCollectAntigravityIdentityV1(t *testing.T) {
 	now := time.Now()
 	const newestEmail = "newest@example.com"
 	newestReset := now.Add(48 * time.Hour)
-	shortReset := now.Add(2 * time.Hour)
 	// Write the older observation last so write order isn't recency.
 	for _, snap := range []antigravity.Snapshot{
 		{
@@ -353,10 +388,7 @@ func TestCollectAntigravityIdentityV1(t *testing.T) {
 			Email:       newestEmail,
 			UpdatedAtMs: now.Add(-time.Minute).UnixMilli(),
 			Quota: map[string]antigravity.QuotaWindow{
-				"gemini-5h":     {RemainingFraction: 0.5, ResetTime: shortReset.UTC().Format(time.RFC3339)},
 				"gemini-weekly": {RemainingFraction: 0.25, ResetTime: newestReset.UTC().Format(time.RFC3339)},
-				"3p-5h":         {RemainingFraction: 0.75, ResetTime: shortReset.UTC().Format(time.RFC3339)},
-				"3p-weekly":     {RemainingFraction: 1, ResetTime: newestReset.UTC().Format(time.RFC3339)},
 			},
 		},
 		{
@@ -379,31 +411,60 @@ func TestCollectAntigravityIdentityV1(t *testing.T) {
 		t.Fatalf("want only the Antigravity provider: %s", got.stdout)
 	}
 	p := report.Providers[0]
-	if p.Identity != newestEmail || len(p.NamedWindows) != 4 {
-		t.Fatalf("want the newest Antigravity identity and all observed windows: %s", got.stdout)
-	}
-	for i, want := range []struct {
-		id, group, tag string
-		minutes, used  int
-		reset          int64
-	}{
-		{"gemini-5h", "Gemini", "5h", 300, 50, shortReset.Unix()},
-		{"gemini-weekly", "Gemini", "7d", 10080, 75, newestReset.Unix()},
-		{"3p-5h", "Third-party", "5h", 300, 25, shortReset.Unix()},
-		{"3p-weekly", "Third-party", "7d", 10080, 0, newestReset.Unix()},
-	} {
-		w := p.NamedWindows[i]
-		if w.ID != want.id || w.Group != want.group || w.Tag != want.tag || w.UsedPercent != float64(want.used) ||
-			w.WindowMinutes == nil || *w.WindowMinutes != want.minutes || w.ResetsAt == nil || *w.ResetsAt != want.reset {
-			t.Errorf("named window %d = %+v, want %+v", i, w, want)
-		}
-	}
-	if len(p.Windows) != 2 ||
-		p.Windows[0].Slot != "primary" || p.Windows[0].Tag != "7d" || p.Windows[0].UsedPercent != 75 ||
-		p.Windows[1].Slot != "secondary" || p.Windows[1].Tag != "7d" || p.Windows[1].UsedPercent != 0 {
-		t.Fatalf("want the original weekly windows in slot order: %+v", p.Windows)
+	if p.Identity != newestEmail || len(p.Windows) != 1 || p.Windows[0].UsedPercent != 75 ||
+		p.Windows[0].ResetsAt == nil || *p.Windows[0].ResetsAt != newestReset.Unix() {
+		t.Fatalf("want the newest Antigravity identity and weekly usage together: %s", got.stdout)
 	}
 	if p.Account != "" || p.SameAccountAs != "" {
 		t.Fatalf("want a display identity without an account join key: %s", got.stdout)
+	}
+}
+
+func TestCollectAntigravityScopedWindowsV1(t *testing.T) {
+	root := review141Sandbox(t, false)
+	writeQuotaConfig(t, root, `["agy"]`)
+	stdin := `{
+        "conversation_id": "11111111-2222-4333-8444-555555555555",
+        "context_window": {"total_input_tokens": 900},
+        "quota": {
+            "3p-5h": {"remaining_fraction": 0, "reset_time": "2030-01-01T03:00:00Z"},
+            "gemini-5h": {"remaining_fraction": 0.5, "reset_time": "2030-01-01T02:00:00Z"},
+            "3p-weekly": {"remaining_fraction": 1, "reset_time": "2030-01-06T00:00:00Z"},
+            "gemini-weekly": {"remaining_fraction": 0.75, "reset_time": "2030-01-05T00:00:00Z"},
+            "unknown": {"remaining_fraction": 0.25}
+        }
+    }`
+	if got := review141Run(t, root, &stdin, "antigravity-statusline"); got.code != 0 {
+		t.Fatalf("record statusLine: %+v", got)
+	}
+	result := review141Run(t, root, nil, "collect", "--format", "v1", "--all", "--quotas-only", "--panes", "[]")
+	report := readQuotaCollectReport(t, result)
+	if len(report.Providers) != 1 || report.Providers[0].ProviderID != "agy" {
+		t.Fatalf("expected one Antigravity account: %s", result.stdout)
+	}
+	windows := report.Providers[0].Windows
+	want := []struct {
+		id, slot, pool, label, duration string
+		minutes                         int
+		used                            float64
+		reset                           string
+	}{
+		{"gemini-weekly", "primary", "gemini", "Gemini", "7d", 10080, 25, "2030-01-05T00:00:00Z"},
+		{"3p-weekly", "secondary", "3p", "Third-party", "7d", 10080, 0, "2030-01-06T00:00:00Z"},
+		{"gemini-5h", "extra", "gemini", "Gemini", "5h", 300, 50, "2030-01-01T02:00:00Z"},
+		{"3p-5h", "extra", "3p", "Third-party", "5h", 300, 100, "2030-01-01T03:00:00Z"},
+	}
+	if len(windows) != len(want) {
+		t.Fatalf("unexpected windows: %s", result.stdout)
+	}
+	for i, expected := range want {
+		w := windows[i]
+		if w.ID != expected.id || w.Slot != expected.slot || w.Scope == nil ||
+			w.Scope.ID != expected.pool || w.Scope.Label != expected.label ||
+			w.DurationTag != expected.duration || w.Tag != expected.label+" "+expected.duration ||
+			w.WindowMinutes == nil || *w.WindowMinutes != expected.minutes || w.UsedPercent != expected.used ||
+			w.ResetsAt == nil || time.Unix(*w.ResetsAt, 0).UTC().Format(time.RFC3339) != expected.reset {
+			t.Errorf("window %d: got %+v (scope %+v), want %+v", i, w, w.Scope, expected)
+		}
 	}
 }

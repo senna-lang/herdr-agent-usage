@@ -67,21 +67,6 @@ func ResolveUsageIn(dataDir, sessionID string) *core.ContextUsage {
 	return usage
 }
 
-// LimitWindowSlot reports Devin's limit-id vocabulary in normalized form.
-// The seat-status endpoint reports exactly two windows — a rolling day and
-// a rolling week — so those are the only ids the adapter declares. No
-// harness records Devin windows on disk today, so the mapping only matters
-// if an observer ever reports them.
-func (usageProvider) LimitWindowSlot(limitID string) (provider.LimitWindowSlot, int) {
-	switch limitID {
-	case "devin:daily":
-		return provider.LimitWindowPrimary, 1440
-	case "devin:weekly":
-		return provider.LimitWindowSecondary, 10080
-	}
-	return provider.LimitWindowNone, 0
-}
-
 func nonNegative(n int) int {
 	if n > 0 {
 		return n
@@ -90,4 +75,15 @@ func nonNegative(n int) int {
 }
 
 var _ provider.UsageProvider = usageProvider{}
-var _ provider.LimitWindowSlotter = usageProvider{}
+
+func (usageProvider) DescribeLimitWindow(id string, observedMinutes int) (provider.LimitWindowDescriptor, bool) {
+	switch id {
+	case "devin:daily":
+		return provider.FixedLimitWindow(id, provider.LimitWindowPrimary, 1440, observedMinutes), true
+	case "devin:weekly":
+		return provider.FixedLimitWindow(id, provider.LimitWindowSecondary, 10080, observedMinutes), true
+	}
+	return provider.LimitWindowDescriptor{}, false
+}
+
+var _ provider.LimitWindowDescriber = Provider

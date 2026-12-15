@@ -3,7 +3,7 @@
 //
 // Data comes from the usagebar binary: `collect --format v1` for the panel
 // (docs/collect-json-v1.md). Toasts are polled by the always-shown tabs mod.
-// Collect uses the saved refresh interval while visible and polls every 60 s while hidden.
+// Collect runs every 15 s while the panel shows and every 60 s while hidden.
 // `watchFiles` are exact Claude cache files: the parent folder is watched and
 // a change counts only when that file's content changes. `watchDirs` are Codex
 // sessions trees. Paths come from local.json next to this file (written by
@@ -11,19 +11,18 @@
 // The pure data-to-display logic lives in ./model.js (tested with `node --test`).
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState } from "gpui-base";
+import { v_flex, h_flex } from "gpui-base";
 import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, theme, settings } from "herdr";
 import {
-  FAMILIES, bandColors, fillWidth, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
-  shareLine, noDataText, metaText, calloutParts, compactName, compactPlaceholder, lowCacheText, emptyStateTitle,
-  footerText, errorText, parseRefreshSeconds,
+  hostIconSpec, bandColors, fillWidth, windowTagWidth, quotaWindowRows, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
+  shareLine, accountShareLines, apiWindowParts, apiModelsText, noDataText, metaText, calloutParts, compactName, compactPlaceholder,
+  lowCacheText, emptyStateTitle, quotaPolicyTitle, footerText, errorText,
   usagebarCommand,
 } from "./model.js";
 
-const DEFAULT_REFRESH_SECONDS = 15;
-const HIDDEN_REFRESH_MS = 60_000;
+const VISIBLE_MS = 15000;
+const HIDDEN_EVERY = 4; // ticks: 60 s while hidden
 const WATCH_DEBOUNCE_MS = 3000;
-const INTERVAL_SAVED_MS = 2500;
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -46,29 +45,15 @@ function parentDir(file) {
 // The monospace face of the user's terminal, for tags and code.
 const monoFont = () => settings().font_family ?? "JetBrains Mono";
 
-function quotaTag(window) {
-  return window.group ? `${window.group} ${window.tag}` : window.tag;
-}
-
 export default class AgentUsage extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.report = null; this.error = null; this.busy = false; this.updatedAt = null;
     this.all = localStorage.getItem("filter") === "all";
     this.compact = localStorage.getItem("view") === "compact";
-    this.refreshSeconds = parseRefreshSeconds(localStorage.getItem("refresh-seconds")) ?? DEFAULT_REFRESH_SECONDS;
-    this.refreshInput = InputState.new({ value: String(this.refreshSeconds) });
-    this.editingRefreshInterval = false;
-    this.refreshInputError = false;
-    this.refreshIntervalSaved = false;
-    this.refreshInput.on("change", (_e, cx) => {
-      this.refreshInputError = false;
-      cx.notify();
-    });
-    this.refreshInput.on("submit", (_e, cx) => this.saveRefreshInterval(cx));
     this.watching = new Set(); this.watchedFiles = new Map(); this.fingerprints = new Map();
     this.lastWatchRefresh = 0; this.watchTrailing = false; this.watchDeadline = 0;
-    this.generation = 0; this.rerun = false;
+    this.generation = 0; this.rerun = false; this.tick = 0;
     this.paths = { binary: `${home()}/.local/bin/usagebar`, configDir: `${home()}/.config/agent-usage` };
     cx.spawn(async (cx) => {
       try {
@@ -77,64 +62,13 @@ export default class AgentUsage extends View {
       } catch { /* defaults */ }
       this.refresh(cx);
     });
-    this.startVisibleTimer(cx);
-    cx.timer.every(HIDDEN_REFRESH_MS, (cx) => {
-      if (!shown()) this.refresh(cx);
+    cx.timer.every(VISIBLE_MS, (cx) => {
+      this.tick += 1;
+      if (shown() || this.tick % HIDDEN_EVERY === 0) this.refresh(cx);
     });
-    // The trailing watch refresh respects the hidden cadence.
+    // No one-shot timer in the host. This tick launches a trailing watch refresh
+    // once its debounce deadline has passed, without bypassing the hidden cadence.
     cx.timer.every(WATCH_DEBOUNCE_MS, (cx) => this.pumpWatch(cx));
-  }
-
-  close() {
-    this.refreshInput.release();
-  }
-
-  startVisibleTimer(cx) {
-    this.visibleTimer?.cancel();
-    this.visibleTimer = cx.timer.every(this.refreshSeconds * 1000, (cx) => {
-      if (shown()) this.refresh(cx);
-    });
-  }
-
-  openRefreshEditor(cx) {
-    const value = String(this.refreshSeconds);
-    this.editingRefreshInterval = true;
-    this.refreshInputError = false;
-    this.refreshIntervalSaved = false;
-    this.refreshInput.set_value(value);
-    this.refreshInput.set_selected_range({ start: 0, end: value.length });
-    cx.notify();
-    cx.timer.after(0, () => {
-      if (this.editingRefreshInterval) this.refreshInput.focus();
-    });
-  }
-
-  closeRefreshEditor(cx) {
-    this.editingRefreshInterval = false;
-    this.refreshInput.blur();
-    this.handle.focus();
-    cx.notify();
-  }
-
-  saveRefreshInterval(cx) {
-    const seconds = parseRefreshSeconds(this.refreshInput.value());
-    if (seconds === null) {
-      this.refreshInputError = true;
-      cx.notify();
-      return;
-    }
-    localStorage.setItem("refresh-seconds", String(seconds));
-    if (this.refreshSeconds !== seconds) {
-      this.refreshSeconds = seconds;
-      this.startVisibleTimer(cx);
-    }
-    this.refreshIntervalSaved = true;
-    this.savedNoticeTimer?.cancel();
-    this.savedNoticeTimer = cx.timer.after(INTERVAL_SAVED_MS, (cx) => {
-      this.refreshIntervalSaved = false;
-      cx.notify();
-    });
-    this.closeRefreshEditor(cx);
   }
 
   usagebar(args) {
@@ -272,27 +206,30 @@ export default class AgentUsage extends View {
 
   render(cx) {
     const t = theme(), now = Date.now(), groups = groupAccounts(this.report);
+    const api = this.report?.apiUsage ?? [];
     const count = groups.reduce((n, g) => n + g.members.length, 0);
+    const hasRows = count > 0 || api.length > 0;
+    // Only a recognized quota-policy note, and only when PAYG is all that is shown.
+    const quotaTitle = count === 0 && api.length > 0 ? quotaPolicyTitle(this.report) : "";
     return v_flex().id("agent-usage").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)
       .text_color(t.foreground).text_size(13).track_focus(this.handle)
       .on_mouse_down("left", () => this.handle.focus())
-      .on_key_down((e, cx) => {
-        if (this.editingRefreshInterval && e.key === "escape") {
-          this.closeRefreshEditor(cx);
-          cx.stop_propagation();
-        } else if (!this.editingRefreshInterval && e.key === "r") {
-          this.refresh(cx);
-          cx.stop_propagation();
-        }
-      })
+      .on_key_down((e, cx) => { if (e.key === "r") { this.refresh(cx); cx.stop_propagation(); } })
       .child(this.header(t, count, cx))
       .when(Boolean(this.error), (el) => el.child(div().px(14).py(6).text_size(11.5).text_color(t.ansi1).border_b(1).border_color(t.border).child(this.error)))
-      .child(count === 0 ? this.empty(t) : v_flex().id("agent-usage-list").flex_1().min_h(0).overflow_y_scrollbar()
-        .when(this.compact, (el) => el.py(6).children(groups.flatMap((g) => g.members.map((p) => this.compactRow(p, g, t)))))
-        .when(!this.compact, (el) => el.children(groups.map((g, i) => this.group(g, i, t, now))))
+      .child(!hasRows ? this.empty(t) : v_flex().id("agent-usage-list").flex_1().min_h(0).overflow_y_scrollbar()
+        .when(Boolean(quotaTitle), (el) => el.child(div().px(14).py(6).text_size(11.5).text_color(t.ansi1).child(quotaTitle)))
+        .when(this.compact, (el) => el.py(6).children([
+          ...groups.flatMap((g) => g.members.map((p) => this.compactRow(p, g, t))),
+          ...api.map((a) => this.compactApi(a, t)),
+        ]))
+        .when(!this.compact, (el) => el.children([
+          ...groups.map((g, i) => this.group(g, i, t, now)),
+          ...api.map((a, i) => this.apiBlock(a, groups.length + i, t)),
+        ]))
         .when((this.report?.lowCachePanes ?? []).length > 0, (el) => el.child(div().px(14).py(8).text_size(11.5).text_color(t.ansi1)
           .child(lowCacheText(this.report)))))
-      .child(this.footer(t));
+      .child(this.footer(t, cx));
   }
 
   header(t, count, cx) {
@@ -310,15 +247,12 @@ export default class AgentUsage extends View {
   }
 
   icon(family, t, size = 16) {
-    const f = FAMILIES[family];
-    if (!f) return div().size(size).flex_none();
+    const f = hostIconSpec(family);
     return f.tint ? svg(f.icon).size(size).flex_none().text_color(t.foreground) : image(f.icon).size(size).flex_none();
   }
 
   group(g, index, t, now) {
-    const first = g.members[0], grouped = g.members.length > 1;
-    // A lone account is headed by its provider (a profile label such as
-    // "codex" is just the account's name and adds nothing on its own).
+    const first = g.members[0] ?? {}, grouped = g.members.length > 1;
     const name = groupName(g);
     const heading = h_flex().h(34).gap(9).items_center()
       .child(this.icon(g.family, t))
@@ -326,7 +260,7 @@ export default class AgentUsage extends View {
       .when(!grouped && Boolean(first.planType), (el) => el.child(div().text_color(t.muted).child(`· ${first.planType}`)))
       .child(div().flex_1())
       .child(div().text_size(grouped ? 12 : 11).text_color(t.dim).max_w(240).truncate()
-        .child(grouped ? `${g.members.length} accounts` : hint(first, home())));
+        .child(grouped ? `${g.members.length} accounts` : hint(first, home(), this.report?.providers)));
     return v_flex().id(`group-${index}`).px(14).pt(6).pb(10).when(index > 0, (el) => el.border_t(1).border_color(t.border))
       .child(heading)
       .children(g.members.map((p) => this.account(p, grouped, t, now)));
@@ -336,41 +270,39 @@ export default class AgentUsage extends View {
     const bands = bandColors(t);
     const stale = p.status === "stale";
     const word = percentWord(this.report);
-    const named = Boolean(p.namedWindows?.length);
-    const windows = named ? p.namedWindows : p.windows;
-    const tagWidth = named ? 80 : 24;
     const rows = [];
     if (grouped) {
       rows.push(h_flex().h(26).gap(5).items_center().text_size(12.5)
         .child(div().font_medium().child(accountTitle(p)))
         .when(Boolean(p.planType), (el) => el.child(div().text_color(t.muted).child(`· ${p.planType}`)))
         .child(div().flex_1())
-        .child(div().text_size(11).text_color(t.dim).max_w(240).truncate().child(hint(p, home()))));
+        .child(div().text_size(11).text_color(t.dim).max_w(240).truncate().child(hint(p, home(), this.report?.providers))));
     }
-    for (const w of windows) {
+    const windows = quotaWindowRows(p.windows);
+    const tagW = windowTagWidth(windows);
+    for (const { window: w, heading, tag } of windows) {
+      if (heading) {
+        rows.push(div().pt(4).text_size(12).font_medium().text_color(t.muted).truncate()
+          .when(stale, (el) => el.opacity(0.45)).child(heading));
+      }
       const band = bands[w.band] ?? t.muted;
-      const forecast = w.runOut?.text;
       rows.push(h_flex().h(22).gap(8).items_center().when(stale, (el) => el.opacity(0.45))
-        .child(div().w(tagWidth).flex_none().when(!named, (el) => el.font_family(monoFont()))
-          .text_size(11.5).text_color(t.muted).child(quotaTag(w)))
+        .child(div().w(tagW).flex_none().font_family(monoFont()).text_size(11.5).text_color(t.muted).child(tag))
         .child(div().flex_1().min_w(0).h(6).rounded(3).bg(band + "26")
           .child(div().h_full().rounded(3).bg(band).w(fillWidth(w))))
         .child(div().w(62).flex_none().text_right().text_size(12).text_color(band).child(`${w.displayPercent}% ${word}`))
         .child(div().w(54).flex_none().text_right().text_size(11.5).text_color(t.dim).child(w.resetIn)));
-      if (forecast) {
-        rows.push(div().pl(named ? 0 : tagWidth + 8).h(20).flex().items_center().text_size(11.5).text_color(t.ansi1)
-          .child(`⚠ ${forecast}`));
+      if (w.runOut?.text) {
+        rows.push(div().pl(tagW + 8).h(20).flex().items_center().text_size(11.5).text_color(t.ansi1).child(`⚠ ${w.runOut.text}`));
       }
     }
     // Hidden unless local.json sets "showPaneShare": true (the per-pane split is noisy).
-    const share = shareLine(p, this.paths.showPaneShare);
-    if (share) {
-      rows.push(h_flex().gap(6).py(2).items_start().text_size(11.5)
-        .child(div().flex_none().text_color(t.dim).child(share.tag))
-        .child(div().flex_1().min_w(0).text_color(t.muted).child(share.text)));
+    // Full only. Each indexed profile keeps its own line; Compact never shows these.
+    for (const share of accountShareLines(this.report?.providers, p, this.paths.showPaneShare)) {
+      rows.push(this.shareRow(share, t));
     }
     if (p.currentLoginEmail) {
-      const caveat = windows.length ? " · not used to match quota" : "";
+      const caveat = p.windows.length ? " · not used to match quota" : "";
       rows.push(div().py(2).text_size(11).text_color(t.dim).child(`Current login: ${p.currentLoginEmail}${caveat}`));
     }
     if (p.status === "no-data") {
@@ -384,6 +316,13 @@ export default class AgentUsage extends View {
     return v_flex().pl(25).when(grouped, (el) => el.pt(4)).children(rows);
   }
 
+  // One pane-share line. The tag and the amounts stay in separate text nodes.
+  shareRow(share, t) {
+    return h_flex().gap(6).py(2).items_start().text_size(11.5)
+      .child(div().flex_none().text_color(t.dim).child(share.tag))
+      .child(div().flex_1().min_w(0).text_color(t.muted).child(share.text));
+  }
+
   // A note with the command to run drawn as code (`grok login`).
   callout(note, t) {
     const parts = calloutParts(note);
@@ -395,40 +334,65 @@ export default class AgentUsage extends View {
         : part.split(/\s+/).filter(Boolean).map((word) => div().mr(4).child(word)))));
   }
 
+  apiBlock(a, index, t) {
+    const rows = [];
+    for (const w of a.windows ?? []) {
+      const parts = apiWindowParts(w, a.hasCost);
+      rows.push(h_flex().h(22).gap(8).items_center()
+        .child(div().w(24).flex_none().font_family(monoFont()).text_size(11.5).text_color(t.muted).child(parts.tag))
+        .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(parts.tokens))
+        .when(Boolean(parts.cost), (el) => el.child(div().flex_none().text_size(12).text_color(t.foreground).child(parts.cost))));
+    }
+    const models = apiModelsText(a.models);
+    if (models) {
+      rows.push(h_flex().gap(6).py(2).items_start().text_size(11.5)
+        .child(div().flex_none().text_color(t.dim).child("models"))
+        .child(div().flex_1().min_w(0).text_color(t.muted).child(models)));
+    }
+    const share = shareLine(a, this.paths.showPaneShare);
+    if (share) rows.push(this.shareRow(share, t));
+    return v_flex().id(`api-${a.backendId ?? index}`).px(14).pt(6).pb(10)
+      .when(index > 0, (el) => el.border_t(1).border_color(t.border))
+      .child(h_flex().h(34).gap(9).items_center()
+        .child(this.icon(a.family, t))
+        .child(div().font_semibold().child(a.label ?? "")))
+      .children(rows.map((row) => v_flex().pl(25).child(row)));
+  }
+
+  // Name on its own row. Every reported window follows in a wrapping row so a
+  // long raw token or cost string keeps its text and can sit beside or below
+  // the others. Compact shows neither models nor pane shares.
+  compactApi(a, t) {
+    const mono = monoFont();
+    return v_flex().px(14).py(4).gap(4)
+      .child(h_flex().gap(8).items_center()
+        .child(this.icon(a.family, t))
+        .child(div().flex_1().min_w(0).text_color(t.muted).child(a.label ?? "")))
+      .child(h_flex().gap(8).flex_wrap().items_center()
+        .children((a.windows ?? []).map((w) => {
+          const parts = apiWindowParts(w, a.hasCost);
+          return h_flex().gap(4).flex_wrap().items_center()
+            .child(div().font_family(mono).text_size(11.5).text_color(t.dim).child(parts.tag))
+            .child(div().text_size(12).text_color(t.muted).child(parts.tokens))
+            .when(Boolean(parts.cost), (el) => el.child(div().text_size(12).text_color(t.foreground).child(parts.cost)));
+        })));
+  }
+
   compactRow(p, g, t) {
     const bands = bandColors(t);
     const name = compactName(p, g);
     const mono = monoFont();
-    const windowCell = (w, tag) => h_flex().gap(4).items_center().flex_none()
-      .child(div().font_family(mono).text_size(11.5).text_color(t.dim).child(tag))
-      .child(div().w(18).h(6).rounded(3).bg(bands[w.band] + "26").child(div().h_full().rounded(3).bg(bands[w.band]).w(fillWidth(w))))
-      .child(div().w(34).text_right().text_size(12).text_color(bands[w.band]).child(`${w.displayPercent}%`));
-    const windows = p.namedWindows?.length ? p.namedWindows : p.windows;
-    const forecasts = windows.filter((w) => w.runOut?.text).map((w) => `${quotaTag(w)} · ${w.runOut.text}`);
-    const warning = () => div().text_size(12).text_color(t.ansi1).child("⚠").tooltip(forecasts.join("\n"));
-    if (p.namedWindows?.length) {
-      const groups = new Map();
-      for (const w of windows) {
-        const group = groups.get(w.group);
-        if (group) group.push(w);
-        else groups.set(w.group, [w]);
-      }
-      const rows = [...groups].map(([label, group]) => h_flex().pl(24).gap(8).items_center()
-        .child(div().flex_1().text_size(11.5).text_color(t.dim).child(label))
-        .children(group.map((w) => windowCell(w, w.tag))));
-      return v_flex().px(14).py(4).gap(3).when(p.status === "stale", (el) => el.opacity(0.45))
-        .child(h_flex().gap(8).items_center()
-          .child(this.icon(g.family, t))
-          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(name))
-          .when(forecasts.length > 0, (el) => el.child(warning())))
-        .children(rows);
-    }
-    return h_flex().h(30).px(14).gap(8).items_center().when(p.status === "stale", (el) => el.opacity(0.45))
+    const scoped = p.windows.some((w) => w.scope);
+    const row = scoped ? h_flex().flex_wrap().py(4) : h_flex().h(30);
+    return row.px(14).gap(8).items_center().when(p.status === "stale", (el) => el.opacity(0.45))
       .child(this.icon(g.family, t))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(name))
-      .children(windows.map((w) => windowCell(w, w.tag)))
-      .when(forecasts.length > 0, (el) => el.child(warning()))
-      .when(!windows.length, (el) => el.child(div().text_size(11.5).text_color(t.dim)
+      .children(p.windows.map((w) => h_flex().gap(4).items_center().flex_none()
+        .child(div().font_family(mono).text_size(11.5).text_color(t.dim).child(w.tag))
+        .child(div().w(18).h(6).rounded(3).bg(bands[w.band] + "26").child(div().h_full().rounded(3).bg(bands[w.band]).w(fillWidth(w))))
+        .child(div().w(34).text_right().text_size(12).text_color(bands[w.band]).child(`${w.displayPercent}%`))))
+      .when(p.windows.some((w) => w.runOut?.text), (el) => el.child(div().text_size(12).text_color(t.ansi1).child("⚠")))
+      .when(!p.windows.length, (el) => el.child(div().text_size(11.5).text_color(t.dim)
         .child(compactPlaceholder(p))));
   }
 
@@ -441,48 +405,17 @@ export default class AgentUsage extends View {
         .child("Limits show for providers with an open agent pane. Choose All to see every configured account.")));
   }
 
-  refreshEditor(t) {
-    return v_flex().id("refresh-editor").px(14).pb(8).gap(4).bg(t.chrome).border_b(1).border_color(t.border)
-      .child(h_flex().pt(8).gap(7).items_center()
-        .child(div().text_color(t.foreground).font_medium().child("Auto-refresh"))
-        .child(h_flex().w(54).h(26).px(7).flex_none().items_center().rounded(6).bg(t.background).border_1()
-          .border_color(this.refreshInputError ? t.ansi1 : t.accent)
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Input.new(this.refreshInput).id("refresh-seconds").h_full().w_full().text_color(t.foreground)))
-        .child(div().child("s"))
-        .child(div().flex_1())
-        .child(h_flex().id("cancel-refresh-interval").h(26).px(8).flex_none().items_center().rounded(6)
-          .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => this.closeRefreshEditor(cx)).child("Cancel"))
-        .child(h_flex().id("save-refresh-interval").h(26).px(11).flex_none().items_center().rounded(6)
-          .bg(t.solid).text_color(t.solid_foreground).font_medium().cursor_pointer().hover((s) => s.opacity(0.88))
-          .on_click((_e, cx) => this.saveRefreshInterval(cx)).child("Save")))
-      .when(this.refreshInputError, (el) => el.child(div().text_color(t.ansi1).child("Enter whole seconds (1 or more).")));
-  }
-
-  footer(t) {
+  footer(t, cx) {
     const seg = (id, label, on, action) => div().id(id).px(6).h(20).flex().items_center().rounded(5).text_size(11)
       .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised)).cursor_pointer().on_click(action).child(label);
-    const interval = `${this.refreshSeconds}s`;
-    const intervalLabel = this.refreshIntervalSaved ? `✓ Saved · ${interval}` : `Every ${interval}`;
-    return v_flex().flex_none().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
-      .when(this.editingRefreshInterval, (el) => el.child(this.refreshEditor(t)))
-      .child(h_flex().h(40).px(14).gap(8).items_center()
-        .child(h_flex().id("edit-refresh-interval").h(26).px(8).gap(4).flex_none().items_center().rounded(6)
-          .border_1().border_color(t.border)
-          .text_color(this.refreshIntervalSaved ? t.ansi2 : t.muted)
-          .when(this.editingRefreshInterval, (el) => el.bg(t.raised))
-          .cursor_pointer().hover((s) => s.bg(t.hover))
-          .tooltip("Change the auto-refresh interval")
-          .on_click((_e, cx) => this.editingRefreshInterval ? this.closeRefreshEditor(cx) : this.openRefreshEditor(cx))
-          .child(intervalLabel))
-        .child(div().flex_1().min_w(0).truncate().child(footerText(this.updatedAt, this.busy)))
-        .child(h_flex().gap(1)
-          .child(seg("view-full", "Full", !this.compact, (_e, cx) => this.setCompact(false, cx)))
-          .child(seg("view-compact", "Compact", this.compact, (_e, cx) => this.setCompact(true, cx))))
-        .child(h_flex().id("refresh").h(26).px(10).gap(6).items_center().rounded(7).bg(t.raised).text_size(12).text_color(t.foreground)
-          .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.refresh(cx))
-          .child(div().text_color(this.busy ? t.dim : t.foreground).child("Refresh"))
-          .child(div().font_family(monoFont()).text_size(11).text_color(t.dim).child("r"))));
+    return h_flex().h(40).flex_none().px(14).gap(8).items_center().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
+      .child(div().flex_1().min_w(0).truncate().child(footerText(this.updatedAt, this.busy, VISIBLE_MS)))
+      .child(h_flex().gap(1)
+        .child(seg("view-full", "Full", !this.compact, (_e, cx) => this.setCompact(false, cx)))
+        .child(seg("view-compact", "Compact", this.compact, (_e, cx) => this.setCompact(true, cx))))
+      .child(h_flex().id("refresh").h(26).px(10).gap(6).items_center().rounded(7).bg(t.raised).text_size(12).text_color(t.foreground)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.refresh(cx))
+        .child(div().text_color(this.busy ? t.dim : t.foreground).child("Refresh"))
+        .child(div().font_family(monoFont()).text_size(11).text_color(t.dim).child("r")));
   }
 }

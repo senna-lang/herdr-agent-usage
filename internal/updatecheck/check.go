@@ -60,7 +60,7 @@ func Run(options Options) Result {
 		return Result{Err: fmt.Errorf("current plugin version: %w", err)}
 	}
 	result := Result{Current: current.String()}
-	releaseLock, locked := acquireLock(options.StateDir, now)
+	releaseLock, locked := acquireLock(options.StateDir)
 	if !locked {
 		return result
 	}
