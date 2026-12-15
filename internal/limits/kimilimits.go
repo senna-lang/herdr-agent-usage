@@ -40,19 +40,32 @@ func CollectKimiLimits(nowMs int64, opts CollectKimiLimitsOptions) ProviderLimit
 	}
 	path := filepath.Join(home, "credentials", filename)
 	data, err := os.ReadFile(path)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		pl.Action = "run /login in Kimi Code"
 		pl.Note = strPtr("no Kimi managed login — run `/login` in Kimi Code")
 		return pl
 	}
-	var cred struct {
+	if err != nil {
+		pl.Note = strPtr("Kimi managed credential could not be read")
+		return pl
+	}
+	var cred *struct {
 		AccessToken string `json:"access_token"`
 		ExpiresAt   int64  `json:"expires_at"`
 	}
-	// expires_at is Unix seconds. Keep one minute for clock skew and request time.
-	if json.Unmarshal(data, &cred) != nil || cred.AccessToken == "" || cred.ExpiresAt <= nowMs/1000+60 {
+	if json.Unmarshal(data, &cred) != nil || cred == nil {
+		pl.Note = strPtr("Kimi managed credential could not be read")
+		return pl
+	}
+	if cred.AccessToken == "" {
 		pl.Action = "run /login in Kimi Code"
-		pl.Note = strPtr("Kimi login is expired or unavailable — run `/login` in Kimi Code")
+		pl.Note = strPtr("no usable Kimi managed login — run `/login` in Kimi Code")
+		return pl
+	}
+	// Keep one minute for clock skew and request time. Kimi can renew its access
+	// token without a new login, so the expiry alone cannot diagnose login state.
+	if cred.ExpiresAt <= nowMs/1000+60 {
+		pl.Note = strPtr("Kimi quota unavailable until Kimi Code renews its access token")
 		return pl
 	}
 	fetch := opts.Fetch

@@ -64,14 +64,55 @@ func TestCollectKimiLimits_FixtureAndExpiry(t *testing.T) {
 	}
 	writeCredential(now/1000 + 60)
 	got = CollectKimiLimits(now, opts)
-	if got.Action == "" || calls != 1 {
-		t.Fatalf("near-expired token fetched: %+v, calls %d", got, calls)
+	if got.Status() != StatusUnavailable || got.Action != "" || calls != 1 {
+		t.Fatalf("near-expired token: status %q, action %q, calls %d", got.Status(), got.Action, calls)
 	}
 	writeCredential(now/1000 + 61)
 	opts.BaseURL = "https://evil.test/coding/v1"
 	got = CollectKimiLimits(now, opts)
 	if calls != 1 || got.HasWindows() {
 		t.Fatalf("unallowed host fetched: %+v", got)
+	}
+}
+
+func TestCollectKimiLimits_CredentialStatus(t *testing.T) {
+	unsetKimiOAuthEnv(t)
+	const renewNote = "Kimi quota unavailable until Kimi Code renews its access token"
+	const readNote = "Kimi managed credential could not be read"
+	for _, test := range []struct {
+		name       string
+		credential string
+		status     Status
+		note       string
+	}{
+		{"missing", "", StatusNeedsLogin, "no Kimi managed login — run `/login` in Kimi Code"},
+		{"revoked", `{"access_token":"","expires_at":0}`, StatusNeedsLogin, "no usable Kimi managed login — run `/login` in Kimi Code"},
+		{"expired with refresh token", `{"access_token":"fixture","refresh_token":"fixture-refresh","expires_at":999}`, StatusUnavailable, renewNote},
+		{"malformed", `{"access_token":`, StatusUnavailable, readNote},
+		{"null", `null`, StatusUnavailable, readNote},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			if test.credential != "" {
+				dir := filepath.Join(home, "credentials")
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "kimi-code.json"), []byte(test.credential), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := CollectKimiLimits(1000*1000, CollectKimiLimitsOptions{
+				Home: home,
+				Fetch: func(_, _ string) ([]byte, error) {
+					t.Fatal("unusable credential reached the usage endpoint")
+					return nil, nil
+				},
+			})
+			if got.Status() != test.status || got.Note == nil || *got.Note != test.note {
+				t.Fatalf("status = %q, note = %v, want %q, %q", got.Status(), got.Note, test.status, test.note)
+			}
+		})
 	}
 }
 
