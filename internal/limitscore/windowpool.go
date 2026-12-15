@@ -24,6 +24,7 @@
 package limitscore
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,9 +46,7 @@ type AccountWindows struct {
 	// AccountID and Email are the stable identity, when the observer has one.
 	AccountID string
 	Email     string
-	Primary   *LimitWindow
-	Secondary *LimitWindow
-	Tertiary  *LimitWindow
+	Windows   []LimitWindow
 	// ObservedAtMs is when the observing agent saw these numbers.
 	ObservedAtMs int64
 	// Observer names who recorded it, for display attribution.
@@ -56,7 +55,7 @@ type AccountWindows struct {
 
 // hasWindow reports whether the observation carries anything displayable.
 func (a AccountWindows) hasWindow() bool {
-	return a.Primary != nil || a.Secondary != nil || a.Tertiary != nil
+	return len(a.Windows) != 0
 }
 
 // identity collapses the observer's keys to one stable account identity.
@@ -91,146 +90,26 @@ func (a AccountWindows) identifies(want string) bool {
 	return strings.Contains(strings.ToLower(a.AccountKey), want)
 }
 
-// windowSlot is where a provider's window belongs in the display triple.
-type windowSlot int
+type windowSlot = providercontract.LimitWindowSlot
 
 const (
-	slotNone windowSlot = iota
-	slotPrimary
-	slotSecondary
-	slotTertiary
+	slotNone      = providercontract.LimitWindowNone
+	slotPrimary   = providercontract.LimitWindowPrimary
+	slotSecondary = providercontract.LimitWindowSecondary
+	slotTertiary  = providercontract.LimitWindowTertiary
 )
 
-// LimitIDSlotTables holds the limit-id vocabulary of each quota-owning
-// provider that predates the LimitWindowSlotter contract. New providers
-// declare their vocabulary on the adapter instead of adding to this map.
-// Exhaustiveness: internal/limits's TestLimitIDSlotTables_MatchCapabilityRegistrations
-// asserts every providers.CapOwnsSubscriptionQuota provider is covered here
-// or through the contract, so a newly registered quota-owning provider left
-// out of both fails that test instead of silently returning slotNone for
-// every limit id.
-var LimitIDSlotTables = map[string]func(limitID string) (windowSlot, int){
-	"agy":      antigravityLimitIDSlot,
-	"claude":   claudeLimitIDSlot,
-	"codex":    codexLimitIDSlot,
-	"grok":     grokLimitIDSlot,
-	"kilo":     kiloLimitIDSlot,
-	"opencode": opencodeLimitIDSlot,
-}
-
-// slotForLimitID maps an observed limit_id to a display slot and fallback
-// duration.
-//
-// The window vocabulary differs per provider, so the mapping is explicit
-// rather than pattern-matched: providers implementing LimitWindowSlotter
-// answer through that contract, providers that predate it answer through
-// LimitIDSlotTables, and an unrecognized id is skipped, never guessed into
-// the wrong bar. A recognized persisted window label overrides the fallback
-// duration when observations are folded below.
-func slotForLimitID(providerID, limitID string) (windowSlot, int) {
-	if p := providers.FindProvider(providerID); p != nil {
-		if slotter, ok := p.(providercontract.LimitWindowSlotter); ok {
-			slot, minutes := slotter.LimitWindowSlot(limitID)
-			return windowSlotForLimit(slot), minutes
-		}
+// describeLimitWindow delegates both recognition and normalization to the
+// registered quota owner. A label alone cannot establish a supported meter.
+func describeLimitWindow(providerID, id string, observedMinutes int) (providercontract.LimitWindowDescriptor, bool) {
+	p, ok := providers.FindProvider(providerID).(providercontract.LimitWindowDescriber)
+	if !ok {
+		return providercontract.LimitWindowDescriptor{}, false
 	}
-	if table, ok := LimitIDSlotTables[providerID]; ok {
-		return table(limitID)
-	}
-	return slotNone, 0
-}
-
-// windowSlotForLimit translates the shared contract's slot enum into this
-// package's internal slot type.
-func windowSlotForLimit(slot providercontract.LimitWindowSlot) windowSlot {
-	switch slot {
-	case providercontract.LimitWindowPrimary:
-		return slotPrimary
-	case providercontract.LimitWindowSecondary:
-		return slotSecondary
-	case providercontract.LimitWindowTertiary:
-		return slotTertiary
-	}
-	return slotNone
-}
-
-func claudeLimitIDSlot(limitID string) (windowSlot, int) {
-	switch limitID {
-	case "anthropic:5h":
-		return slotPrimary, 300
-	case "anthropic:7d":
-		return slotSecondary, 10080
-	}
-	// anthropic:extra carries no window semantics the panel can render.
-	return slotNone, 0
-}
-
-func codexLimitIDSlot(limitID string) (windowSlot, int) {
-	switch {
-	case strings.HasSuffix(limitID, ":primary"):
-		return slotPrimary, 300
-	case strings.HasSuffix(limitID, ":secondary"):
-		return slotSecondary, 10080
-	}
-	return slotNone, 0
-}
-
-// antigravityLimitIDSlot maps Antigravity's two weekly quota buckets. Both
-// are the same rolling-week duration, but they are separate resource pools
-// (native Gemini vs. third-party models), not a short/mid tier of one
-// resource: gemini-weekly is the account's own native quota and is shown as
-// Primary; 3p-weekly is Secondary. See CollectAntigravityLimits.
-func antigravityLimitIDSlot(limitID string) (windowSlot, int) {
-	switch limitID {
-	case "gemini-weekly":
-		return slotPrimary, 10080
-	case "3p-weekly":
-		return slotSecondary, 10080
-	}
-	return slotNone, 0
-}
-
-// kiloLimitIDSlot maps Kilo's single window vocabulary.
-//
-// Kilo publishes no 5h or 7h bucket for the Kilo Gateway: its allowance is one
-// monthly credit total, so there is exactly one recognized id and it occupies
-// the long slot. An unrecognized id is skipped rather than guessed into a
-// window Kilo does not publish.
-func kiloLimitIDSlot(limitID string) (windowSlot, int) {
-	switch limitID {
-	case "kilo-pass:subscription:1mo":
-		return slotTertiary, 43200
-	}
-	return slotNone, 0
-}
-
-func grokLimitIDSlot(limitID string) (windowSlot, int) {
-	switch limitID {
-	// The plan meter, matching the single window CollectGrokLimits shows.
-	case "xai-oauth:credits:1w":
-		return slotPrimary, 10080
-	case "xai-oauth:included:1mo":
-		return slotSecondary, 43200
-	}
-	// xai-oauth:product:* are per-product sub-meters with no display slot.
-	return slotNone, 0
-}
-
-func opencodeLimitIDSlot(limitID string) (windowSlot, int) {
-	switch limitID {
-	case "rolling-5h":
-		return slotPrimary, 300
-	case "weekly":
-		return slotSecondary, 10080
-	case "monthly":
-		return slotTertiary, 43200
-	}
-	return slotNone, 0
+	return p.DescribeLimitWindow(id, observedMinutes)
 }
 
 // windowMinutesFromLabel returns the duration explicitly recorded by OMP.
-// Provider limit ids such as openai-codex:primary are ordinals, not durations:
-// the same primary id may represent the only 7-day window for an account.
 func windowMinutesFromLabel(label string) int {
 	switch strings.ToLower(strings.TrimSpace(label)) {
 	case "5h", "5 hour", "5 hours":
@@ -248,7 +127,7 @@ func windowMinutesFromLabel(label string) int {
 // fraction may exceed 1 for an exhausted window; remaining cannot go
 // negative, so it clamps at fully used. resets_at is epoch ms upstream and
 // epoch seconds in LimitWindow.
-func windowFromUsageFraction(usedFraction float64, resetsAtMs int64, windowMinutes int) *LimitWindow {
+func windowFromUsageFraction(usedFraction float64, resetsAtMs int64, d providercontract.LimitWindowDescriptor) *LimitWindow {
 	used := usedFraction * 100
 	if used < 0 {
 		used = 0
@@ -256,16 +135,12 @@ func windowFromUsageFraction(usedFraction float64, resetsAtMs int64, windowMinut
 	if used > 100 {
 		used = 100
 	}
-	w := &LimitWindow{UsedPercentage: used}
-	if windowMinutes > 0 {
-		m := windowMinutes
-		w.WindowMinutes = &m
-	}
+	w := WindowFromDescriptor(d, used)
 	if resetsAtMs > 0 {
 		sec := resetsAtMs / 1000
 		w.ResetsAt = &sec
 	}
-	return w
+	return &w
 }
 
 // AccountWindowsFromOMP folds OMP's usage_history rows into per-account
@@ -277,10 +152,17 @@ func windowFromUsageFraction(usedFraction float64, resetsAtMs int64, windowMinut
 // table does not route are skipped rather than guessed.
 func AccountWindowsFromOMP(rows []omp.UsageWindow) []AccountWindows {
 	// Oldest first, so a newer row for the same slot overwrites an older one.
-	ordered := make([]omp.UsageWindow, len(rows))
-	copy(ordered, rows)
+	ordered := slices.Clone(rows)
 	sort.SliceStable(ordered, func(i, j int) bool {
-		return ordered[i].RecordedAtMs < ordered[j].RecordedAtMs
+		a, b := ordered[i], ordered[j]
+		if a.RecordedAtMs != b.RecordedAtMs {
+			return a.RecordedAtMs < b.RecordedAtMs
+		}
+		// Break simultaneous observations by source key, not input/query order.
+		if a.LimitID != b.LimitID {
+			return a.LimitID > b.LimitID
+		}
+		return a.AccountKey > b.AccountKey
 	})
 
 	type key struct{ provider, account string }
@@ -292,11 +174,8 @@ func AccountWindowsFromOMP(rows []omp.UsageWindow) []AccountWindows {
 		if !ok {
 			continue
 		}
-		slot, minutes := slotForLimitID(route.CollectorProviderID, row.LimitID)
-		if observedMinutes := windowMinutesFromLabel(row.WindowLabel); observedMinutes > 0 {
-			minutes = observedMinutes
-		}
-		if slot == slotNone {
+		descriptor, ok := describeLimitWindow(route.CollectorProviderID, row.LimitID, windowMinutesFromLabel(row.WindowLabel))
+		if !ok {
 			continue
 		}
 		candidate := AccountWindows{
@@ -319,15 +198,16 @@ func AccountWindowsFromOMP(rows []omp.UsageWindow) []AccountWindows {
 		if acc.AccountID == "" {
 			acc.AccountID = row.AccountID
 		}
-		window := windowFromUsageFraction(row.UsedFraction, row.ResetsAtMs, minutes)
-		switch slot {
-		case slotPrimary:
-			acc.Primary = window
-		case slotSecondary:
-			acc.Secondary = window
-		case slotTertiary:
-			acc.Tertiary = window
+		// Keep the slot winners in observation order until all slots are final.
+		// A slot temporarily sharing another's ID may be reused by a new meter.
+		for i, w := range acc.Windows {
+			if w.Slot == descriptor.Slot {
+				acc.Windows = slices.Delete(acc.Windows, i, i+1)
+				break
+			}
 		}
+		window := windowFromUsageFraction(row.UsedFraction, row.ResetsAtMs, descriptor)
+		acc.Windows = append(acc.Windows, *window)
 		if row.RecordedAtMs > acc.ObservedAtMs {
 			acc.ObservedAtMs = row.RecordedAtMs
 		}
@@ -335,7 +215,16 @@ func AccountWindowsFromOMP(rows []omp.UsageWindow) []AccountWindows {
 
 	out := make([]AccountWindows, 0, len(order))
 	for _, k := range order {
-		out = append(out, *index[k])
+		acc := index[k]
+		// Only equal, non-empty IDs prove a migration. Keep the newest slot.
+		for i := len(acc.Windows) - 2; i >= 0; i-- {
+			id := acc.Windows[i].ID
+			if id != "" && slices.ContainsFunc(acc.Windows[i+1:], func(w LimitWindow) bool { return w.ID == id }) {
+				acc.Windows = slices.Delete(acc.Windows, i, i+1)
+			}
+		}
+		sort.Slice(acc.Windows, func(i, j int) bool { return acc.Windows[i].Slot < acc.Windows[j].Slot })
+		out = append(out, *acc)
 	}
 	return out
 }
@@ -442,9 +331,7 @@ func BorrowedProviderLimits(o AccountWindows, providerID, label string, nowMs in
 	return ProviderLimits{
 		ProviderID:  providerID,
 		Label:       label,
-		Primary:     o.Primary,
-		Secondary:   o.Secondary,
-		Tertiary:    o.Tertiary,
+		Windows:     o.Windows,
 		Source:      strings.ToLower(o.Observer) + " usage_history",
 		FetchedAtMs: fetched,
 		Note:        &note,

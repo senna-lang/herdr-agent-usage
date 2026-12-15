@@ -12,8 +12,9 @@ func TestFormatSidebarLimit_PrefersShortestAvailableWindow(t *testing.T) {
 	five := 300
 	seven := 10080
 	p := ProviderLimits{
-		Primary:   &LimitWindow{UsedPercentage: 28.4, WindowMinutes: &five},
-		Secondary: &LimitWindow{UsedPercentage: 70, WindowMinutes: &seven},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 28.4, WindowMinutes: &five},
+			{Slot: SlotSecondary, UsedPercentage: 70, WindowMinutes: &seven},
+		},
 	}
 	if got := FormatSidebarLimit(p, sidebarNowMs, ""); got != "5h 72%" {
 		t.Fatalf("got %q", got)
@@ -22,7 +23,7 @@ func TestFormatSidebarLimit_PrefersShortestAvailableWindow(t *testing.T) {
 
 func TestFormatSidebarLimit_UsedPercentInvertsNumber(t *testing.T) {
 	five := 300
-	p := ProviderLimits{Primary: &LimitWindow{UsedPercentage: 28.4, WindowMinutes: &five}}
+	p := ProviderLimits{Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 28.4, WindowMinutes: &five}}}
 	if got := FormatSidebarLimit(p, sidebarNowMs, core.LimitPercentUsed); got != "5h 28%" {
 		t.Fatalf("got %q", got)
 	}
@@ -32,8 +33,9 @@ func TestFormatSidebarLimit_UsesWindowDurationInsteadOfSlotOrder(t *testing.T) {
 	five := 300
 	seven := 10080
 	p := ProviderLimits{
-		Primary:   &LimitWindow{UsedPercentage: 70, WindowMinutes: &seven},
-		Secondary: &LimitWindow{UsedPercentage: 28.4, WindowMinutes: &five},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 70, WindowMinutes: &seven},
+			{Slot: SlotSecondary, UsedPercentage: 28.4, WindowMinutes: &five},
+		},
 	}
 	if got := FormatSidebarLimit(p, sidebarNowMs, ""); got != "5h 72%" {
 		t.Fatalf("got %q", got)
@@ -42,17 +44,18 @@ func TestFormatSidebarLimit_UsesWindowDurationInsteadOfSlotOrder(t *testing.T) {
 
 func TestFormatSidebarLimit_UsesSlotOrderWhenDurationsAreMissing(t *testing.T) {
 	p := ProviderLimits{
-		Primary:   &LimitWindow{UsedPercentage: 28.4},
-		Secondary: &LimitWindow{UsedPercentage: 70},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 28.4},
+			{Slot: SlotSecondary, UsedPercentage: 70},
+		},
 	}
-	if got := FormatSidebarLimit(p, sidebarNowMs, ""); got != "5h 72%" {
+	if got := FormatSidebarLimit(p, sidebarNowMs, ""); got != "— 72%" {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestFormatSidebarLimit_FallsBackToNextWindow(t *testing.T) {
 	seven := 10080
-	p := ProviderLimits{Secondary: &LimitWindow{UsedPercentage: 41.6, WindowMinutes: &seven}}
+	p := ProviderLimits{Windows: []LimitWindow{{Slot: SlotSecondary, UsedPercentage: 41.6, WindowMinutes: &seven}}}
 	if got := FormatSidebarLimit(p, sidebarNowMs, ""); got != "7d 58%" {
 		t.Fatalf("got %q", got)
 	}
@@ -70,15 +73,16 @@ func TestFormatSidebarLimit_KeepsShortestWindowAcrossResetBoundary(t *testing.T)
 	expired := sidebarNowMs / 1000
 	future := expired + 3600
 	p := ProviderLimits{
-		Primary: &LimitWindow{
+		Windows: []LimitWindow{{Slot: SlotPrimary,
 			UsedPercentage: 97,
 			WindowMinutes:  &five,
 			ResetsAt:       &expired,
 		},
-		Secondary: &LimitWindow{
-			UsedPercentage: 42,
-			WindowMinutes:  &seven,
-			ResetsAt:       &future,
+			{Slot: SlotSecondary,
+				UsedPercentage: 42,
+				WindowMinutes:  &seven,
+				ResetsAt:       &future,
+			},
 		},
 	}
 	if got := FormatSidebarLimit(p, sidebarNowMs, ""); got != "5h 3%" {
@@ -107,7 +111,7 @@ func TestFormatSidebarLimit_ClaudeKeepsFiveHourAtResetBoundary(t *testing.T) {
 
 func TestFormatSidebarLimit_ReturnsShortestWhenAllWindowsPassedReset(t *testing.T) {
 	expired := sidebarNowMs/1000 - 1
-	p := ProviderLimits{Primary: &LimitWindow{UsedPercentage: 97, ResetsAt: &expired}}
+	p := ProviderLimits{Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 97, ResetsAt: &expired, WindowMinutes: intPtr(300)}}}
 	if got := FormatSidebarLimit(p, sidebarNowMs, ""); got != "5h 3%" {
 		t.Fatalf("got %q", got)
 	}

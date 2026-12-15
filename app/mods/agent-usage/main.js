@@ -14,7 +14,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, theme, settings } from "herdr";
 import {
-  hostIconSpec, bandColors, fillWidth, windowTagWidth, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
+  hostIconSpec, bandColors, fillWidth, windowTagWidth, quotaWindowRows, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
   shareLine, accountShareLines, apiWindowParts, apiModelsText, noDataText, metaText, calloutParts, compactName, compactPlaceholder,
   lowCacheText, emptyStateTitle, quotaPolicyTitle, footerText, errorText,
   usagebarCommand,
@@ -278,11 +278,16 @@ export default class AgentUsage extends View {
         .child(div().flex_1())
         .child(div().text_size(11).text_color(t.dim).max_w(240).truncate().child(hint(p, home(), this.report?.providers))));
     }
-    const tagW = windowTagWidth(p.windows);
-    for (const w of p.windows) {
+    const windows = quotaWindowRows(p.windows);
+    const tagW = windowTagWidth(windows);
+    for (const { window: w, heading, tag } of windows) {
+      if (heading) {
+        rows.push(div().pt(4).text_size(12).font_medium().text_color(t.muted).truncate()
+          .when(stale, (el) => el.opacity(0.45)).child(heading));
+      }
       const band = bands[w.band] ?? t.muted;
       rows.push(h_flex().h(22).gap(8).items_center().when(stale, (el) => el.opacity(0.45))
-        .child(div().w(tagW).flex_none().font_family(monoFont()).text_size(11.5).text_color(t.muted).child(w.tag))
+        .child(div().w(tagW).flex_none().font_family(monoFont()).text_size(11.5).text_color(t.muted).child(tag))
         .child(div().flex_1().min_w(0).h(6).rounded(3).bg(band + "26")
           .child(div().h_full().rounded(3).bg(band).w(fillWidth(w))))
         .child(div().w(62).flex_none().text_right().text_size(12).text_color(band).child(`${w.displayPercent}% ${word}`))
@@ -377,7 +382,9 @@ export default class AgentUsage extends View {
     const bands = bandColors(t);
     const name = compactName(p, g);
     const mono = monoFont();
-    return h_flex().h(30).px(14).gap(8).items_center().when(p.status === "stale", (el) => el.opacity(0.45))
+    const scoped = p.windows.some((w) => w.scope);
+    const row = scoped ? h_flex().flex_wrap().py(4) : h_flex().h(30);
+    return row.px(14).gap(8).items_center().when(p.status === "stale", (el) => el.opacity(0.45))
       .child(this.icon(g.family, t))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(name))
       .children(p.windows.map((w) => h_flex().gap(4).items_center().flex_none()

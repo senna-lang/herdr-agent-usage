@@ -216,7 +216,7 @@ func TestCollectAllProviderLimits_QuotaExclusionPrecedesSiblingSharing(t *testin
 			collector := func(id, marker string, observed int64) ClaudeProfileCollector {
 				return ClaudeProfileCollector{ID: id, Collector: func(*string, int64) ProviderLimits {
 					calls = append(calls, marker)
-					return ProviderLimits{ProviderID: id, Account: "same-id", Source: marker, FetchedAtMs: observed, Primary: &LimitWindow{UsedPercentage: float64(observed)}}
+					return ProviderLimits{ProviderID: id, Account: "same-id", Source: marker, FetchedAtMs: observed, Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: float64(observed)}}}
 				}}
 			}
 			attached := false
@@ -232,7 +232,7 @@ func TestCollectAllProviderLimits_QuotaExclusionPrecedesSiblingSharing(t *testin
 			if !attached || !slices.Equal(calls, tc.wantRuns) || len(got) != tc.wantRows {
 				t.Fatalf("attached=%t runs=%v rows=%+v", attached, calls, got)
 			}
-			if len(got) > 0 && (got[0].Primary.UsedPercentage != 5 || got[0].SameAccountAs != "") {
+			if len(got) > 0 && (got[0].Window(SlotPrimary).UsedPercentage != 5 || got[0].SameAccountAs != "") {
 				t.Fatalf("Claude reading not from its own sibling: %+v", got[0])
 			}
 		})
@@ -281,7 +281,7 @@ func TestCollectAllProviderLimits_QuotaProfileCollisionsStayScoped(t *testing.T)
 				return ClaudeProfileCollector{ID: id, Collector: func(*string, int64) ProviderLimits {
 					calls = append(calls, marker)
 					return ProviderLimits{ProviderID: id, Account: "same-id", Source: marker, FetchedAtMs: fetched,
-						Primary: &LimitWindow{UsedPercentage: float64(fetched)}}
+						Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: float64(fetched)}}}
 				}}
 			}
 			opts := CollectOptions{
@@ -300,10 +300,10 @@ func TestCollectAllProviderLimits_QuotaProfileCollisionsStayScoped(t *testing.T)
 				t.Fatalf("runs=%v, rows=%v; want runs=%v, rows=%v", calls, ids, tc.wantRuns, tc.wantRows)
 			}
 			codex := rows[len(rows)-1]
-			if codex.Primary == nil || codex.Primary.UsedPercentage != 80 || codex.SameAccountAs != "" {
+			if codex.Window(SlotPrimary) == nil || codex.Window(SlotPrimary).UsedPercentage != 80 || codex.SameAccountAs != "" {
 				t.Fatalf("Codex should use its eligible sibling's quota without retaining its row: %+v", codex)
 			}
-			if tc.other && (rows[0].Primary == nil || rows[0].Primary.UsedPercentage != 50) {
+			if tc.other && (rows[0].Window(SlotPrimary) == nil || rows[0].Window(SlotPrimary).UsedPercentage != 50) {
 				t.Fatalf("Claude should not use a PAYG or cross-family reading: %+v", rows[0])
 			}
 		})

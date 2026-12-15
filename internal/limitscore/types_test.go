@@ -14,14 +14,14 @@ func TestProviderLimitsStatus_DerivesFromStructuredFields(t *testing.T) {
 		pl   ProviderLimits
 		want Status
 	}{
-		{"fresh windows are ok", ProviderLimits{Primary: window, Note: &note}, StatusOK},
-		{"old windows are stale", ProviderLimits{Secondary: window, StaleMinutes: &age}, StatusStale},
+		{"fresh windows are ok", ProviderLimits{Windows: []LimitWindow{window.InSlot(slotPrimary)}, Note: &note}, StatusOK},
+		{"old windows are stale", ProviderLimits{Windows: []LimitWindow{window.InSlot(slotSecondary)}, StaleMinutes: &age}, StatusStale},
 		{"a login action needs login", ProviderLimits{Action: "grok login"}, StatusNeedsLogin},
-		{"a login action outranks stale windows", ProviderLimits{Primary: window, StaleMinutes: &age, Action: "grok login"}, StatusNeedsLogin},
+		{"a login action outranks stale windows", ProviderLimits{Windows: []LimitWindow{window.InSlot(slotPrimary)}, StaleMinutes: &age, Action: "grok login"}, StatusNeedsLogin},
 		{"no windows and no fix is unavailable", ProviderLimits{Note: &note}, StatusUnavailable},
 		{"no reading yet is no-data", ProviderLimits{Note: &note, NoReadingYet: true}, StatusNoData},
-		{"a reading outranks no-reading-yet", ProviderLimits{Primary: window, NoReadingYet: true}, StatusOK},
-		{"a tertiary window alone counts", ProviderLimits{Tertiary: window}, StatusOK},
+		{"a reading outranks no-reading-yet", ProviderLimits{Windows: []LimitWindow{window.InSlot(slotPrimary)}, NoReadingYet: true}, StatusOK},
+		{"a tertiary window alone counts", ProviderLimits{Windows: []LimitWindow{window.InSlot(slotTertiary)}}, StatusOK},
 	}
 	seen := map[Status]bool{}
 	for _, tc := range cases {

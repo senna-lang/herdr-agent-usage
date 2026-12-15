@@ -7,6 +7,7 @@ package limits
 
 import (
 	"path/filepath"
+	"slices"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/antigravity"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/claude"
@@ -446,14 +447,13 @@ func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []P
 // expireWindowAt treats one window as fully reset when it was observed before a
 // resetsAt that has since passed. A reading taken at or after resetsAt is left
 // alone because it already reflects the reset.
-func expireWindowAt(w *LimitWindow, observedMs, nowMs int64) *LimitWindow {
-	if w == nil || w.ResetsAt == nil {
-		return w
+func expireWindowAt(w LimitWindow, observedMs, nowMs int64) LimitWindow {
+	if w.ResetsAt != nil {
+		if resetMs := *w.ResetsAt * 1000; observedMs < resetMs && resetMs <= nowMs {
+			w.ResetsAt, w.RunOut, w.UsedPercentage = nil, nil, 0
+		}
 	}
-	if resetMs := *w.ResetsAt * 1000; resetMs > nowMs || observedMs >= resetMs {
-		return w
-	}
-	return &LimitWindow{UsedPercentage: 0, WindowMinutes: w.WindowMinutes, Label: w.Label}
+	return w
 }
 
 // expireElapsedWindows treats a window as fully reset when its usage was
@@ -467,15 +467,17 @@ func expireWindowAt(w *LimitWindow, observedMs, nowMs int64) *LimitWindow {
 // window), whose resetsAt is only when the oldest event leaves the window and
 // can round down to now while newer usage is still inside it.
 func expireElapsedWindows(p ProviderLimits, nowMs int64) ProviderLimits {
-	p.Primary = expireWindowAt(p.Primary, p.FetchedAtMs, nowMs)
-	p.Secondary = expireWindowAt(p.Secondary, p.FetchedAtMs, nowMs)
-	p.Tertiary = expireWindowAt(p.Tertiary, p.FetchedAtMs, nowMs)
-	if len(p.Extra) > 0 {
-		extra := make([]*LimitWindow, len(p.Extra))
-		for i, w := range p.Extra {
-			extra[i] = expireWindowAt(w, p.FetchedAtMs, nowMs)
+	copied := false
+	for i, w := range p.Windows {
+		next := expireWindowAt(w, p.FetchedAtMs, nowMs)
+		if next.ResetsAt == w.ResetsAt {
+			continue
 		}
-		p.Extra = extra
+		if !copied {
+			p.Windows = slices.Clone(p.Windows)
+			copied = true
+		}
+		p.Windows[i] = next
 	}
 	return p
 }

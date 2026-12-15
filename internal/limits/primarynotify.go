@@ -26,7 +26,7 @@ func processProviderWith(
 	deliver ratelimit.DeliverFn,
 	percent core.LimitPercent,
 ) *ratelimit.WindowState {
-	primary := provider.Primary
+	primary := provider.Window(SlotPrimary)
 	if primary == nil || primary.ResetsAt == nil {
 		return previous
 	}

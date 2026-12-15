@@ -13,7 +13,7 @@ func baseClaude() ProviderLimits {
 	plan := "Pro"
 	return ProviderLimits{
 		ProviderID: "claude", Label: "Claude",
-		Primary: &LimitWindow{UsedPercentage: 20, WindowMinutes: &wm},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 20, WindowMinutes: &wm}},
 		Source:  "test", FetchedAtMs: 0, PlanType: &plan,
 	}
 }
@@ -111,7 +111,7 @@ func TestAttachPaneActivity_GroupsHarnessesBySubscriptionProvider(t *testing.T) 
 	wm := 300
 	providers := []ProviderLimits{{
 		ProviderID: "opencode", Label: "OpenCode", Source: "test",
-		Primary: &LimitWindow{WindowMinutes: &wm},
+		Windows: []LimitWindow{{Slot: SlotPrimary, WindowMinutes: &wm}},
 	}}
 	open := []OpenPaneSnapshot{
 		{PaneID: "open", Agent: "opencode", Label: "OpenCode pane"},

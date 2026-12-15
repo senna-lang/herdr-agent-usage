@@ -44,7 +44,7 @@ func p2SiblingReading(id, account string, used float64, fetched int64, calls map
 	return ClaudeProfileCollector{ID: id, Label: id, Collector: func(_ *string, _ int64) ProviderLimits {
 		calls[id]++
 		return ProviderLimits{ProviderID: id, Label: id, ProfileLabel: id, Account: account,
-			Primary: &LimitWindow{UsedPercentage: used}, FetchedAtMs: fetched, Source: id}
+			Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: used}}, FetchedAtMs: fetched, Source: id}
 	}}
 }
 

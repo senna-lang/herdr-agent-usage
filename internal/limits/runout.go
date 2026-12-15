@@ -17,8 +17,10 @@
 package limits
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"math"
-	"strconv"
+	"slices"
 )
 
 // RunOutOptions bundles history + rate options for EnrichRunOut.
@@ -41,23 +43,20 @@ const ShortWindowMaxMin = 360
 // 12h sits between "a few hours" and "one day".
 const LongWindowMinElapsedMin = 12 * 60
 
-type windowKind string
-
-const (
-	kindPrimary   windowKind = "primary"
-	kindSecondary windowKind = "secondary"
-	kindTertiary  windowKind = "tertiary"
-)
-
-func keyFor(providerID string, kind windowKind) string {
-	return providerID + ":" + string(kind)
-}
-
-func extraWindowKind(idx int, w *LimitWindow) windowKind {
-	if w != nil && w.Label != "" {
-		return windowKind("extra:" + w.Label)
+// Legacy provider:slot keys prove neither the reading's owner nor the meter.
+// Start cold instead of carrying a burst across a login or plan change.
+func historyKey(p ProviderLimits, id string) string {
+	if id == "" {
+		return ""
 	}
-	return windowKind("extra:" + strconv.Itoa(idx))
+	parts := [5]string{"profile", p.Family, p.ProviderID, p.ProfileID, id}
+	if p.Account != "" && p.Family != "" {
+		parts = [5]string{"account", p.Family, p.Account, "", id}
+	} else if p.ProviderID == "" {
+		return ""
+	}
+	// Quote each component before hashing so separators inside IDs cannot alias.
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q", parts)))
 }
 
 // ElapsedAverageRatePerMin is the long-window pace (%/min): used% divided by
@@ -110,51 +109,50 @@ func EnrichRunOut(
 	nowMs int64,
 	opts RunOutOptions,
 ) EnrichRunOutResult {
-	history := prevHistory
-	if history == nil {
-		history = UsageHistory{}
+	history := make(UsageHistory, len(prevHistory))
+	for k, series := range prevHistory {
+		if len(k) == sha256.Size*2 && len(series) > 0 && series[len(series)-1].T >= nowMs-opts.History.HorizonMs {
+			history[k] = series
+		}
 	}
-
-	withRunOut := func(providerID string, kind windowKind, w *LimitWindow) *LimitWindow {
-		if w == nil {
-			return nil
-		}
-		// copy so we don't mutate caller's window
-		next := *w
-
-		isLong := w.WindowMinutes != nil && *w.WindowMinutes > ShortWindowMaxMin
-
-		var rate *float64
-		if isLong {
-			rate = ElapsedAverageRatePerMin(*w, nowMs, LongWindowMinElapsedMin)
-		} else {
-			key := keyFor(providerID, kind)
-			history = RecordSample(history, key, UsageSample{T: nowMs, Used: w.UsedPercentage}, opts.History)
-			rate = RecentRatePerMin(history[key], nowMs, opts.Rate)
-		}
-
-		// Only attach when it actually warns, so runOut present ⇒ a warning.
-		runOut := ProjectRunOut(*w, rate, nowMs)
-		if runOut != nil && runOut.EmptyBeforeReset {
-			next.RunOut = runOut
-		}
-		return &next
-	}
-
-	nextProviders := make([]ProviderLimits, len(providers))
+	next := slices.Clone(providers)
+	sampled := make(map[string]bool)
 	for i, p := range providers {
-		next := p
-		next.Primary = withRunOut(p.ProviderID, kindPrimary, p.Primary)
-		next.Secondary = withRunOut(p.ProviderID, kindSecondary, p.Secondary)
-		next.Tertiary = withRunOut(p.ProviderID, kindTertiary, p.Tertiary)
-		if len(p.Extra) > 0 {
-			next.Extra = make([]*LimitWindow, len(p.Extra))
-			for idx, w := range p.Extra {
-				next.Extra[idx] = withRunOut(p.ProviderID, extraWindowKind(idx, w), w)
+		next[i].Windows = slices.Clone(p.Windows)
+		for j := range next[i].Windows {
+			w := &next[i].Windows[j]
+			var rate *float64
+			if w.WindowMinutes != nil && *w.WindowMinutes > ShortWindowMaxMin {
+				rate = ElapsedAverageRatePerMin(*w, nowMs, LongWindowMinElapsedMin)
+			} else if uniqueWindowID(p.Windows, j) && isFinite(w.UsedPercentage) {
+				if key := historyKey(p, w.ID); key != "" {
+					// A proven account can be shown under multiple configured profiles.
+					if !sampled[key] {
+						history[key] = recordSeries(history[key], UsageSample{T: nowMs, Used: w.UsedPercentage}, opts.History)
+						sampled[key] = true
+					}
+					rate = RecentRatePerMin(history[key], nowMs, opts.Rate)
+				}
+			}
+			w.RunOut = nil
+			if estimate := ProjectRunOut(*w, rate, nowMs); estimate != nil && estimate.EmptyBeforeReset {
+				w.RunOut = estimate
 			}
 		}
-		nextProviders[i] = next
 	}
+	return EnrichRunOutResult{Providers: next, History: history}
+}
 
-	return EnrichRunOutResult{Providers: nextProviders, History: history}
+// A missing or repeated ID cannot safely select a historical series.
+func uniqueWindowID(windows []LimitWindow, index int) bool {
+	id := windows[index].ID
+	if id == "" {
+		return false
+	}
+	for j := range windows {
+		if j != index && windows[j].ID == id {
+			return false
+		}
+	}
+	return true
 }

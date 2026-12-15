@@ -108,7 +108,7 @@ func TestTryGrokBillingRPC_GateDecidesLaunch(t *testing.T) {
 		setGrokRPCGate(t, true, "1")
 		email := grokAccountEmail
 		got := TryGrokBillingRPC(grokNowMs, &email)
-		if got == nil || got.Primary == nil || got.Primary.UsedPercentage != 25 {
+		if got == nil || got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 25 {
 			t.Fatalf("enabled probe: got %+v, want a 25%% meter", got)
 		}
 		if got.Source != "grok agent stdio x.ai/billing" {
@@ -194,14 +194,14 @@ func TestCollectGrokLimits_RPCGateOffBorrowsOrIdentityOnly(t *testing.T) {
 		dir := writeFakeGrok(t, grokSuccessBody)
 		setGrokRPCGate(t, false, "")
 		got := CollectGrokLimits(grokNowMs, grokRPCOptions(t, grokActiveAuthJSON()))
-		if got.Source != "omp usage_history" || got.Primary == nil {
-			t.Fatalf("Source %q, Primary %v: want the borrowed observation", got.Source, got.Primary)
+		if got.Source != "omp usage_history" || got.Window(SlotPrimary) == nil {
+			t.Fatalf("Source %q, Primary %v: want the borrowed observation", got.Source, got.Window(SlotPrimary))
 		}
 		if got.FetchedAtMs != grokObservedAtMs {
 			t.Fatalf("FetchedAtMs: got %d, want the observation time %d", got.FetchedAtMs, grokObservedAtMs)
 		}
-		if got.Primary.UsedPercentage != 50 || got.Secondary == nil || got.Secondary.UsedPercentage != 25 {
-			t.Fatalf("borrowed windows: got primary %+v, secondary %+v, want 50%% and 25%% used", got.Primary, got.Secondary)
+		if got.Window(SlotPrimary).UsedPercentage != 50 || got.Window(SlotSecondary) == nil || got.Window(SlotSecondary).UsedPercentage != 25 {
+			t.Fatalf("borrowed windows: got primary %+v, secondary %+v, want 50%% and 25%% used", got.Window(SlotPrimary), got.Window(SlotSecondary))
 		}
 		checkGrokPlan(t, got.PlanType, "Heavy")
 		if grokLaunched(dir) {
@@ -220,7 +220,7 @@ func TestCollectGrokLimits_RPCGateOffBorrowsOrIdentityOnly(t *testing.T) {
 		if got.Note == nil || !containsStr(*got.Note, grokAccountEmail) || !containsStr(*got.Note, "disabled") {
 			t.Fatalf("Note: got %v, want the account and a disabled reason", got.Note)
 		}
-		if got.Primary != nil || got.Secondary != nil || got.Tertiary != nil {
+		if got.Window(SlotPrimary) != nil || got.Window(SlotSecondary) != nil || got.Window(SlotTertiary) != nil {
 			t.Fatalf("identity-only must carry no windows, got %+v", got)
 		}
 		if grokLaunched(dir) {
@@ -234,7 +234,7 @@ func TestCollectGrokLimits_RPCGateOffBorrowsOrIdentityOnly(t *testing.T) {
 		dir := writeFakeGrok(t, grokSuccessBody)
 		setGrokRPCGate(t, false, "")
 		got := CollectGrokLimits(grokNowMs, grokRPCOptions(t, grokActiveAuthJSON()))
-		if got.Source == "omp usage_history" || got.Primary != nil {
+		if got.Source == "omp usage_history" || got.Window(SlotPrimary) != nil {
 			t.Fatalf("borrowed another account's windows: Source %q", got.Source)
 		}
 		if got.Note != nil && containsStr(*got.Note, otherEmail) {
@@ -255,7 +255,7 @@ func TestCollectGrokLimits_RPCUnavailableAndFailedHaveDistinctReasons(t *testing
 		if got.Note == nil || !containsStr(*got.Note, "executable unavailable") {
 			t.Fatalf("Note: got %v, want an executable-unavailable reason", got.Note)
 		}
-		if got.Primary != nil || got.Secondary != nil || got.Tertiary != nil {
+		if got.Window(SlotPrimary) != nil || got.Window(SlotSecondary) != nil || got.Window(SlotTertiary) != nil {
 			t.Fatalf("unavailable probe must carry no windows, got %+v", got)
 		}
 	})
@@ -271,7 +271,7 @@ func TestCollectGrokLimits_RPCUnavailableAndFailedHaveDistinctReasons(t *testing
 		if containsStr(*got.Note, "executable") {
 			t.Fatalf("a probe that ran must not claim the executable is missing: %v", got.Note)
 		}
-		if got.Primary != nil || got.Secondary != nil || got.Tertiary != nil {
+		if got.Window(SlotPrimary) != nil || got.Window(SlotSecondary) != nil || got.Window(SlotTertiary) != nil {
 			t.Fatalf("failed probe must carry no windows, got %+v", got)
 		}
 	})
@@ -282,8 +282,8 @@ func TestCollectGrokLimits_EnabledRPCRetainsPlan(t *testing.T) {
 	writeFakeGrok(t, grokSuccessBody)
 	setGrokRPCGate(t, true, "1")
 	got := CollectGrokLimits(grokNowMs, grokRPCOptions(t, grokActiveAuthJSON()))
-	if got.Source != "grok agent stdio x.ai/billing" || got.Primary == nil || got.Primary.UsedPercentage != 25 {
-		t.Fatalf("Source %q, Primary %v: want the 25%% RPC meter", got.Source, got.Primary)
+	if got.Source != "grok agent stdio x.ai/billing" || got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 25 {
+		t.Fatalf("Source %q, Primary %v: want the 25%% RPC meter", got.Source, got.Window(SlotPrimary))
 	}
 	checkGrokPlan(t, got.PlanType, "Heavy")
 }
@@ -295,8 +295,8 @@ func TestCollectGrokLimits_WebWinsWithoutLaunchingRPC(t *testing.T) {
 	opts := grokRPCOptions(t, grokActiveAuthJSON())
 	opts.FetchWebBilling = func(string) *LimitWindow { return &LimitWindow{UsedPercentage: 10} }
 	got := CollectGrokLimits(grokNowMs, opts)
-	if got.Primary == nil || got.Primary.UsedPercentage != 10 {
-		t.Fatalf("Primary %v: want the web meter", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 10 {
+		t.Fatalf("Primary %v: want the web meter", got.Window(SlotPrimary))
 	}
 	if grokLaunched(dir) {
 		t.Fatal("a successful web response must not launch the RPC probe")

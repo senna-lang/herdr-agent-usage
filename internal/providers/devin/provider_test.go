@@ -65,7 +65,7 @@ func TestProviderResolveUsage_NoStore(t *testing.T) {
 
 // The adapter owns Devin's limit-id vocabulary: the shared layer consumes
 // the normalized slot and duration, never the id strings.
-func TestLimitWindowSlot(t *testing.T) {
+func TestDescribeLimitWindow(t *testing.T) {
 	for _, c := range []struct {
 		limitID string
 		slot    provider.LimitWindowSlot
@@ -76,9 +76,9 @@ func TestLimitWindowSlot(t *testing.T) {
 		{"devin:unknown", provider.LimitWindowNone, 0},
 		{"", provider.LimitWindowNone, 0},
 	} {
-		slot, minutes := Provider.LimitWindowSlot(c.limitID)
-		if slot != c.slot || minutes != c.minutes {
-			t.Errorf("LimitWindowSlot(%q) = (%v, %d), want (%v, %d)", c.limitID, slot, minutes, c.slot, c.minutes)
+		d, ok := Provider.DescribeLimitWindow(c.limitID, 0)
+		if ok != (c.slot != provider.LimitWindowNone) || d.Slot != c.slot || d.WindowMinutes != c.minutes || (ok && d.ID != c.limitID) {
+			t.Errorf("DescribeLimitWindow(%q) = (%+v, %v), want (%v, %d)", c.limitID, d, ok, c.slot, c.minutes)
 		}
 	}
 }

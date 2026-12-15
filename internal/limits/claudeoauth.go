@@ -41,10 +41,7 @@ const (
 // ClaudeOAuthUsage is the normalized window set returned by Anthropic's
 // /api/oauth/usage endpoint.
 type ClaudeOAuthUsage struct {
-	Primary   *LimitWindow
-	Secondary *LimitWindow
-	Tertiary  *LimitWindow
-	Extra     []*LimitWindow
+	Windows []LimitWindow
 }
 
 // claudeOAuthHTTPClient never follows a redirect, so the bearer token cannot
@@ -94,10 +91,7 @@ func parseClaudeOAuthUsage(body []byte) (*ClaudeOAuthUsage, error) {
 		return nil, fmt.Errorf("oauth usage response had no usable windows")
 	}
 	return &ClaudeOAuthUsage{
-		Primary:   primary,
-		Secondary: secondary,
-		Tertiary:  tertiary,
-		Extra:     extra,
+		Windows: claudeWindows(primary, secondary, tertiary, extra),
 	}, nil
 }
 
@@ -109,30 +103,12 @@ func claudeOAuthQuotaCache(cachePath string) quotaCache {
 	}
 }
 
-func hasClaudeOAuthWindows(usage *ClaudeOAuthUsage) bool {
-	if usage == nil {
-		return false
-	}
-	if usage.Primary != nil || usage.Secondary != nil || usage.Tertiary != nil {
-		return true
-	}
-	for _, w := range usage.Extra {
-		if w != nil {
-			return true
-		}
-	}
-	return false
-}
-
 func hasScopedWindows(pl *ProviderLimits) bool {
 	if pl == nil {
 		return false
 	}
-	if pl.Tertiary != nil {
-		return true
-	}
-	for _, w := range pl.Extra {
-		if w != nil {
+	for _, w := range pl.Windows {
+		if w.Scope != nil {
 			return true
 		}
 	}
@@ -197,7 +173,7 @@ func collectClaudeOAuthUsage(
 		fetchFn = fetchClaudeOAuthUsage
 	}
 	usage, err := fetchFn(creds.AccessToken)
-	if err != nil || !hasClaudeOAuthWindows(usage) {
+	if err != nil || usage == nil || len(usage.Windows) == 0 {
 		if cachePath != "" {
 			cache.save(quotaCacheEntry{
 				FetchedAtMs: nowMs,
@@ -218,10 +194,7 @@ func collectClaudeOAuthUsage(
 	pl := ProviderLimits{
 		ProviderID:  "claude",
 		Label:       "Claude",
-		Primary:     usage.Primary,
-		Secondary:   usage.Secondary,
-		Tertiary:    usage.Tertiary,
-		Extra:       usage.Extra,
+		Windows:     usage.Windows,
 		Source:      "claude oauth usage",
 		FetchedAtMs: nowMs,
 	}
@@ -241,7 +214,7 @@ func collectClaudeOAuthUsage(
 // lacks them. Each attached window is checked for expiry against the OAuth
 // snapshot's own observation time rather than inheriting out.FetchedAtMs.
 func mergeClaudeScopedWindows(out *ProviderLimits, oauthFresh, oauthPreserved *ProviderLimits, nowMs int64) {
-	if out == nil || out.Tertiary != nil || len(out.Extra) > 0 {
+	if out == nil || hasScopedWindows(out) {
 		return
 	}
 	var scopedSource *ProviderLimits
@@ -253,14 +226,12 @@ func mergeClaudeScopedWindows(out *ProviderLimits, oauthFresh, oauthPreserved *P
 	default:
 		return
 	}
-	if scopedSource.Tertiary != nil {
-		out.Tertiary = expireWindowAt(scopedSource.Tertiary, scopedSource.FetchedAtMs, nowMs)
-	}
-	if len(scopedSource.Extra) > 0 {
-		extra := make([]*LimitWindow, len(scopedSource.Extra))
-		for i, w := range scopedSource.Extra {
-			extra[i] = expireWindowAt(w, scopedSource.FetchedAtMs, nowMs)
+	// out may be a shallow copy of a cached reading. Never append into its backing array.
+	windows := out.Windows[:len(out.Windows):len(out.Windows)]
+	for _, w := range scopedSource.Windows {
+		if w.Scope != nil {
+			windows = append(windows, expireWindowAt(w, scopedSource.FetchedAtMs, nowMs))
 		}
-		out.Extra = extra
 	}
+	out.Windows = windows
 }

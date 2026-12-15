@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -69,9 +70,10 @@ func sampleOAuthUsage(fiveHourPct, sevenDayPct, fablePct float64, fiveHourReset,
 	sessionMin := claudeSessionWindowMinutes
 	weeklyMin := claudeWeeklyWindowMinutes
 	return &ClaudeOAuthUsage{
-		Primary:   &LimitWindow{UsedPercentage: fiveHourPct, WindowMinutes: &sessionMin, ResetsAt: &fiveHourReset},
-		Secondary: &LimitWindow{UsedPercentage: sevenDayPct, WindowMinutes: &weeklyMin, ResetsAt: &sevenDayReset},
-		Tertiary:  &LimitWindow{UsedPercentage: fablePct, WindowMinutes: &weeklyMin, ResetsAt: &fableReset, Label: "Fable 7d"},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: fiveHourPct, WindowMinutes: &sessionMin, ResetsAt: &fiveHourReset},
+			{Slot: SlotSecondary, UsedPercentage: sevenDayPct, WindowMinutes: &weeklyMin, ResetsAt: &sevenDayReset},
+			{Slot: SlotTertiary, UsedPercentage: fablePct, WindowMinutes: &weeklyMin, ResetsAt: &fableReset, Scope: &LimitScope{Label: "Fable"}},
+		},
 	}
 }
 
@@ -81,21 +83,22 @@ func TestParseAndFetchClaudeOAuthUsage_PayloadHeadersAndSecurity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parseClaudeOAuthUsage error: %v", err)
 		}
-		if usage.Primary == nil || usage.Primary.UsedPercentage != 29 || usage.Primary.WindowMinutes == nil || *usage.Primary.WindowMinutes != 300 {
-			t.Fatalf("primary = %+v", usage.Primary)
+		parsed := ProviderLimits{Windows: usage.Windows}
+		if parsed.Window(SlotPrimary) == nil || parsed.Window(SlotPrimary).UsedPercentage != 29 || parsed.Window(SlotPrimary).WindowMinutes == nil || *parsed.Window(SlotPrimary).WindowMinutes != 300 {
+			t.Fatalf("primary = %+v", parsed.Window(SlotPrimary))
 		}
-		if usage.Secondary == nil || usage.Secondary.UsedPercentage != 50 || usage.Secondary.WindowMinutes == nil || *usage.Secondary.WindowMinutes != 10080 {
-			t.Fatalf("secondary = %+v", usage.Secondary)
+		if parsed.Window(SlotSecondary) == nil || parsed.Window(SlotSecondary).UsedPercentage != 50 || parsed.Window(SlotSecondary).WindowMinutes == nil || *parsed.Window(SlotSecondary).WindowMinutes != 10080 {
+			t.Fatalf("secondary = %+v", parsed.Window(SlotSecondary))
 		}
-		if usage.Tertiary == nil || usage.Tertiary.Label != "Fable 7d" || usage.Tertiary.UsedPercentage != 86 || usage.Tertiary.WindowMinutes == nil || *usage.Tertiary.WindowMinutes != 10080 {
-			t.Fatalf("tertiary = %+v", usage.Tertiary)
+		if parsed.Window(SlotTertiary) == nil || parsed.Window(SlotTertiary).Scope.Label != "Fable" || parsed.Window(SlotTertiary).UsedPercentage != 86 || parsed.Window(SlotTertiary).WindowMinutes == nil || *parsed.Window(SlotTertiary).WindowMinutes != 10080 {
+			t.Fatalf("tertiary = %+v", parsed.Window(SlotTertiary))
 		}
 		wantReset := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC).Unix()
-		if usage.Tertiary.ResetsAt == nil || *usage.Tertiary.ResetsAt != wantReset {
-			t.Fatalf("tertiary resetsAt = %v, want %d", usage.Tertiary.ResetsAt, wantReset)
+		if parsed.Window(SlotTertiary).ResetsAt == nil || *parsed.Window(SlotTertiary).ResetsAt != wantReset {
+			t.Fatalf("tertiary resetsAt = %v, want %d", parsed.Window(SlotTertiary).ResetsAt, wantReset)
 		}
-		if len(usage.Extra) != 0 {
-			t.Fatalf("extra = %+v, want empty", usage.Extra)
+		if len(usage.Windows) != 3 {
+			t.Fatalf("extra = %+v, want empty", usage.Windows)
 		}
 	})
 
@@ -131,8 +134,9 @@ func TestParseAndFetchClaudeOAuthUsage_PayloadHeadersAndSecurity(t *testing.T) {
 		if gotUA != "claude-code/2.1.346" {
 			t.Fatalf("User-Agent = %q", gotUA)
 		}
-		if usage.Tertiary == nil || usage.Tertiary.Label != "Fable 7d" {
-			t.Fatalf("tertiary = %+v", usage.Tertiary)
+		parsed := ProviderLimits{Windows: usage.Windows}
+		if parsed.Window(SlotTertiary) == nil || parsed.Window(SlotTertiary).Scope.Label != "Fable" {
+			t.Fatalf("tertiary = %+v", parsed.Window(SlotTertiary))
 		}
 	})
 
@@ -209,14 +213,14 @@ func TestCollectClaudeLimits_OAuthOnly_WithProvenanceAndPlan(t *testing.T) {
 	if got.Source != "claude oauth usage" {
 		t.Fatalf("source = %q, want %q", got.Source, "claude oauth usage")
 	}
-	if got.Primary == nil || got.Primary.UsedPercentage != 29 || got.Primary.WindowMinutes == nil || *got.Primary.WindowMinutes != 300 {
-		t.Fatalf("primary = %+v", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 29 || got.Window(SlotPrimary).WindowMinutes == nil || *got.Window(SlotPrimary).WindowMinutes != 300 {
+		t.Fatalf("primary = %+v", got.Window(SlotPrimary))
 	}
-	if got.Secondary == nil || got.Secondary.UsedPercentage != 50 || got.Secondary.WindowMinutes == nil || *got.Secondary.WindowMinutes != 10080 {
-		t.Fatalf("secondary = %+v", got.Secondary)
+	if got.Window(SlotSecondary) == nil || got.Window(SlotSecondary).UsedPercentage != 50 || got.Window(SlotSecondary).WindowMinutes == nil || *got.Window(SlotSecondary).WindowMinutes != 10080 {
+		t.Fatalf("secondary = %+v", got.Window(SlotSecondary))
 	}
-	if got.Tertiary == nil || got.Tertiary.Label != "Fable 7d" || got.Tertiary.UsedPercentage != 86 || got.Tertiary.WindowMinutes == nil || *got.Tertiary.WindowMinutes != 10080 {
-		t.Fatalf("tertiary = %+v", got.Tertiary)
+	if got.Window(SlotTertiary) == nil || got.Window(SlotTertiary).Scope.Label != "Fable" || got.Window(SlotTertiary).UsedPercentage != 86 || got.Window(SlotTertiary).WindowMinutes == nil || *got.Window(SlotTertiary).WindowMinutes != 10080 {
+		t.Fatalf("tertiary = %+v", got.Window(SlotTertiary))
 	}
 	if got.PlanType == nil || *got.PlanType != "Max 20x" {
 		gotPlan := "<nil>"
@@ -303,20 +307,21 @@ func TestCollectClaudeLimits_StatusLineFresherMergesOAuthScopedWindow(t *testing
 	if got.FetchedAtMs != statusAt {
 		t.Fatalf("fetchedAtMs = %d, want %d", got.FetchedAtMs, statusAt)
 	}
-	if got.Primary == nil || got.Primary.UsedPercentage != 33 {
-		t.Fatalf("primary = %+v, want 33%% from statusLine", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 33 {
+		t.Fatalf("primary = %+v, want 33%% from statusLine", got.Window(SlotPrimary))
 	}
-	if got.Secondary == nil || got.Secondary.UsedPercentage != 52 {
-		t.Fatalf("secondary = %+v, want 52%% from statusLine", got.Secondary)
+	if got.Window(SlotSecondary) == nil || got.Window(SlotSecondary).UsedPercentage != 52 {
+		t.Fatalf("secondary = %+v, want 52%% from statusLine", got.Window(SlotSecondary))
 	}
-	if got.Tertiary == nil || got.Tertiary.Label != "Fable 7d" || got.Tertiary.UsedPercentage != 86 {
-		t.Fatalf("tertiary = %+v, want Fable 7d 86%% merged from OAuth", got.Tertiary)
+	if got.Window(SlotTertiary) == nil || got.Window(SlotTertiary).Scope.Label != "Fable" || got.Window(SlotTertiary).UsedPercentage != 86 {
+		t.Fatalf("tertiary = %+v, want Fable 7d 86%% merged from OAuth", got.Window(SlotTertiary))
 	}
 }
 
 func TestCollectClaudeLimits_MergedExpiredOAuthTertiaryResetsToZero(t *testing.T) {
-	const t0 = int64(1_800_000_000_000)
+	t0 := time.Date(2026, 12, 13, 16, 40, 0, 0, time.UTC).UnixMilli()
 	dir := t.TempDir()
+	t.Setenv("USAGEBAR_OMP_AGENT_DB", filepath.Join(dir, "missing-agent.db"))
 	jsonPath := filepath.Join(dir, "claude.json")
 	statusPath := filepath.Join(dir, "statusline.json")
 	credsPath := filepath.Join(dir, ".credentials.json")
@@ -327,66 +332,67 @@ func TestCollectClaudeLimits_MergedExpiredOAuthTertiaryResetsToZero(t *testing.T
 	}`)
 	writeTestCredentialsFile(t, credsPath, testOAuthAccessToken, t0+3_600_000, "acct-uuid-111", "org-uuid-111")
 
-	// Fable window resets at t0 + 30s.
-	fableResetSec := (t0 + 30_000) / 1000
-	fetchFn := func(string) (*ClaudeOAuthUsage, error) {
-		return sampleOAuthUsage(15, 40, 86, t0/1000+7200, t0/1000+86400, fableResetSec), nil
-	}
-
-	// Populate OAuth cache at t0 (before fableResetSec).
-	_ = CollectClaudeLimits(t0, CollectClaudeLimitsOptions{
+	opts := CollectClaudeLimitsOptions{
 		StatusLineCachePath: statusPath,
 		ClaudeJSONPath:      jsonPath,
 		ShowModelLimits:     true,
 		CredentialsPath:     credsPath,
 		OAuthCachePath:      oauthCachePath,
-		FetchOAuthUsage:     fetchFn,
-	})
+		FetchOAuthUsage: func(string) (*ClaudeOAuthUsage, error) {
+			return parseClaudeOAuthUsage([]byte(`{
+				"five_hour": {"utilization": 15, "resets_at": "2026-12-13T17:40:00Z"},
+				"seven_day": {"utilization": 40, "resets_at": "2026-12-18T12:00:00Z"},
+				"limits": [
+					{"kind": "weekly_scoped", "percent": 86, "resets_at": "2026-12-13T16:40:30Z",
+					 "scope": {"model": {"id": "fable", "display_name": "Fable"}}},
+					{"kind": "weekly_scoped", "percent": 63, "resets_at": "2026-12-13T16:41:31Z",
+					 "scope": {"model": {"id": "opus", "display_name": "Opus"}}}
+				]
+			}`))
+		},
+	}
+	first := CollectClaudeLimits(t0, opts)
+	fable := first.Window(SlotTertiary)
+	if first.Source != "claude oauth usage" || fable == nil || fable.UsedPercentage != 86 ||
+		fable.ResetsAt == nil || *fable.ResetsAt != t0/1000+30 {
+		t.Fatalf("expected a pre-reset OAuth reading, got %+v", first)
+	}
 
-	// statusLine written at t0 + 60s (AFTER fableResetSec).
+	// Fable reset between the OAuth observation and the newer statusLine.
 	statusAt := t0 + 60_000
+	sessionReset, weeklyReset := t0/1000+7200, t0/1000+86400
 	if err := WriteClaudeLimitsCache(RateLimitsInput{
 		FiveHour: &struct {
 			UsedPercentage float64
 			ResetsAt       int64
-		}{22, t0/1000 + 7200},
+		}{22, sessionReset},
 		SevenDay: &struct {
 			UsedPercentage float64
 			ResetsAt       int64
-		}{45, t0/1000 + 86400},
+		}{45, weeklyReset},
 		AccountEmail:     "dev@example.com",
 		OrganizationUUID: "org-uuid-111",
 	}, statusAt, statusPath); err != nil {
 		t.Fatal(err)
 	}
 
-	// Collect at t0 + 90s: OAuth cache is still fresh (within 3m), statusLine wins,
-	// and merged Tertiary must expire against OAuth's observation time (t0 < fableResetSec <= nowMs).
-	got := CollectClaudeLimits(t0+90_000, CollectClaudeLimitsOptions{
-		StatusLineCachePath: statusPath,
-		ClaudeJSONPath:      jsonPath,
-		ShowModelLimits:     true,
-		CredentialsPath:     credsPath,
-		OAuthCachePath:      oauthCachePath,
-		FetchOAuthUsage:     fetchFn,
-	})
-	if got.Source != "claude statusLine cache" {
-		t.Fatalf("source = %q, want statusLine", got.Source)
+	// The OAuth cache is still fresh and Opus has one second left.
+	got := CollectClaudeLimits(t0+90_000, opts)
+	if got.Source != "claude statusLine cache" || got.FetchedAtMs != statusAt {
+		t.Fatalf("source = %q at %d, want statusLine at %d", got.Source, got.FetchedAtMs, statusAt)
 	}
-	if got.Tertiary == nil {
-		t.Fatal("expected merged Tertiary window")
+	sessionMin, weeklyMin := claudeSessionWindowMinutes, claudeWeeklyWindowMinutes
+	opusReset := t0/1000 + 91
+	want := []LimitWindow{
+		{ID: "anthropic:5h", Slot: SlotPrimary, UsedPercentage: 22, WindowMinutes: &sessionMin, ResetsAt: &sessionReset},
+		{ID: "anthropic:7d", Slot: SlotSecondary, UsedPercentage: 45, WindowMinutes: &weeklyMin, ResetsAt: &weeklyReset},
+		{ID: "anthropic:7d:fable", Scope: &LimitScope{ID: "fable", Label: "Fable"}, Slot: SlotTertiary, WindowMinutes: &weeklyMin},
+		{ID: "anthropic:7d:opus", Scope: &LimitScope{ID: "opus", Label: "Opus"}, UsedPercentage: 63, WindowMinutes: &weeklyMin, ResetsAt: &opusReset},
 	}
-	if got.Tertiary.UsedPercentage != 0 {
-		t.Fatalf("tertiary used = %v, want 0 after reset elapsed", got.Tertiary.UsedPercentage)
-	}
-	if got.Tertiary.ResetsAt != nil {
-		t.Fatalf("tertiary resetsAt = %v, want nil after reset elapsed", got.Tertiary.ResetsAt)
-	}
-	if got.Tertiary.Label != "Fable 7d" {
-		t.Fatalf("tertiary label = %q, want Fable 7d", got.Tertiary.Label)
-	}
-	if got.Tertiary.WindowMinutes == nil || *got.Tertiary.WindowMinutes != claudeWeeklyWindowMinutes {
-		t.Fatalf("tertiary windowMinutes = %v, want %d", got.Tertiary.WindowMinutes, claudeWeeklyWindowMinutes)
+	if !reflect.DeepEqual(got.Windows, want) {
+		gotJSON, _ := json.Marshal(got.Windows)
+		wantJSON, _ := json.Marshal(want)
+		t.Fatalf("merged windows = %s, want %s", gotJSON, wantJSON)
 	}
 }
 
@@ -425,7 +431,7 @@ func TestCollectClaudeLimits_OAuthCachingBackoffPreservationAndNoTokenLeak(t *te
 
 	// 1. Initial fetch at t0.
 	got1 := CollectClaudeLimits(t0, opts)
-	if fetchCalls != 1 || got1.Tertiary == nil || got1.Tertiary.UsedPercentage != 77 {
+	if fetchCalls != 1 || got1.Window(SlotTertiary) == nil || got1.Window(SlotTertiary).UsedPercentage != 77 {
 		t.Fatalf("call 1: fetchCalls=%d got=%+v", fetchCalls, got1)
 	}
 
@@ -447,7 +453,7 @@ func TestCollectClaudeLimits_OAuthCachingBackoffPreservationAndNoTokenLeak(t *te
 	// 3. After 3m TTL -> refetches and updates snapshot at t0 + 4m.
 	fablePct = 81.0
 	got3 := CollectClaudeLimits(t0+4*minute, opts)
-	if fetchCalls != 2 || got3.Tertiary == nil || got3.Tertiary.UsedPercentage != 81 {
+	if fetchCalls != 2 || got3.Window(SlotTertiary) == nil || got3.Window(SlotTertiary).UsedPercentage != 81 {
 		t.Fatalf("call 3 after 3m: fetchCalls=%d got=%+v", fetchCalls, got3)
 	}
 
@@ -476,8 +482,8 @@ func TestCollectClaudeLimits_OAuthCachingBackoffPreservationAndNoTokenLeak(t *te
 	if got4.Source != "claude statusLine cache" {
 		t.Fatalf("call 4 source = %q, want statusLine", got4.Source)
 	}
-	if got4.Tertiary == nil || got4.Tertiary.Label != "Fable 7d" || got4.Tertiary.UsedPercentage != 81 {
-		t.Fatalf("call 4 tertiary = %+v, want preserved Fable 7d 81%%", got4.Tertiary)
+	if got4.Window(SlotTertiary) == nil || got4.Window(SlotTertiary).Scope.Label != "Fable" || got4.Window(SlotTertiary).UsedPercentage != 81 {
+		t.Fatalf("call 4 tertiary = %+v, want preserved Fable 7d 81%%", got4.Window(SlotTertiary))
 	}
 
 	// 5. Within 10m failure backoff (t0 + 14m): does NOT refetch, still merges preserved Fable 7d.
@@ -485,8 +491,8 @@ func TestCollectClaudeLimits_OAuthCachingBackoffPreservationAndNoTokenLeak(t *te
 	if fetchCalls != 3 {
 		t.Fatalf("call 5 during 10m backoff: fetchCalls=%d, want 3", fetchCalls)
 	}
-	if got5.Tertiary == nil || got5.Tertiary.Label != "Fable 7d" || got5.Tertiary.UsedPercentage != 81 {
-		t.Fatalf("call 5 tertiary = %+v, want preserved Fable 7d 81%%", got5.Tertiary)
+	if got5.Window(SlotTertiary) == nil || got5.Window(SlotTertiary).Scope.Label != "Fable" || got5.Window(SlotTertiary).UsedPercentage != 81 {
+		t.Fatalf("call 5 tertiary = %+v, want preserved Fable 7d 81%%", got5.Window(SlotTertiary))
 	}
 
 	// 6. Past 60m preserved max age (last good fetch was at t0 + 4m; now is t0 + 65m):
@@ -495,8 +501,8 @@ func TestCollectClaudeLimits_OAuthCachingBackoffPreservationAndNoTokenLeak(t *te
 	if fetchCalls != 4 {
 		t.Fatalf("call 6 after backoff: fetchCalls=%d, want 4", fetchCalls)
 	}
-	if got6.Tertiary != nil {
-		t.Fatalf("call 6 tertiary = %+v, want nil past 60m preservation limit", got6.Tertiary)
+	if got6.Window(SlotTertiary) != nil {
+		t.Fatalf("call 6 tertiary = %+v, want nil past 60m preservation limit", got6.Window(SlotTertiary))
 	}
 }
 
@@ -532,7 +538,7 @@ func TestCollectClaudeLimits_OAuthAccountIsolationAndOrgMismatch(t *testing.T) {
 	}
 
 	gotA := CollectClaudeLimits(t0, opts)
-	if fetchCalls != 1 || gotA.Tertiary == nil || gotA.Tertiary.UsedPercentage != 30 {
+	if fetchCalls != 1 || gotA.Window(SlotTertiary) == nil || gotA.Window(SlotTertiary).UsedPercentage != 30 {
 		t.Fatalf("account A: fetchCalls=%d got=%+v", fetchCalls, gotA)
 	}
 
@@ -543,7 +549,7 @@ func TestCollectClaudeLimits_OAuthAccountIsolationAndOrgMismatch(t *testing.T) {
 	writeTestCredentialsFile(t, credsPath, "token-B", t0+3_600_000, "acct-B", "org-B")
 
 	gotB := CollectClaudeLimits(t0+30_000, opts)
-	if fetchCalls != 2 || gotB.Tertiary == nil || gotB.Tertiary.UsedPercentage != 80 {
+	if fetchCalls != 2 || gotB.Window(SlotTertiary) == nil || gotB.Window(SlotTertiary).UsedPercentage != 80 {
 		t.Fatalf("account B: fetchCalls=%d got=%+v", fetchCalls, gotB)
 	}
 
@@ -557,7 +563,7 @@ func TestCollectClaudeLimits_OAuthAccountIsolationAndOrgMismatch(t *testing.T) {
 	if fetchCalls != 2 {
 		t.Fatalf("org mismatch should not call fetch, fetchCalls=%d", fetchCalls)
 	}
-	if gotMismatch.Primary != nil || gotMismatch.Tertiary != nil || gotMismatch.Source != "none" {
+	if gotMismatch.Window(SlotPrimary) != nil || gotMismatch.Window(SlotTertiary) != nil || gotMismatch.Source != "none" {
 		t.Fatalf("org mismatch should ignore OAuth completely, got %+v", gotMismatch)
 	}
 }
@@ -579,21 +585,21 @@ func TestCollectClaudeLimits_OAuthRequiresModelLimitsOptIn(t *testing.T) {
 		return nil, nil
 	}
 	opts.FetchOAuthUsage = noFetch
-	if got := CollectClaudeLimits(nowMs, opts); got.Source != "none" || got.Tertiary != nil {
+	if got := CollectClaudeLimits(nowMs, opts); got.Source != "none" || got.Window(SlotTertiary) != nil {
 		t.Fatalf("expected no OAuth reading without the model-limit opt-in, got %+v", got)
 	}
 
 	opts.ShowModelLimits = true
 	opts.FetchOAuthUsage = func(string) (*ClaudeOAuthUsage, error) { return parseClaudeOAuthUsage(testClaudeOAuthPayloadJSON()) }
-	if got := CollectClaudeLimits(nowMs, opts); got.Tertiary == nil || got.Tertiary.Label != "Fable 7d" {
+	if got := CollectClaudeLimits(nowMs, opts); got.Window(SlotTertiary) == nil || got.Window(SlotTertiary).Scope.Label != "Fable" {
 		t.Fatalf("expected an OAuth model window to cache, got %+v", got)
 	}
 	opts.FetchOAuthUsage = noFetch
-	if got := CollectClaudeLimits(nowMs+1_000, opts); got.Tertiary == nil || got.Tertiary.Label != "Fable 7d" {
+	if got := CollectClaudeLimits(nowMs+1_000, opts); got.Window(SlotTertiary) == nil || got.Window(SlotTertiary).Scope.Label != "Fable" {
 		t.Fatalf("expected a fresh cached OAuth model window, got %+v", got)
 	}
 	opts.ShowModelLimits = false
-	if got := CollectClaudeLimits(nowMs+2_000, opts); got.Source != "none" || got.Tertiary != nil {
+	if got := CollectClaudeLimits(nowMs+2_000, opts); got.Source != "none" || got.Window(SlotTertiary) != nil {
 		t.Fatalf("expected opt-out to ignore fresh OAuth cache, got %+v", got)
 	}
 }
@@ -619,7 +625,7 @@ func TestCollectClaudeLimits_ExpiredOAuthTokenSkipsNetwork(t *testing.T) {
 	if fetchCalls != 0 {
 		t.Fatalf("expired token must skip network call, fetchCalls=%d", fetchCalls)
 	}
-	if got.Primary != nil || got.Tertiary != nil {
+	if got.Window(SlotPrimary) != nil || got.Window(SlotTertiary) != nil {
 		t.Fatalf("expected no windows for expired token without cache, got %+v", got)
 	}
 }

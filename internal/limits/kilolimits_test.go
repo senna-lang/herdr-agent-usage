@@ -59,10 +59,10 @@ func readCachedMonth(t *testing.T, path, accountID string) *float64 {
 	if !ok {
 		t.Fatalf("no cache at %s", path)
 	}
-	if entry.AccountID != accountID || entry.Limits == nil || entry.Limits.Tertiary == nil {
+	if entry.AccountID != accountID || entry.Limits == nil || entry.Limits.Window(SlotTertiary) == nil {
 		return nil
 	}
-	month := entry.Limits.Tertiary.UsedPercentage
+	month := entry.Limits.Window(SlotTertiary).UsedPercentage
 	return &month
 }
 
@@ -103,21 +103,22 @@ func TestCollectKiloLimits_ASubscriberGetsExactlyOneMonthlyWindow(t *testing.T) 
 	}
 	// Kilo publishes no 5h or 7h bucket. Those windows must stay nil rather
 	// than borrow the monthly number, so the sidebar shows no short-window bar.
-	if pl.Primary != nil || pl.Secondary != nil {
+	if pl.Window(SlotPrimary) != nil || pl.Window(SlotSecondary) != nil {
 		t.Fatalf("short windows invented: %+v", pl)
 	}
-	if pl.Tertiary == nil {
+	if pl.Window(SlotTertiary) == nil {
 		t.Fatal("no monthly window")
 	}
+	assertWindowIDs(t, pl.Windows, "kilo-pass:subscription:1mo")
 	// 3.42 of a 30.00 allowance: the bonus credits are granted into the same
 	// period and expire with it, so they are allowance too.
-	if pl.Tertiary.UsedPercentage < 11.39 || pl.Tertiary.UsedPercentage > 11.41 {
-		t.Fatalf("used = %v", pl.Tertiary.UsedPercentage)
+	if pl.Window(SlotTertiary).UsedPercentage < 11.39 || pl.Window(SlotTertiary).UsedPercentage > 11.41 {
+		t.Fatalf("used = %v", pl.Window(SlotTertiary).UsedPercentage)
 	}
-	if pl.Tertiary.WindowMinutes == nil || *pl.Tertiary.WindowMinutes != 43200 {
-		t.Fatalf("window minutes = %v", pl.Tertiary.WindowMinutes)
+	if pl.Window(SlotTertiary).WindowMinutes == nil || *pl.Window(SlotTertiary).WindowMinutes != 43200 {
+		t.Fatalf("window minutes = %v", pl.Window(SlotTertiary).WindowMinutes)
 	}
-	if pl.Tertiary.ResetsAt == nil {
+	if pl.Window(SlotTertiary).ResetsAt == nil {
 		t.Fatal("no reset time")
 	}
 	if pl.PlanType == nil || !strings.Contains(*pl.PlanType, "Kilo Pass") {
@@ -134,7 +135,7 @@ func TestCollectKiloLimits_NoSubscriptionShowsBalanceAndNoBar(t *testing.T) {
 	// bar — only the facts that were actually reported.
 	pl := collect(t, kiloStore(t, "tok"), &KiloPassState{}, nil, &KiloBalance{Balance: 0, IsDepleted: true}, nil)
 
-	for _, w := range []*LimitWindow{pl.Primary, pl.Secondary, pl.Tertiary} {
+	for _, w := range []*LimitWindow{pl.Window(SlotPrimary), pl.Window(SlotSecondary), pl.Window(SlotTertiary)} {
 		if w != nil {
 			t.Fatalf("window invented without a subscription: %+v", w)
 		}
@@ -162,7 +163,7 @@ func TestCollectKiloLimits_NoGatewayLoginExplainsHowToFix(t *testing.T) {
 		t.Fatal(err)
 	}
 	pl := collect(t, path, subscribed(), nil, &KiloBalance{Balance: 1}, nil)
-	if pl.Primary != nil || pl.Secondary != nil || pl.Tertiary != nil {
+	if pl.Window(SlotPrimary) != nil || pl.Window(SlotSecondary) != nil || pl.Window(SlotTertiary) != nil {
 		t.Fatalf("an unnamed account produced windows: %+v", pl)
 	}
 	if pl.Source != "none" || pl.Note == nil || !strings.Contains(*pl.Note, "kilo auth login") {
@@ -182,8 +183,8 @@ func TestCollectKiloLimits_AnUnpaidPlanIsNotMetered(t *testing.T) {
 		pass.HasAllowanceParts = false
 		pass.HasUsageParts = false
 		pl := collect(t, kiloStore(t, "tok"), pass, nil, &KiloBalance{Balance: 3}, nil)
-		if pl.Tertiary != nil {
-			t.Fatalf("status %q produced a window: %+v", status, pl.Tertiary)
+		if pl.Window(SlotTertiary) != nil {
+			t.Fatalf("status %q produced a window: %+v", status, pl.Window(SlotTertiary))
 		}
 		if pl.Note == nil {
 			t.Fatalf("status %q has no note", status)
@@ -220,8 +221,8 @@ func TestCollectKiloLimits_AHalfReportedPeriodDropsTheWindow(t *testing.T) {
 	}
 	for name, pass := range cases {
 		pl := collect(t, kiloStore(t, "tok"), pass, nil, &KiloBalance{Balance: 1}, nil)
-		if pl.Tertiary != nil {
-			t.Fatalf("%s: window invented from an unusable ratio: %+v", name, pl.Tertiary)
+		if pl.Window(SlotTertiary) != nil {
+			t.Fatalf("%s: window invented from an unusable ratio: %+v", name, pl.Window(SlotTertiary))
 		}
 		if pl.Note == nil {
 			t.Fatalf("%s: no note", name)
@@ -239,8 +240,8 @@ func TestCollectKiloLimits_SpendingPastTheAllowanceIsFullyUsed(t *testing.T) {
 	pass := subscribed()
 	pass.UsageUSD = 44
 	pl := collect(t, kiloStore(t, "tok"), pass, nil, &KiloBalance{}, nil)
-	if pl.Tertiary == nil || pl.Tertiary.UsedPercentage != 100 {
-		t.Fatalf("over-spend = %+v", pl.Tertiary)
+	if pl.Window(SlotTertiary) == nil || pl.Window(SlotTertiary).UsedPercentage != 100 {
+		t.Fatalf("over-spend = %+v", pl.Window(SlotTertiary))
 	}
 }
 
@@ -253,8 +254,8 @@ func TestCollectKiloLimits_ABalanceFailureStillExplainsTheQuota(t *testing.T) {
 	if pl.Note == nil || !strings.Contains(*pl.Note, "no Kilo Pass") {
 		t.Fatalf("note = %v", pl.Note)
 	}
-	if pl.Tertiary != nil {
-		t.Fatalf("window invented: %+v", pl.Tertiary)
+	if pl.Window(SlotTertiary) != nil {
+		t.Fatalf("window invented: %+v", pl.Window(SlotTertiary))
 	}
 }
 
@@ -263,8 +264,8 @@ func TestCollectKiloLimits_APassFailureIsReportedNotGuessed(t *testing.T) {
 	if pl.Source != "none" {
 		t.Fatalf("source = %q", pl.Source)
 	}
-	if pl.Tertiary != nil {
-		t.Fatalf("a failed fetch produced a window: %+v", pl.Tertiary)
+	if pl.Window(SlotTertiary) != nil {
+		t.Fatalf("a failed fetch produced a window: %+v", pl.Window(SlotTertiary))
 	}
 	if pl.Note == nil || !strings.Contains(*pl.Note, "could not be read") {
 		t.Fatalf("note = %v", pl.Note)
@@ -281,7 +282,7 @@ func TestCollectKiloLimits_ASubscriptionWithoutAStatusIsNotMetered(t *testing.T)
 	stateless.Status = ""
 
 	f := newKiloFixture(t)
-	if got := f.collect(t, subscribed(), nil); got.Tertiary == nil {
+	if got := f.collect(t, subscribed(), nil); got.Window(SlotTertiary) == nil {
 		t.Fatalf("setup: %+v", got)
 	}
 
@@ -289,7 +290,7 @@ func TestCollectKiloLimits_ASubscriptionWithoutAStatusIsNotMetered(t *testing.T)
 	if got.Source != "none" {
 		t.Fatalf("source = %q, want none", got.Source)
 	}
-	for _, w := range []*LimitWindow{got.Primary, got.Secondary, got.Tertiary} {
+	for _, w := range []*LimitWindow{got.Window(SlotPrimary), got.Window(SlotSecondary), got.Window(SlotTertiary)} {
 		if w != nil {
 			t.Fatalf("a plan with no reported status was metered: %+v", w)
 		}
@@ -322,7 +323,7 @@ func TestCollectKiloLimits_TheCacheNeverServesAnotherAccountsReading(t *testing.
 		FetchPass:    func(string) (*KiloPassState, error) { t.Fatal("refetched a fresh entry"); return nil, nil },
 		FetchBalance: func(string, string) (*KiloBalance, error) { t.Fatal("refetched a fresh entry"); return nil, nil },
 	})
-	if reused.Tertiary == nil {
+	if reused.Window(SlotTertiary) == nil {
 		t.Fatalf("fresh cache entry not reused: %+v", reused)
 	}
 
@@ -340,8 +341,8 @@ func TestCollectKiloLimits_TheCacheNeverServesAnotherAccountsReading(t *testing.
 	if calls == 0 {
 		t.Fatal("the second account was served the first account's cache entry")
 	}
-	if pl.Tertiary != nil {
-		t.Fatalf("another account's window leaked: %+v", pl.Tertiary)
+	if pl.Window(SlotTertiary) != nil {
+		t.Fatalf("another account's window leaked: %+v", pl.Window(SlotTertiary))
 	}
 }
 
@@ -493,7 +494,7 @@ func TestCollectKiloLimits_ClearsAStaleWindowWhenTheApiSaysThereIsNoPass(t *test
 	for name, state := range noPass {
 		t.Run(name, func(t *testing.T) {
 			f := newKiloFixture(t)
-			if got := f.collect(t, subscribed(), nil); got.Tertiary == nil {
+			if got := f.collect(t, subscribed(), nil); got.Window(SlotTertiary) == nil {
 				t.Fatalf("setup: no window to start from: %+v", got)
 			}
 			if f.cached(t) == nil {
@@ -501,8 +502,8 @@ func TestCollectKiloLimits_ClearsAStaleWindowWhenTheApiSaysThereIsNoPass(t *test
 			}
 
 			got := f.collect(t, state, nil)
-			if got.Tertiary != nil {
-				t.Fatalf("the reading kept a window: %+v", got.Tertiary)
+			if got.Window(SlotTertiary) != nil {
+				t.Fatalf("the reading kept a window: %+v", got.Window(SlotTertiary))
 			}
 			if month := f.cached(t); month != nil {
 				t.Fatalf("the cached 30d outlived the plan that produced it: %v", *month)
@@ -522,7 +523,7 @@ func TestCollectKiloLimits_AFailedRequestPreservesTheLastGoodReading(t *testing.
 	for name, failure := range failures {
 		t.Run(name, func(t *testing.T) {
 			f := newKiloFixture(t)
-			if got := f.collect(t, subscribed(), nil); got.Tertiary == nil {
+			if got := f.collect(t, subscribed(), nil); got.Window(SlotTertiary) == nil {
 				t.Fatalf("setup: %+v", got)
 			}
 
@@ -547,20 +548,20 @@ func TestCollectKiloLimits_AFailedAttemptIsNotServedAsAFreshWindow(t *testing.T)
 	// attempt's time and none of its note, and repeated failures copied it
 	// forward indefinitely.
 	f := newKiloFixture(t)
-	if got := f.collect(t, subscribed(), nil); got.Tertiary == nil {
+	if got := f.collect(t, subscribed(), nil); got.Window(SlotTertiary) == nil {
 		t.Fatalf("setup: %+v", got)
 	}
 
 	failing := f.collect(t, nil, errors.New("kilo rejected the gateway login (HTTP 401)"))
-	if failing.Tertiary != nil || failing.Source != "none" {
+	if failing.Window(SlotTertiary) != nil || failing.Source != "none" {
 		t.Fatalf("the failing call reported limits: %+v", failing)
 	}
 
 	// Inside the failure TTL the endpoint is not re-hit, and what comes back is
 	// the failure itself rather than the snapshot it preserved.
 	replayed := f.collectAgain(t, subscribed(), nil)
-	if replayed.Tertiary != nil {
-		t.Fatalf("a preserved snapshot was served as a new reading: %+v", replayed.Tertiary)
+	if replayed.Window(SlotTertiary) != nil {
+		t.Fatalf("a preserved snapshot was served as a new reading: %+v", replayed.Window(SlotTertiary))
 	}
 	if replayed.Source != "none" {
 		t.Fatalf("source = %q, want none", replayed.Source)
@@ -579,12 +580,12 @@ func TestCollectKiloLimits_ALiveStatusWithoutAmountsPreservesTheWindow(t *testin
 	// ratio. That is a missing fact, not "no Kilo Pass", and must not clear the
 	// window the previous reading established.
 	f := newKiloFixture(t)
-	if got := f.collect(t, subscribed(), nil); got.Tertiary == nil {
+	if got := f.collect(t, subscribed(), nil); got.Window(SlotTertiary) == nil {
 		t.Fatalf("setup: %+v", got)
 	}
 
 	statusOnly := f.collect(t, &KiloPassState{Status: "active"}, nil)
-	if statusOnly.Tertiary != nil || statusOnly.Source != "none" {
+	if statusOnly.Window(SlotTertiary) != nil || statusOnly.Source != "none" {
 		t.Fatalf("a status-only response was metered: %+v", statusOnly)
 	}
 	if statusOnly.Note == nil || strings.Contains(*statusOnly.Note, "no Kilo Pass") {
@@ -600,7 +601,7 @@ func TestCollectKiloLimits_ALegacyFailedEntryIsReReadRatherThanServed(t *testing
 	// nothing saying it failed. Re-reading costs one request; serving that
 	// snapshot would report an unmeasured window as if it were a fresh limit.
 	f := newKiloFixture(t)
-	if got := f.collect(t, subscribed(), nil); got.Tertiary == nil {
+	if got := f.collect(t, subscribed(), nil); got.Window(SlotTertiary) == nil {
 		t.Fatalf("setup: %+v", got)
 	}
 	raw, err := os.ReadFile(f.path)
@@ -634,7 +635,7 @@ func TestCollectKiloLimits_ALegacyFailedEntryIsReReadRatherThanServed(t *testing
 	if calls == 0 {
 		t.Fatal("a failed entry with no failure of its own was served from cache")
 	}
-	if got.Tertiary == nil {
+	if got.Window(SlotTertiary) == nil {
 		t.Fatalf("the re-read produced no window: %+v", got)
 	}
 }
@@ -665,7 +666,7 @@ func TestCollectKiloLimits_AnOrganizationLoginNeverGetsAPersonalPass(t *testing.
 	if scope != "team_9f2" {
 		t.Fatalf("the balance was read for scope %q, want the selected team", scope)
 	}
-	for _, w := range []*LimitWindow{pl.Primary, pl.Secondary, pl.Tertiary} {
+	for _, w := range []*LimitWindow{pl.Window(SlotPrimary), pl.Window(SlotSecondary), pl.Window(SlotTertiary)} {
 		if w != nil {
 			t.Fatalf("a personal Pass was put on an organization's spend: %+v", w)
 		}
@@ -699,7 +700,7 @@ func TestCollectKiloLimits_SwitchingOrganizationsRefusesThePreviousScopesWindow(
 	if got := CollectKiloLimits(nowMs, CollectKiloLimitsOptions{
 		AuthPath: authPath, FetchBalance: balance,
 		FetchPass: func(string) (*KiloPassState, error) { return subscribed(), nil },
-	}); got.Tertiary == nil {
+	}); got.Window(SlotTertiary) == nil {
 		t.Fatalf("setup: %+v", got)
 	}
 
@@ -715,8 +716,8 @@ func TestCollectKiloLimits_SwitchingOrganizationsRefusesThePreviousScopesWindow(
 	if calls == 0 {
 		t.Fatal("the new scope was served the previous scope's cache entry")
 	}
-	if got.Tertiary != nil {
-		t.Fatalf("the personal scope's window leaked into the team's: %+v", got.Tertiary)
+	if got.Window(SlotTertiary) != nil {
+		t.Fatalf("the personal scope's window leaked into the team's: %+v", got.Window(SlotTertiary))
 	}
 }
 
@@ -733,7 +734,7 @@ func TestCollectKiloLimits_ANewAccountNeverInheritsAPreservedReading(t *testing.
 	if got := CollectKiloLimits(nowMs, CollectKiloLimitsOptions{
 		AuthPath: first, FetchBalance: balance,
 		FetchPass: func(string) (*KiloPassState, error) { return subscribed(), nil },
-	}); got.Tertiary == nil {
+	}); got.Window(SlotTertiary) == nil {
 		t.Fatalf("setup: %+v", got)
 	}
 

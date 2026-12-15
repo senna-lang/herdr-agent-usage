@@ -85,16 +85,6 @@ func formatResetIn(ms int64) string {
 	return fmt.Sprintf("%dm", mins)
 }
 
-func windowTag(w *LimitWindow, fallback string) string {
-	if w != nil && w.Label != "" {
-		return w.Label
-	}
-	if w == nil || w.WindowMinutes == nil {
-		return fallback
-	}
-	return minutesTag(*w.WindowMinutes)
-}
-
 func minutesTag(mins int) string {
 	if mins <= 360 {
 		return "5h"
@@ -386,17 +376,19 @@ func richBlock(p ProviderLimits, layout PanelLayout, withExtras bool, nowMs int6
 	if hint := aliasHint(member.AlsoIn, contentWidth, layout.Color); hint != "" {
 		lines = append(lines, hint)
 	}
-	slots := presentLimitSlots(p)
-	if len(slots) == 0 {
-		slots = emptyRichSlots()
-	}
+	views := richWindows(p.Windows, layout.LimitPercent, nowMs)
 	tagWidth := 3
-	for _, slot := range slots {
-		tagWidth = max(tagWidth, utf8.RuneCountInString(windowTag(slot.window, slot.fallback)))
+	for _, view := range views {
+		tagWidth = max(tagWidth, utf8.RuneCountInString(view.tag))
 	}
-	for _, slot := range slots {
-		view := viewWindow(slot, layout.LimitPercent, nowMs)
-		lines = append(lines, windowLine(view, slot.window, tagWidth, layout))
+	// Reserve space for the minimum bar, gutters and the percentage column.
+	tagWidth = min(tagWidth, max(3, contentWidth-minBar-16))
+	for _, view := range views {
+		if view.heading != "" {
+			lines = append(lines, "  "+bar.Bold(truncatePanelText(view.heading, contentWidth), layout.Color))
+		}
+		view.tag = truncateRunes(view.tag, tagWidth)
+		lines = append(lines, windowLine(view, view.window, tagWidth, layout))
 		if warn := runOutLine(view, layout); warn != "" {
 			lines = append(lines, warn)
 		}
@@ -486,16 +478,11 @@ func truncateRunes(text string, budget int) string {
 
 func compactLine(p ProviderLimits, layout PanelLayout, nowMs int64, alsoIn []string) string {
 	name := bar.Bold(p.Label, layout.Color)
-	var windows []string
-	for _, slot := range presentLimitSlots(p) {
-		view := viewWindow(slot, layout.LimitPercent, nowMs)
-		windows = append(windows, inlineWindow(view, slot.window, layout))
-	}
-
 	line := name
 	width := plainWidth(name) + 1
-	for _, win := range windows {
-		seg := "  " + win
+	for i := range p.Windows {
+		view := viewWindow(&p.Windows[i], layout.LimitPercent, nowMs)
+		seg := "  " + inlineWindow(view, view.window, layout)
 		if width+plainWidth(seg) > layout.Columns {
 			break
 		}

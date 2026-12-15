@@ -32,14 +32,15 @@ type LimitPublishPane struct {
 	Tokens           map[string]string
 }
 
-// LimitPublishTarget is one metadata write. ContextToken is nil when $context
-// must not be touched. UpdateBands marks the limit colour-band family (and the
-// per-window tokens) as derived from this same snapshot; panes without it keep
-// the legacy $limit-only write.
+// LimitPublishTarget is one metadata write. A nil ContextToken leaves $context
+// alone except when moving a recorded quota prefix back to $limit. UpdateBands
+// marks the limit colour-band family and per-window tokens as derived from this
+// snapshot; panes without it keep the legacy $limit-only write.
 type LimitPublishTarget struct {
 	PaneID           string
 	LimitToken       string
 	ContextToken     *string
+	contextQuota     string
 	UpdateBands      bool
 	RemainingPercent float64
 	WindowBands      []limits.SidebarWindowBand
@@ -90,6 +91,7 @@ func limitPublishTarget(row limits.ProviderLimits, pane LimitPublishPane, nowMs 
 	}
 	if pane.MultiProfile && pane.AccountLabel != "" {
 		target.LimitToken = pane.AccountLabel
+		target.contextQuota = limitText
 		context := contextWithLimitPrefix(pane.Tokens, limitText)
 		target.ContextToken = &context
 	}
@@ -126,7 +128,7 @@ func hasPaneAttributionTokens(tokens map[string]string, agent string) bool {
 	if hasStalePaneProviderToken(tokens, agent) {
 		return true
 	}
-	if tokens["limit"] != "" || tokens["context"] != "" || tokens["context_meter"] != "" || tokens["cache"] != "" {
+	if tokens["limit"] != "" || tokens["context"] != "" || tokens["context_meter"] != "" || tokens["context_quota"] != "" || tokens["cache"] != "" {
 		return true
 	}
 	for _, name := range core.LimitTokenNames {
@@ -156,19 +158,16 @@ func clearAmbiguousPaneAttribution(writer metadataTokenWriter, snap limits.OpenP
 // except for burn. A corroborated summary is stale even after the pane's
 // current profile configuration would put an account label in $limit.
 func clearDisabledQuotaTokens(writer metadataTokenWriter, paneID string, tokens map[string]string, multiProfile, force bool) {
-	meter, combined := contextWithoutQuota(tokens)
-	if combined {
-		writeMetadataTokenWith(writer, tokens, paneID, "context", meter, force)
-	}
-
-	if !hasSidebarWindowTokens(tokens) {
+	marked := tokens["context_quota"] != ""
+	combined := clearDisabledQuotaContext(writer, paneID, tokens, force)
+	if !hasSidebarWindowTokens(tokens) && !marked {
 		return
 	}
 
 	limit := tokens["limit"]
-	staleLimit := matchesSidebarQuotaSummary(limit, tokens)
+	staleLimit := !marked && matchesSidebarQuotaSummary(limit, tokens)
 	writeWindowBandTokensWith(writer, tokens, paneID, nil, false)
-	if (multiProfile || combined) && limit != "" && !isSidebarBurn(limit) && !staleLimit {
+	if (multiProfile || combined || marked) && limit != "" && !isSidebarBurn(limit) && !staleLimit {
 		// The account label is not a quota value, but its old band color was.
 		writeLimitBandTokensWith(writer, tokens, paneID, limit, -1, force, false)
 		return
@@ -196,7 +195,10 @@ func applyLimitPublishTarget(writer metadataTokenWriter, current map[string]stri
 		writeWindowBandTokensWith(writer, current, target.PaneID, target.WindowBands, false)
 	}
 	if target.ContextToken != nil {
-		writeMetadataTokenWith(writer, current, target.PaneID, "context", *target.ContextToken, false)
+		writeContextTokensWith(writer, current, target.PaneID, *target.ContextToken, target.contextQuota, false)
+	} else if target.UpdateBands && current["context_quota"] != "" {
+		// The new $limit is a quota, not the account from the prior layout.
+		clearDisabledQuotaContext(writer, target.PaneID, current, false)
 	}
 }
 
@@ -220,11 +222,9 @@ func applyPaneAttributionRecovery(
 
 	if target == nil {
 		if meter != "" {
-			writeMetadataTokenWith(writer, pane.Tokens, paneID, "context", meter, false)
+			writeContextTokensWith(writer, pane.Tokens, paneID, meter, "", false)
 		} else if quotaDenied {
-			if _, hasQuotaContext := contextWithoutQuota(pane.Tokens); hasQuotaContext {
-				writeMetadataTokenWith(writer, pane.Tokens, paneID, "context", "", false)
-			}
+			clearDisabledQuotaContext(writer, paneID, pane.Tokens, false)
 		}
 		writeMetadataTokenWith(writer, pane.Tokens, paneID, "limit", account, false)
 		writeLimitBandTokensWith(writer, pane.Tokens, paneID, account, -1, false, false)
@@ -327,9 +327,8 @@ func PublishCollectedLimitsWith(
 			meter := ""
 			if usage != nil {
 				prefix := ""
-				if target != nil && target.ContextToken != nil {
-					// With no raw meter recorded, the target holds only the quota prefix.
-					prefix = *target.ContextToken
+				if target != nil {
+					prefix = target.contextQuota
 				}
 				meter = formatPaneContextMeter(snap.PaneID, *usage, prefix)
 				if target != nil && meter != "" {

@@ -40,10 +40,10 @@ func TestProviderLimitsFromClaudeJSON(t *testing.T) {
 		},
 	})
 	result := ProviderLimitsFromClaudeJSON(string(raw), 1_700_000_000_000)
-	if result == nil || result.Primary == nil || result.Primary.UsedPercentage != 10 {
+	if result == nil || result.Window(SlotPrimary) == nil || result.Window(SlotPrimary).UsedPercentage != 10 {
 		t.Fatalf("primary %+v", result)
 	}
-	if result.Secondary == nil || result.Secondary.UsedPercentage != 50 {
+	if result.Window(SlotSecondary) == nil || result.Window(SlotSecondary).UsedPercentage != 50 {
 		t.Fatalf("secondary %+v", result)
 	}
 	if result.PlanType == nil || *result.PlanType != "Pro" {
@@ -195,24 +195,24 @@ func TestProviderLimitsFromClaudeJSON_WeeklyScopedFable(t *testing.T) {
 	})
 
 	result := ProviderLimitsFromClaudeJSON(string(raw), 1_700_000_000_000)
-	if result == nil || result.Tertiary == nil {
+	if result == nil || result.Window(SlotTertiary) == nil {
 		t.Fatalf("expected Tertiary window, got %+v", result)
 	}
-	if result.Tertiary.Label != "Fable 7d" {
-		t.Fatalf("Tertiary.Label=%q want %q", result.Tertiary.Label, "Fable 7d")
+	if result.Window(SlotTertiary).Scope.Label != "Fable" {
+		t.Fatalf("Tertiary.Label=%q want %q", result.Window(SlotTertiary).Scope.Label, "Fable")
 	}
-	if result.Tertiary.WindowMinutes == nil || *result.Tertiary.WindowMinutes != 10080 {
-		t.Fatalf("Tertiary.WindowMinutes=%v want 10080", result.Tertiary.WindowMinutes)
+	if result.Window(SlotTertiary).WindowMinutes == nil || *result.Window(SlotTertiary).WindowMinutes != 10080 {
+		t.Fatalf("Tertiary.WindowMinutes=%v want 10080", result.Window(SlotTertiary).WindowMinutes)
 	}
-	if result.Tertiary.UsedPercentage != 86 {
-		t.Fatalf("Tertiary.UsedPercentage=%v want 86", result.Tertiary.UsedPercentage)
+	if result.Window(SlotTertiary).UsedPercentage != 86 {
+		t.Fatalf("Tertiary.UsedPercentage=%v want 86", result.Window(SlotTertiary).UsedPercentage)
 	}
 	wantReset := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC).Unix()
-	if result.Tertiary.ResetsAt == nil || *result.Tertiary.ResetsAt != wantReset {
-		t.Fatalf("Tertiary.ResetsAt=%v want %d", result.Tertiary.ResetsAt, wantReset)
+	if result.Window(SlotTertiary).ResetsAt == nil || *result.Window(SlotTertiary).ResetsAt != wantReset {
+		t.Fatalf("Tertiary.ResetsAt=%v want %d", result.Window(SlotTertiary).ResetsAt, wantReset)
 	}
-	if len(result.Extra) != 0 {
-		t.Fatalf("expected no Extra windows, got %+v", result.Extra)
+	if len(result.Windows) != 3 {
+		t.Fatalf("expected no Extra windows, got %+v", result.Windows)
 	}
 }
 
@@ -256,20 +256,20 @@ func TestProviderLimitsFromClaudeJSON_MultipleWeeklyScopedAndOnlyScoped(t *testi
 	if result == nil {
 		t.Fatal("expected valid ProviderLimits when only scoped weekly windows are present")
 	}
-	if result.Primary != nil || result.Secondary != nil {
-		t.Fatalf("expected nil primary/secondary, got %+v / %+v", result.Primary, result.Secondary)
+	if result.Window(SlotPrimary) != nil || result.Window(SlotSecondary) != nil {
+		t.Fatalf("expected nil primary/secondary, got %+v / %+v", result.Window(SlotPrimary), result.Window(SlotSecondary))
 	}
-	if result.Tertiary == nil || result.Tertiary.Label != "Fable 7d" || result.Tertiary.UsedPercentage != 100 {
-		t.Fatalf("Tertiary=%+v want Fable 7d 100%%", result.Tertiary)
+	if result.Window(SlotTertiary) == nil || result.Window(SlotTertiary).Scope.Label != "Fable" || result.Window(SlotTertiary).UsedPercentage != 100 {
+		t.Fatalf("Tertiary=%+v want Fable 7d 100%%", result.Window(SlotTertiary))
 	}
-	if len(result.Extra) != 2 {
-		t.Fatalf("len(Extra)=%d want 2 (%+v)", len(result.Extra), result.Extra)
+	if len(result.Windows[1:]) != 2 {
+		t.Fatalf("len(Extra)=%d want 2 (%+v)", len(result.Windows[1:]), result.Windows[1:])
 	}
-	if result.Extra[0].Label != "Opus 7d" || result.Extra[0].UsedPercentage != 0 {
-		t.Fatalf("Extra[0]=%+v want Opus 7d 0%%", result.Extra[0])
+	if result.Windows[1].Scope.Label != "Opus" || result.Windows[1].UsedPercentage != 0 {
+		t.Fatalf("Extra[0]=%+v want Opus 7d 0%%", result.Windows[1])
 	}
-	if result.Extra[1].Label != "Sonnet 7d" || result.Extra[1].UsedPercentage != 32.5 {
-		t.Fatalf("Extra[1]=%+v want Sonnet 7d 32.5%%", result.Extra[1])
+	if result.Windows[2].Scope.Label != "Sonnet" || result.Windows[2].UsedPercentage != 32.5 {
+		t.Fatalf("Extra[1]=%+v want Sonnet 7d 32.5%%", result.Windows[2])
 	}
 }
 
@@ -286,21 +286,21 @@ func TestProviderLimitsFromClaudeJSON_LegacySevenDayFableFallback(t *testing.T) 
 	})
 
 	result := ProviderLimitsFromClaudeJSON(string(raw), 1_700_000_000_000)
-	if result == nil || result.Tertiary == nil {
+	if result == nil || result.Window(SlotTertiary) == nil {
 		t.Fatalf("expected Tertiary from seven_day_fable, got %+v", result)
 	}
-	if result.Tertiary.Label != "Fable 7d" || result.Tertiary.UsedPercentage != 73 {
-		t.Fatalf("Tertiary=%+v want Fable 7d 73%%", result.Tertiary)
+	if result.Window(SlotTertiary).Scope.Label != "Fable" || result.Window(SlotTertiary).UsedPercentage != 73 {
+		t.Fatalf("Tertiary=%+v want Fable 7d 73%%", result.Window(SlotTertiary))
 	}
-	if result.Tertiary.WindowMinutes == nil || *result.Tertiary.WindowMinutes != 10080 {
-		t.Fatalf("Tertiary.WindowMinutes=%v want 10080", result.Tertiary.WindowMinutes)
+	if result.Window(SlotTertiary).WindowMinutes == nil || *result.Window(SlotTertiary).WindowMinutes != 10080 {
+		t.Fatalf("Tertiary.WindowMinutes=%v want 10080", result.Window(SlotTertiary).WindowMinutes)
 	}
 	wantReset := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC).Unix()
-	if result.Tertiary.ResetsAt == nil || *result.Tertiary.ResetsAt != wantReset {
-		t.Fatalf("Tertiary.ResetsAt=%v want %d", result.Tertiary.ResetsAt, wantReset)
+	if result.Window(SlotTertiary).ResetsAt == nil || *result.Window(SlotTertiary).ResetsAt != wantReset {
+		t.Fatalf("Tertiary.ResetsAt=%v want %d", result.Window(SlotTertiary).ResetsAt, wantReset)
 	}
-	if len(result.Extra) != 1 || result.Extra[0].Label != "Opus 7d" || result.Extra[0].UsedPercentage != 41.5 {
-		t.Fatalf("Extra=%+v want [Opus 7d 41.5%%]", result.Extra)
+	if len(result.Windows[2:]) != 1 || result.Windows[2].Scope.Label != "Opus" || result.Windows[2].UsedPercentage != 41.5 {
+		t.Fatalf("Extra=%+v want [Opus 7d 41.5%%]", result.Windows[2:])
 	}
 }
 
@@ -328,7 +328,7 @@ func TestClaudeWindowsFromUsagePayload_LimitsFallbackForSessionAndWeeklyAll(t *t
 	if secondary == nil || secondary.UsedPercentage != 61.2 || secondary.WindowMinutes == nil || *secondary.WindowMinutes != 10080 {
 		t.Fatalf("secondary=%+v", secondary)
 	}
-	if tertiary == nil || tertiary.Label != "Fable 7d" || tertiary.UsedPercentage != 80 {
+	if tertiary == nil || tertiary.Scope.Label != "Fable" || tertiary.UsedPercentage != 80 {
 		t.Fatalf("tertiary=%+v", tertiary)
 	}
 	if len(extra) != 0 {

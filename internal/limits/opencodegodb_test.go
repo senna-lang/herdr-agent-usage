@@ -455,8 +455,8 @@ func TestCollectOpenCodeLimits_WriteToTheWALIsDetected(t *testing.T) {
 	// Thirty seconds later is still inside a minute. The next poll must see
 	// the cost that landed in the WAL while the main database stayed put.
 	got := assertMatchesLegacy(t, f.path, nowMs+30_000)
-	if got.Primary == nil || got.Primary.UsedPercentage != 75 {
-		t.Fatalf("the cost written to the WAL ($9 of $12) must count, got %+v", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 75 {
+		t.Fatalf("the cost written to the WAL ($9 of $12) must count, got %+v", got.Window(SlotPrimary))
 	}
 }
 
@@ -473,8 +473,8 @@ func TestCollectOpenCodeLimits_ChangedDatabaseIsReadOnNextPoll(t *testing.T) {
 	touchOpenCodeDB(t, f.path)
 
 	after := assertMatchesLegacy(t, f.path, nowMs+30_000)
-	if after.Primary == nil || after.Primary.UsedPercentage != 75 {
-		t.Fatalf("on the next poll the new cost ($9 of $12) counts, got %+v", after.Primary)
+	if after.Window(SlotPrimary) == nil || after.Window(SlotPrimary).UsedPercentage != 75 {
+		t.Fatalf("on the next poll the new cost ($9 of $12) counts, got %+v", after.Window(SlotPrimary))
 	}
 }
 
@@ -491,9 +491,9 @@ func TestCollectOpenCodeLimits_FirstCostAnchorsALaterMonth(t *testing.T) {
 	touchOpenCodeDB(t, f.path)
 	assertMatchesLegacy(t, f.path, utcMs(2026, 5, 18, 0, 0, 0, 0))
 	got := assertMatchesLegacy(t, f.path, utcMs(2026, 8, 20, 0, 0, 0, 0))
-	if got.Tertiary == nil || got.Tertiary.ResetsAt == nil ||
-		*got.Tertiary.ResetsAt != utcMs(2026, 9, 17, 6, 0, 0, 0)/1000 {
-		t.Fatalf("month must stay anchored at the 17th 06:00, got %+v", got.Tertiary)
+	if got.Window(SlotTertiary) == nil || got.Window(SlotTertiary).ResetsAt == nil ||
+		*got.Window(SlotTertiary).ResetsAt != utcMs(2026, 9, 17, 6, 0, 0, 0)/1000 {
+		t.Fatalf("month must stay anchored at the 17th 06:00, got %+v", got.Window(SlotTertiary))
 	}
 }
 

@@ -20,17 +20,11 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
 )
 
-// limitSlot is one window position in display order.
-type limitSlot struct {
-	name     string
-	fallback string
-	window   *LimitWindow
-}
-
 // windowView is the derived wording for one slot. BarFill is the 0–1
 // fraction stored in v1; fill is the 0–100 value the text bar renderer takes.
 type windowView struct {
-	slot     string
+	window   *LimitWindow
+	heading  string
 	tag      string
 	remain   int
 	display  int
@@ -57,58 +51,104 @@ type displayMember struct {
 	AlsoInIndices []int
 }
 
-// presentLimitSlots returns primary, secondary and tertiary windows, followed
-// by extra windows in provider order. Missing slots are omitted. Only the
-// first three slots have fallback tags: 5h, 7d and 30d.
-func presentLimitSlots(p ProviderLimits) []limitSlot {
-	candidates := []limitSlot{
-		{name: "primary", fallback: "5h", window: p.Primary},
-		{name: "secondary", fallback: "7d", window: p.Secondary},
-		{name: "tertiary", fallback: "30d", window: p.Tertiary},
+// quotaDuration labels only measured periods. A slot is a routing hint,
+// not a duration: e.g. a primary window can itself be weekly.
+func quotaDuration(w *LimitWindow) string {
+	if w.WindowMinutes == nil || *w.WindowMinutes <= 0 {
+		return ""
 	}
-	out := make([]limitSlot, 0, len(candidates)+len(p.Extra))
-	for _, slot := range candidates {
-		if slot.window != nil {
-			out = append(out, slot)
+	m := *w.WindowMinutes
+	switch {
+	case m == 1440:
+		return "24h"
+	case m%1440 == 0:
+		return strconv.Itoa(m/1440) + "d"
+	case m%60 == 0:
+		return strconv.Itoa(m/60) + "h"
+	default:
+		return strconv.Itoa(m) + "m"
+	}
+}
+
+func scopeName(scope *LimitScope) string {
+	if scope == nil {
+		return ""
+	}
+	if scope.Label != "" {
+		return scope.Label
+	}
+	return scope.ID
+}
+
+func windowTag(w *LimitWindow) string {
+	tag := quotaDuration(w)
+	if name := scopeName(w.Scope); name != "" {
+		if tag == "" {
+			return name
+		}
+		return name + " " + tag
+	}
+	if tag == "" {
+		return "—"
+	}
+	return tag
+}
+
+// richWindows groups only proven scope IDs within this account. The first
+// occurrence determines group order; the report and compact view stay flat.
+func richWindows(windows []LimitWindow, percent core.LimitPercent, nowMs int64) []windowView {
+	if len(windows) == 0 {
+		return []windowView{{tag: "5h"}, {tag: "7d"}}
+	}
+	groups := make(map[string][]int)
+	for i := range windows {
+		if scope := windows[i].Scope; scope != nil && scope.ID != "" {
+			groups[scope.ID] = append(groups[scope.ID], i)
 		}
 	}
-	for _, extra := range p.Extra {
-		if extra != nil {
-			out = append(out, limitSlot{name: "extra", window: extra})
+	out := make([]windowView, 0, len(windows))
+	for i := range windows {
+		w := &windows[i]
+		if w.Scope == nil || len(groups[w.Scope.ID]) < 2 {
+			out = append(out, viewWindow(w, percent, nowMs))
+			continue
+		}
+		indices := groups[w.Scope.ID]
+		if i != indices[0] {
+			continue
+		}
+		for _, j := range indices {
+			view := viewWindow(&windows[j], percent, nowMs)
+			if i == j {
+				view.heading = scopeName(w.Scope)
+			}
+			view.tag = quotaDuration(view.window)
+			if view.tag == "" {
+				view.tag = "—"
+			}
+			out = append(out, view)
 		}
 	}
 	return out
 }
 
-// emptyRichSlots are the text panel's placeholders when a row has no windows.
-// Compact lines and the v1 document do not invent these slots.
-func emptyRichSlots() []limitSlot {
-	return []limitSlot{
-		{name: "primary", fallback: "5h"},
-		{name: "secondary", fallback: "7d"},
-	}
-}
-
-// viewWindow derives the percent, bar, band, reset and warning text for a slot.
-func viewWindow(slot limitSlot, percent core.LimitPercent, nowMs int64) windowView {
-	view := windowView{slot: slot.name, tag: windowTag(slot.window, slot.fallback)}
-	if slot.window == nil {
-		return view
-	}
+// viewWindow derives the percent, bar, band, reset and warning text.
+func viewWindow(w *LimitWindow, percent core.LimitPercent, nowMs int64) windowView {
+	view := windowView{window: w, tag: windowTag(w)}
 	if percent == "" {
 		percent = core.LimitPercentRemaining
 	}
-	remain := remainingOf(slot.window.UsedPercentage)
+	remain := remainingOf(w.UsedPercentage)
 	view.remain = remain
 	view.display = percent.DisplayPercent(remain)
 	view.fill = percent.BarFill(remain)
 	view.barFill = view.fill / 100
 	view.band = bar.ToneForRemaining(float64(remain))
-	if slot.window.ResetsAt != nil && *slot.window.ResetsAt > 0 {
-		view.resetIn = formatResetIn(*slot.window.ResetsAt*1000 - nowMs)
+	if w.ResetsAt != nil && *w.ResetsAt > 0 {
+		view.resetIn = formatResetIn(*w.ResetsAt*1000 - nowMs)
 	}
-	if slot.window.RunOut != nil && slot.window.RunOut.EmptyBeforeReset {
-		view.warnText = "empty in ~" + formatShortDuration(slot.window.RunOut.MinutesToEmpty)
+	if w.RunOut != nil && w.RunOut.EmptyBeforeReset {
+		view.warnText = "empty in ~" + formatShortDuration(w.RunOut.MinutesToEmpty)
 	}
 	return view
 }

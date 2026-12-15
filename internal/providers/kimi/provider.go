@@ -36,17 +36,18 @@ func ResolveHome() string {
 	return filepath.Join(home, ".kimi-code")
 }
 
-func (usageProvider) LimitWindowSlot(id string) (provider.LimitWindowSlot, int) {
+var _ provider.UsageProvider = usageProvider{}
+
+func (usageProvider) DescribeLimitWindow(id string, observedMinutes int) (provider.LimitWindowDescriptor, bool) {
 	switch id {
 	case "kimi:5h":
-		return provider.LimitWindowPrimary, 300
+		return provider.FixedLimitWindow(id, provider.LimitWindowPrimary, 300, observedMinutes), true
 	case "kimi:7d":
-		return provider.LimitWindowSecondary, 10080
+		return provider.FixedLimitWindow(id, provider.LimitWindowSecondary, 10080, observedMinutes), true
 	case "kimi:month-code":
-		return provider.LimitWindowTertiary, 43200
+		return provider.FixedLimitWindow(id, provider.LimitWindowTertiary, 43200, observedMinutes), true
 	}
-	return provider.LimitWindowNone, 0
+	return provider.LimitWindowDescriptor{}, false
 }
 
-var _ provider.UsageProvider = usageProvider{}
-var _ provider.LimitWindowSlotter = usageProvider{}
+var _ provider.LimitWindowDescriber = Provider

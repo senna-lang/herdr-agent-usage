@@ -63,14 +63,118 @@ func TestRunUpdateForPane_QuotaRoutesOnlyToAllowedOwner(t *testing.T) {
 	}
 }
 
+func TestSidebarQuotaOptOut_MixedWindowSummary(t *testing.T) {
+	t.Cleanup(func() {
+		limits.SetSidebarWindows("")
+		limits.SetSidebarBars(false)
+	})
+	reset := int64(7200)
+	row := limits.ProviderLimits{Windows: []limits.LimitWindow{
+		{Slot: limits.SlotPrimary, WindowMinutes: intp(300), UsedPercentage: 28, ResetsAt: &reset},
+		{Slot: limits.SlotSecondary, Scope: &limits.LimitScope{ID: "shared", Label: "Shared Pool"}, WindowMinutes: intp(10080), UsedPercentage: 86, ResetsAt: &reset},
+		{Slot: limits.SlotTertiary, Scope: &limits.LimitScope{ID: "daily", Label: "Daily Pool"}, UsedPercentage: 70},
+		{Scope: &limits.LimitScope{ID: "extended", Label: "Extended Pool"}, WindowMinutes: intp(20160), UsedPercentage: 55, ResetsAt: &reset},
+	}}
+	for _, mode := range []string{"all", "compact"} {
+		for _, bars := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/bars=%t", mode, bars), func(t *testing.T) {
+				limits.SetSidebarWindows(mode)
+				limits.SetSidebarBars(bars)
+				tokens := map[string]string{"limit": "work", "context": limits.FormatSidebarLimit(row, 0, "")}
+				for _, band := range limits.FormatSidebarWindowBands(row, "", 0) {
+					tokens["limit_"+band.Tag+"_"+band.Band.Suffix()] = band.Text
+				}
+				if meter, clear := contextWithoutQuota(tokens); !clear || meter != "" {
+					t.Errorf("quota-only context retained: %v", tokens)
+				}
+				for _, nearMiss := range []string{
+					strings.Replace(tokens["context"], "Shared Pool", "Other Pool", 1),
+					strings.Replace(tokens["context"], "14%", "15%", 1),
+					tokens["context"] + " · 45%",
+					tokens["context"] + " · ⛁ 45% (90k)",
+					tokens["context"] + " · Shared Pool 7d 15%",
+				} {
+					tokens["context"] = nearMiss
+					if _, clear := contextWithoutQuota(tokens); clear {
+						t.Errorf("independent context cleared: %v", tokens)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSidebarQuotaOptOut_ShortestMultipleBands(t *testing.T) {
+	t.Cleanup(func() {
+		limits.SetSidebarWindows("")
+		limits.SetSidebarBars(false)
+	})
+	limits.SetSidebarWindows("")
+	reset := int64(7200)
+	row := limits.ProviderLimits{Windows: []limits.LimitWindow{
+		{Slot: limits.SlotPrimary, WindowMinutes: intp(300), UsedPercentage: 28, ResetsAt: &reset},
+		{Slot: limits.SlotSecondary, WindowMinutes: intp(10080), UsedPercentage: 86, ResetsAt: &reset},
+	}}
+	for _, bars := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bars=%t", bars), func(t *testing.T) {
+			limits.SetSidebarBars(bars)
+			shortest := limits.FormatSidebarLimit(row, 0, "")
+			bands := limits.FormatSidebarWindowBands(row, "", 0)
+			if len(bands) != 2 {
+				t.Fatalf("expected two fixed bands, got %v", bands)
+			}
+			tokens := map[string]string{"context": shortest}
+			for _, band := range bands {
+				tokens["limit_"+band.Tag+"_"+band.Band.Suffix()] = band.Text
+			}
+			if meter, clear := contextWithoutQuota(tokens); !clear || meter != "" {
+				t.Errorf("shortest quota-only context retained: %v", tokens)
+			}
+			for _, nearMiss := range []string{
+				shortest + " · Extended Pool 14d 45%",
+				shortest + " · " + shortest,
+			} {
+				tokens["context"] = nearMiss
+				if _, clear := contextWithoutQuota(tokens); clear {
+					t.Errorf("context cleared without matching both fixed bands: %v", tokens)
+				}
+			}
+		})
+	}
+}
+
+func TestSidebarQuotaOptOut_RequiresMatchingBand(t *testing.T) {
+	for _, tc := range []struct {
+		context, band string
+	}{
+		{"Team A 7d 14%", "Team B 7d 14%"},
+		{"Team A 14%", "Team A 7d 14%"},
+		{"Team A 7d 14%", "Team A 7d progress 14%"},
+		{"Team A 7d 14% 1h", "Team A 7d 14% 2h"},
+		{"Team A 7d 14% 2", "Team A 7d 14% 2"},
+		{"14% 2h", "Team A 7d 14% 2h"},
+		{"14%", "14% 2h"},
+		{"— 14%", "Team A 14%"},
+		{"Team A 7d 14%", ""},
+		{"Team A 7d 14% · Other Pool 7d 33%", "33%"},
+		{"Team A 7d 14% · Other Pool 7d 123%", "Team A 7d 14%"},
+		{"72% · 42", "72%"},
+	} {
+		tokens := map[string]string{"context": tc.context, "limit_7d_low": tc.band}
+		if _, clear := contextWithoutQuota(tokens); clear {
+			t.Errorf("context %q cleared with band %q", tc.context, tc.band)
+		}
+	}
+}
+
 func TestSidebarQuotaOptOut_CleansCustomWindowTag(t *testing.T) {
 	limits.SetSidebarWindows("")
 	limits.SetSidebarBars(false)
 	const meter = "⛁ 14% (136k)"
 	const burn = "Σ 230k $0.30"
 	reset := int64(7200)
-	row := limits.ProviderLimits{Primary: window(28, 24*60)}
-	row.Primary.ResetsAt = &reset
+	row := limits.ProviderLimits{Windows: []limits.LimitWindow{window(28, 24*60).InSlot(limits.SlotPrimary)}}
+	row.Window(limits.SlotPrimary).ResetsAt = &reset
 	quota := limits.FormatSidebarLimit(row, 0, "")
 	bands := limits.FormatSidebarWindowBands(row, "", 0)
 	for _, update := range []struct {

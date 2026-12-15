@@ -11,8 +11,8 @@ func TestReview187FirstCostAfterGap(t *testing.T) {
 	f.goCost(utcMs(2026, 5, 17, 6, 0, 0, 0), 1)
 	touchOpenCodeDB(t, f.path)
 	got := assertMatchesLegacy(t, f.path, utcMs(2026, 8, 20, 0, 0, 0, 0))
-	if got.Tertiary == nil || got.Tertiary.ResetsAt == nil ||
-		*got.Tertiary.ResetsAt != utcMs(2026, 9, 17, 6, 0, 0, 0)/1000 {
-		t.Fatalf("month must stay anchored at the 17th 06:00, got %+v", got.Tertiary)
+	if got.Window(SlotTertiary) == nil || got.Window(SlotTertiary).ResetsAt == nil ||
+		*got.Window(SlotTertiary).ResetsAt != utcMs(2026, 9, 17, 6, 0, 0, 0)/1000 {
+		t.Fatalf("month must stay anchored at the 17th 06:00, got %+v", got.Window(SlotTertiary))
 	}
 }

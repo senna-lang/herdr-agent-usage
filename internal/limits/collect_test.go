@@ -401,9 +401,10 @@ func TestCollectAllProviderLimitsExpiresElapsedWindows(t *testing.T) {
 	opts := CollectOptions{
 		Codex: []CodexProfileCollector{{ID: "codex", Label: "Codex", Collector: func(_ *string, _ int64) ProviderLimits {
 			return ProviderLimits{
-				ProviderID:  "codex",
-				Primary:     &LimitWindow{UsedPercentage: 96, ResetsAt: &past, WindowMinutes: &win},
-				Secondary:   &LimitWindow{UsedPercentage: 18, ResetsAt: &future},
+				ProviderID: "codex",
+				Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 96, ResetsAt: &past, WindowMinutes: &win},
+					{Slot: SlotSecondary, UsedPercentage: 18, ResetsAt: &future},
+				},
 				FetchedAtMs: nowMs - 5*60*60_000,
 			}
 		}}},
@@ -413,11 +414,11 @@ func TestCollectAllProviderLimitsExpiresElapsedWindows(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("want 1 provider, got %d", len(got))
 	}
-	p := got[0].Primary
+	p := got[0].Window(SlotPrimary)
 	if p.UsedPercentage != 0 || p.ResetsAt != nil || p.WindowMinutes == nil || *p.WindowMinutes != win {
 		t.Errorf("elapsed primary not reset: %+v", *p)
 	}
-	if s := got[0].Secondary; s.UsedPercentage != 18 || s.ResetsAt == nil {
+	if s := got[0].Window(SlotSecondary); s.UsedPercentage != 18 || s.ResetsAt == nil {
 		t.Errorf("live secondary changed: %+v", *s)
 	}
 }
@@ -446,9 +447,10 @@ func TestCollectAllProviderLimitsExpiryBoundaries(t *testing.T) {
 			opts := CollectOptions{
 				Codex: []CodexProfileCollector{{ID: "codex", Label: "Codex", Collector: func(_ *string, _ int64) ProviderLimits {
 					return ProviderLimits{
-						ProviderID:  "codex",
-						Primary:     &LimitWindow{UsedPercentage: 96, ResetsAt: &resetsAt, WindowMinutes: &win},
-						Secondary:   &LimitWindow{UsedPercentage: 18, ResetsAt: &future},
+						ProviderID: "codex",
+						Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 96, ResetsAt: &resetsAt, WindowMinutes: &win},
+							{Slot: SlotSecondary, UsedPercentage: 18, ResetsAt: &future},
+						},
 						FetchedAtMs: tc.fetchedMs,
 					}
 				}}},
@@ -458,7 +460,7 @@ func TestCollectAllProviderLimitsExpiryBoundaries(t *testing.T) {
 			if len(got) != 1 {
 				t.Fatalf("want 1 provider, got %d", len(got))
 			}
-			p := got[0].Primary
+			p := got[0].Window(SlotPrimary)
 			if tc.expired {
 				if p.UsedPercentage != 0 || p.ResetsAt != nil || p.WindowMinutes == nil || *p.WindowMinutes != win {
 					t.Fatalf("primary not expired: %+v", *p)
@@ -466,7 +468,7 @@ func TestCollectAllProviderLimitsExpiryBoundaries(t *testing.T) {
 			} else if p.UsedPercentage != 96 || p.ResetsAt == nil || *p.ResetsAt != tc.resetSec {
 				t.Fatalf("primary changed: %+v", *p)
 			}
-			if s := got[0].Secondary; s.UsedPercentage != 18 {
+			if s := got[0].Window(SlotSecondary); s.UsedPercentage != 18 {
 				t.Fatalf("live secondary changed: %+v", *s)
 			}
 		})
@@ -489,7 +491,7 @@ func TestCollectAllProviderLimitsKeepsFreshRollingWindow(t *testing.T) {
 			Only: map[string]bool{"opencode": true},
 		}
 		got := CollectAllProviderLimits(nil, nowMs, opts)
-		if p := got[0].Primary; p.UsedPercentage != 75 || p.ResetsAt == nil {
+		if p := got[0].Window(SlotPrimary); p.UsedPercentage != 75 || p.ResetsAt == nil {
 			t.Errorf("%dms until oldest expires: primary = %+v, want 75%% with resetsAt", untilOldestExpiresMs, *p)
 		}
 	}

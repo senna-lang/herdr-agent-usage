@@ -459,3 +459,31 @@ test("Compact pay-as-you-go-only still shows the backend window", async () => {
   assert.ok(!rendered.includes("No usage data yet"));
   assert.ok(!rendered.includes("deepseek-chat"));
 });
+
+
+test("Full nests quota periods once per scope; Compact keeps each complete tag", async () => {
+  const meter = (id, label, durationTag, displayPercent) => ({
+    scope: { id, label }, tag: [label, durationTag].filter(Boolean).join(" "), durationTag,
+    displayPercent, band: "high", barFill: displayPercent / 100, resetIn: "2h 14m",
+  });
+  const windows = [
+    meter("a", "North", "5h", 81), meter("b", "South", "7d", 82),
+    { ...meter("a", "North", "7d", 83), runOut: { text: "empty in ~31m" } },
+    meter("b", "South", "5h", 84), meter("c", "Solo", "24h", 85), meter("d", "Unknown", "", 86),
+    { tag: "Old 7d", displayPercent: 87, band: "high", barFill: 0.87, resetIn: "" },
+    { tag: "5h", durationTag: "5h", displayPercent: 88, band: "high", barFill: 0.88, resetIn: "" },
+  ];
+  const providers = [{ providerId: "zeta", family: "zeta", label: "Zeta", status: "ok", source: "local", fetchedAtMs: 0, windows }];
+  const full = await renderReport({ providers });
+  assert.deepEqual(nodesMatching(full, /^(North|South|5h|7d|Solo|Unknown|Old|8[1-8]%|⚠ empty)/), [
+    "North", "5h", "81% left", "7d", "83% left", "⚠ empty in ~31m",
+    "South", "7d", "82% left", "5h", "84% left", "Solo 24h", "85% left", "Unknown", "86% left", "Old 7d", "87% left",
+    "5h", "88% left",
+  ]);
+  assert.equal(full.filter((text) => text === "2h 14m").length, 6);
+  const compact = await renderReport({ providers }, { compact: true });
+  assert.deepEqual(nodesMatching(compact, /^(North|South|Solo|Unknown|Old|5h|7d|\d+%|⚠)/), [
+    "North 5h", "81%", "South 7d", "82%", "North 7d", "83%", "South 5h", "84%",
+    "Solo 24h", "85%", "Unknown", "86%", "Old 7d", "87%", "5h", "88%", "⚠",
+  ]);
+});
