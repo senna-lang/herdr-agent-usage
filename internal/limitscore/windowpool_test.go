@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/omp"
 )
 
@@ -61,7 +62,7 @@ func wpMinutes(w *LimitWindow) string {
 	return strconv.Itoa(*w.WindowMinutes)
 }
 
-func TestSlotForLimitID(t *testing.T) {
+func TestDescribeLimitWindow(t *testing.T) {
 	cases := []struct {
 		name        string
 		providerID  string
@@ -73,8 +74,8 @@ func TestSlotForLimitID(t *testing.T) {
 		{"claude 7d", "claude", "anthropic:7d", slotSecondary, 10080},
 		{"claude extra has no display slot", "claude", "anthropic:extra", slotNone, 0},
 
-		{"codex primary", "codex", "openai-codex:primary", slotPrimary, 300},
-		{"codex secondary", "codex", "openai-codex:secondary", slotSecondary, 10080},
+		{"codex primary", "codex", "openai-codex:primary", slotPrimary, 0},
+		{"codex secondary", "codex", "openai-codex:secondary", slotSecondary, 0},
 
 		{"grok weekly credits", "grok", "xai-oauth:credits:1w", slotPrimary, 10080},
 		{"grok monthly included", "grok", "xai-oauth:included:1mo", slotSecondary, 43200},
@@ -84,8 +85,11 @@ func TestSlotForLimitID(t *testing.T) {
 		{"opencode weekly", "opencode", "weekly", slotSecondary, 10080},
 		{"opencode monthly", "opencode", "monthly", slotTertiary, 43200},
 
-		// devin is absent from LimitIDSlotTables, so only the registered
-		// adapter's LimitWindowSlot can resolve its window.
+		{"antigravity primary", "agy", "gemini-weekly", slotPrimary, 10080},
+		{"antigravity secondary", "agy", "3p-weekly", slotSecondary, 10080},
+		{"kimi session", "kimi", "kimi:5h", slotPrimary, 300},
+		{"kimi week", "kimi", "kimi:7d", slotSecondary, 10080},
+		{"kimi month", "kimi", "kimi:month-code", slotTertiary, 43200},
 		{"devin daily via registered adapter", "devin", "devin:daily", slotPrimary, 1440},
 
 		{"unknown id is never guessed", "claude", "anthropic:3h", slotNone, 0},
@@ -101,22 +105,26 @@ func TestSlotForLimitID(t *testing.T) {
 		{"opencode weekly under codex", "codex", "weekly", slotNone, 0},
 		{"codex id under grok", "grok", "openai-codex:primary", slotNone, 0},
 
-		// The codex ids are matched by suffix, so a longer sub-meter id that
-		// merely contains "primary" is an unrecognized window, not the 5h one.
+		{"another source ordinal", "codex", "foreign:primary", slotNone, 0},
 		{"codex sub-meter below the primary window", "codex", "openai-codex:primary:legacy", slotNone, 0},
 		{"codex bare primary is not the suffix", "codex", "primary", slotNone, 0},
 		{"codex bare secondary is not the suffix", "codex", "secondary", slotNone, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			slot, minutes := slotForLimitID(c.providerID, c.limitID)
-			if slot != c.wantSlot {
-				t.Fatalf("%s: slotForLimitID(%q, %q) slot = %s, want %s",
-					c.name, c.providerID, c.limitID, wpSlotName(slot), wpSlotName(c.wantSlot))
+			d, ok := describeLimitWindow(c.providerID, c.limitID, 0)
+			if ok != (c.wantSlot != slotNone) || d.Slot != c.wantSlot || d.WindowMinutes != c.wantMinutes {
+				t.Fatalf("describeLimitWindow(%q,%q,0) = %+v, %v; want %s, %d", c.providerID, c.limitID, d, ok, wpSlotName(c.wantSlot), c.wantMinutes)
 			}
-			if minutes != c.wantMinutes {
-				t.Fatalf("%s: slotForLimitID(%q, %q) minutes = %d, want %d",
-					c.name, c.providerID, c.limitID, minutes, c.wantMinutes)
+			if !ok {
+				return
+			}
+			if (c.wantMinutes > 0 && d.ID != c.limitID) || (c.wantMinutes == 0 && d.ID != "") {
+				t.Fatalf("unexpected stable identity for %q: %+v", c.limitID, d)
+			}
+			measured, ok := describeLimitWindow(c.providerID, c.limitID, 60)
+			if !ok || measured.Slot != c.wantSlot || measured.WindowMinutes != 60 || measured.ID == "" {
+				t.Fatalf("measured period did not override fallback: %+v", measured)
 			}
 		})
 	}
@@ -147,7 +155,7 @@ func TestWindowFromUsageFraction(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			w := windowFromUsageFraction(c.fraction, c.resetsAtMs, c.windowMinutes)
+			w := windowFromUsageFraction(c.fraction, c.resetsAtMs, provider.LimitWindowDescriptor{WindowMinutes: c.windowMinutes})
 			if w == nil {
 				t.Fatalf("%s: windowFromUsageFraction returned nil", c.name)
 			}
@@ -197,23 +205,23 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 		if o.Observer != "OMP" {
 			t.Fatalf("fold 5h+7d: Observer = %q, want %q", o.Observer, "OMP")
 		}
-		if o.Primary == nil || o.Secondary == nil {
-			t.Fatalf("fold 5h+7d: want Primary and Secondary set, got Primary=%v Secondary=%v", o.Primary, o.Secondary)
+		if windowBySlot(o.Windows, slotPrimary) == nil || windowBySlot(o.Windows, slotSecondary) == nil {
+			t.Fatalf("fold 5h+7d: want Primary and Secondary set, got Primary=%v Secondary=%v", windowBySlot(o.Windows, slotPrimary), windowBySlot(o.Windows, slotSecondary))
 		}
-		if !wpNearly(o.Primary.UsedPercentage, 28) {
-			t.Fatalf("fold 5h+7d: Primary.UsedPercentage = %v, want 28", o.Primary.UsedPercentage)
+		if !wpNearly(windowBySlot(o.Windows, slotPrimary).UsedPercentage, 28) {
+			t.Fatalf("fold 5h+7d: Primary.UsedPercentage = %v, want 28", windowBySlot(o.Windows, slotPrimary).UsedPercentage)
 		}
-		if !wpNearly(o.Secondary.UsedPercentage, 61) {
-			t.Fatalf("fold 5h+7d: Secondary.UsedPercentage = %v, want 61", o.Secondary.UsedPercentage)
+		if !wpNearly(windowBySlot(o.Windows, slotSecondary).UsedPercentage, 61) {
+			t.Fatalf("fold 5h+7d: Secondary.UsedPercentage = %v, want 61", windowBySlot(o.Windows, slotSecondary).UsedPercentage)
 		}
-		if wpMinutes(o.Primary) != "300" {
-			t.Fatalf("fold 5h+7d: Primary.WindowMinutes = %s, want 300", wpMinutes(o.Primary))
+		if wpMinutes(windowBySlot(o.Windows, slotPrimary)) != "300" {
+			t.Fatalf("fold 5h+7d: Primary.WindowMinutes = %s, want 300", wpMinutes(windowBySlot(o.Windows, slotPrimary)))
 		}
-		if wpMinutes(o.Secondary) != "10080" {
-			t.Fatalf("fold 5h+7d: Secondary.WindowMinutes = %s, want 10080", wpMinutes(o.Secondary))
+		if wpMinutes(windowBySlot(o.Windows, slotSecondary)) != "10080" {
+			t.Fatalf("fold 5h+7d: Secondary.WindowMinutes = %s, want 10080", wpMinutes(windowBySlot(o.Windows, slotSecondary)))
 		}
-		if o.Tertiary != nil {
-			t.Fatalf("fold 5h+7d: Tertiary = %+v, want nil (claude has no monthly window)", *o.Tertiary)
+		if windowBySlot(o.Windows, slotTertiary) != nil {
+			t.Fatalf("fold 5h+7d: Tertiary = %+v, want nil (claude has no monthly window)", *windowBySlot(o.Windows, slotTertiary))
 		}
 		if o.ObservedAtMs != 1785110000000 {
 			t.Fatalf("fold 5h+7d: ObservedAtMs = %d, want 1785110000000", o.ObservedAtMs)
@@ -235,15 +243,15 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("got %d observations, want 1: %+v", len(got), got)
 		}
-		if got[0].Primary == nil {
+		if windowBySlot(got[0].Windows, slotPrimary) == nil {
 			t.Fatalf("Primary = nil, want the observed Codex window: %+v", got[0])
 		}
-		if wpMinutes(got[0].Primary) != "10080" {
+		if wpMinutes(windowBySlot(got[0].Windows, slotPrimary)) != "10080" {
 			t.Fatalf("Primary.WindowMinutes = %s, want 10080 for %q",
-				wpMinutes(got[0].Primary), rows[0].WindowLabel)
+				wpMinutes(windowBySlot(got[0].Windows, slotPrimary)), rows[0].WindowLabel)
 		}
-		if got[0].Secondary != nil {
-			t.Fatalf("Secondary = %+v, want nil for a single observed window", *got[0].Secondary)
+		if windowBySlot(got[0].Windows, slotSecondary) != nil {
+			t.Fatalf("Secondary = %+v, want nil for a single observed window", *windowBySlot(got[0].Windows, slotSecondary))
 		}
 	})
 
@@ -287,8 +295,8 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 					t.Fatalf("%s: Email = %q, want %q — the collapsed observation must keep the identity the identified row carried",
 						c.name, o.Email, wpEmail)
 				}
-				if o.Primary == nil || o.Secondary == nil {
-					t.Fatalf("%s: want both keys' windows merged, got Primary=%v Secondary=%v", c.name, o.Primary, o.Secondary)
+				if windowBySlot(o.Windows, slotPrimary) == nil || windowBySlot(o.Windows, slotSecondary) == nil {
+					t.Fatalf("%s: want both keys' windows merged, got Primary=%v Secondary=%v", c.name, windowBySlot(o.Windows, slotPrimary), windowBySlot(o.Windows, slotSecondary))
 				}
 				if o.ObservedAtMs != c.wantObservedAtMs {
 					t.Fatalf("%s: ObservedAtMs = %d, want %d (newest of the merged rows)", c.name, o.ObservedAtMs, c.wantObservedAtMs)
@@ -317,11 +325,11 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 		if o.AccountID != "account-1" {
 			t.Fatalf("bare newer row: AccountID = %q, want %q", o.AccountID, "account-1")
 		}
-		if o.Primary == nil || !wpNearly(o.Primary.UsedPercentage, 28) {
-			t.Fatalf("bare newer row: Primary = %+v, want the anthropic:5h window at 28%%", o.Primary)
+		if windowBySlot(o.Windows, slotPrimary) == nil || !wpNearly(windowBySlot(o.Windows, slotPrimary).UsedPercentage, 28) {
+			t.Fatalf("bare newer row: Primary = %+v, want the anthropic:5h window at 28%%", windowBySlot(o.Windows, slotPrimary))
 		}
-		if o.Secondary == nil || !wpNearly(o.Secondary.UsedPercentage, 61) {
-			t.Fatalf("bare newer row: Secondary = %+v, want the anthropic:7d window at 61%%", o.Secondary)
+		if windowBySlot(o.Windows, slotSecondary) == nil || !wpNearly(windowBySlot(o.Windows, slotSecondary).UsedPercentage, 61) {
+			t.Fatalf("bare newer row: Secondary = %+v, want the anthropic:7d window at 61%%", windowBySlot(o.Windows, slotSecondary))
 		}
 	})
 
@@ -336,7 +344,7 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("email case: got %d observations, want 1 (identity is the lowercased email): %+v", len(got), got)
 		}
-		if got[0].Primary == nil || got[0].Secondary == nil {
+		if windowBySlot(got[0].Windows, slotPrimary) == nil || windowBySlot(got[0].Windows, slotSecondary) == nil {
 			t.Fatalf("email case: want both windows merged, got %+v", got[0])
 		}
 	})
@@ -350,7 +358,7 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 			wantMinutes    string
 		}{
 			{"anthropic", "anthropic", "anthropic:5h", "claude", "300"},
-			{"openai-codex", "openai-codex", "openai-codex:primary", "codex", "300"},
+			{"openai-codex", "openai-codex", "openai-codex:primary", "codex", "<nil>"},
 			{"xai-oauth", "xai-oauth", "xai-oauth:credits:1w", "grok", "10080"},
 			{"opencode-go", "opencode-go", "rolling-5h", "opencode", "300"},
 		}
@@ -366,8 +374,8 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 				if got[0].ProviderID != c.wantProviderID {
 					t.Fatalf("%s: ProviderID = %q, want %q", c.name, got[0].ProviderID, c.wantProviderID)
 				}
-				if wpMinutes(got[0].Primary) != c.wantMinutes {
-					t.Fatalf("%s: Primary.WindowMinutes = %s, want %s", c.name, wpMinutes(got[0].Primary), c.wantMinutes)
+				if wpMinutes(windowBySlot(got[0].Windows, slotPrimary)) != c.wantMinutes {
+					t.Fatalf("%s: Primary.WindowMinutes = %s, want %s", c.name, wpMinutes(windowBySlot(got[0].Windows, slotPrimary)), c.wantMinutes)
 				}
 			})
 		}
@@ -408,11 +416,11 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 			t.Fatalf("unmapped id: got %d observations, want 1: %+v", len(got), got)
 		}
 		o := got[0]
-		if o.Primary == nil || !wpNearly(o.Primary.UsedPercentage, 10) {
-			t.Fatalf("unmapped id: Primary = %+v, want the anthropic:5h window at 10%%", o.Primary)
+		if windowBySlot(o.Windows, slotPrimary) == nil || !wpNearly(windowBySlot(o.Windows, slotPrimary).UsedPercentage, 10) {
+			t.Fatalf("unmapped id: Primary = %+v, want the anthropic:5h window at 10%%", windowBySlot(o.Windows, slotPrimary))
 		}
-		if o.Secondary != nil || o.Tertiary != nil {
-			t.Fatalf("unmapped id: anthropic:extra must not land in any slot, got Secondary=%v Tertiary=%v", o.Secondary, o.Tertiary)
+		if windowBySlot(o.Windows, slotSecondary) != nil || windowBySlot(o.Windows, slotTertiary) != nil {
+			t.Fatalf("unmapped id: anthropic:extra must not land in any slot, got Secondary=%v Tertiary=%v", windowBySlot(o.Windows, slotSecondary), windowBySlot(o.Windows, slotTertiary))
 		}
 		if o.ObservedAtMs != 1000 {
 			t.Fatalf("unmapped id: ObservedAtMs = %d, want 1000 — a skipped row must not make the observation look fresher", o.ObservedAtMs)
@@ -459,11 +467,11 @@ func TestAccountWindowsFromOMP(t *testing.T) {
 					t.Fatalf("%s: got %d observations, want 1: %+v", c.name, len(got), got)
 				}
 				o := got[0]
-				if o.Primary == nil || !wpNearly(o.Primary.UsedPercentage, 90) {
-					t.Fatalf("%s: Primary = %+v, want the recorded_at=2000 row at 90%%", c.name, o.Primary)
+				if windowBySlot(o.Windows, slotPrimary) == nil || !wpNearly(windowBySlot(o.Windows, slotPrimary).UsedPercentage, 90) {
+					t.Fatalf("%s: Primary = %+v, want the recorded_at=2000 row at 90%%", c.name, windowBySlot(o.Windows, slotPrimary))
 				}
-				if o.Primary.ResetsAt == nil || *o.Primary.ResetsAt != wpResetsAtSec {
-					t.Fatalf("%s: Primary.ResetsAt = %v, want %d from the newest row", c.name, o.Primary.ResetsAt, wpResetsAtSec)
+				if windowBySlot(o.Windows, slotPrimary).ResetsAt == nil || *windowBySlot(o.Windows, slotPrimary).ResetsAt != wpResetsAtSec {
+					t.Fatalf("%s: Primary.ResetsAt = %v, want %d from the newest row", c.name, windowBySlot(o.Windows, slotPrimary).ResetsAt, wpResetsAtSec)
 				}
 				if o.ObservedAtMs != 2000 {
 					t.Fatalf("%s: ObservedAtMs = %d, want 2000 (the max recorded_at)", c.name, o.ObservedAtMs)
@@ -534,117 +542,117 @@ func TestSelectAccountWindows(t *testing.T) {
 		{
 			name: "exact email match beats a newer sibling",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "a@b.com", wantKey: "k-a",
 		},
 		{
 			name: "exact account id match",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-a", AccountID: "id-a", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "k-b", AccountID: "id-b", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: "k-a", AccountID: "id-a", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-b", AccountID: "id-b", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "id-a", wantKey: "k-a",
 		},
 		{
 			name: "email match ignores case",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 100, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "A@B.CoM", wantKey: "k-a",
 		},
 		{
 			name: "identity embedded only in the composed account key",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: wpKeyOAuthFull, ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "oauth|secret:deadbeef", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: wpKeyOAuthFull, ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "oauth|secret:deadbeef", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: wpEmail, wantKey: wpKeyOAuthFull,
 		},
 		{
 			name: "identities exist but none match refuses",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "e@f.com", wantKey: "",
 		},
 		{
 			name: "the only identified account does not match refuses",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
+				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "e@f.com", wantKey: "",
 		},
 		{
 			name: "one identified sibling poisons an unidentified pool",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "opaque-1", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: "opaque-1", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "e@f.com", wantKey: "",
 		},
 		{
 			name: "nobody named the account and only one was observed",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "opaque-1", ObservedAtMs: 100, Primary: wpWindow(10)},
+				{ProviderID: "claude", AccountKey: "opaque-1", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "a@b.com", wantKey: "opaque-1",
 		},
 		{
 			name: "nobody named the account and two were observed refuses",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "opaque-1", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "opaque-2", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: "opaque-1", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "opaque-2", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "a@b.com", wantKey: "",
 		},
 		{
 			name: "unnamed want with one account borrows",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "opaque-1", ObservedAtMs: 100, Primary: wpWindow(10)},
+				{ProviderID: "claude", AccountKey: "opaque-1", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "", wantKey: "opaque-1",
 		},
 		{
 			name: "unnamed want with two accounts refuses",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "", wantKey: "",
 		},
 		{
 			name: "blank want is treated as unnamed",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-b", Email: "c@d.com", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "   ", wantKey: "",
 		},
 		{
 			name: "unnamed want with one account under two keys borrows the newest",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-1", AccountID: "id-a", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "k-2", AccountID: "id-a", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "claude", AccountKey: "k-1", AccountID: "id-a", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-2", AccountID: "id-a", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "", wantKey: "k-2",
 		},
 		{
 			name: "newest observation wins among matches",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-old", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
-				{ProviderID: "claude", AccountKey: "k-new", Email: "a@b.com", ObservedAtMs: 300, Primary: wpWindow(20)},
-				{ProviderID: "claude", AccountKey: "k-mid", Email: "a@b.com", ObservedAtMs: 200, Primary: wpWindow(30)},
+				{ProviderID: "claude", AccountKey: "k-old", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-new", Email: "a@b.com", ObservedAtMs: 300, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-mid", Email: "a@b.com", ObservedAtMs: 200, Windows: []LimitWindow{wpWindow(30).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "a@b.com", wantKey: "k-new",
 		},
 		{
 			name: "windowless observations are not candidates",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
+				{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
 				{ProviderID: "claude", AccountKey: "k-empty", Email: "c@d.com", ObservedAtMs: 900},
 			},
 			providerID: "claude", wantAccount: "", wantKey: "k-a",
@@ -659,29 +667,29 @@ func TestSelectAccountWindows(t *testing.T) {
 		{
 			name: "a secondary-only observation is a candidate",
 			observations: []AccountWindows{
-				{ProviderID: "claude", AccountKey: "k-sec", Email: "a@b.com", ObservedAtMs: 100, Secondary: wpWindow(10)},
+				{ProviderID: "claude", AccountKey: "k-sec", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotSecondary)}},
 			},
 			providerID: "claude", wantAccount: "a@b.com", wantKey: "k-sec",
 		},
 		{
 			name: "a tertiary-only observation is a candidate",
 			observations: []AccountWindows{
-				{ProviderID: "opencode", AccountKey: "k-ter", Email: "a@b.com", ObservedAtMs: 100, Tertiary: wpWindow(10)},
+				{ProviderID: "opencode", AccountKey: "k-ter", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotTertiary)}},
 			},
 			providerID: "opencode", wantAccount: "a@b.com", wantKey: "k-ter",
 		},
 		{
 			name: "other providers are filtered out before the single-account check",
 			observations: []AccountWindows{
-				{ProviderID: "codex", AccountKey: "k-codex", Email: "z@z.com", ObservedAtMs: 900, Primary: wpWindow(20)},
-				{ProviderID: "claude", AccountKey: "k-claude", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
+				{ProviderID: "codex", AccountKey: "k-codex", Email: "z@z.com", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
+				{ProviderID: "claude", AccountKey: "k-claude", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "", wantKey: "k-claude",
 		},
 		{
 			name: "a matching account under the wrong provider is refused",
 			observations: []AccountWindows{
-				{ProviderID: "codex", AccountKey: "k-codex", Email: "a@b.com", ObservedAtMs: 900, Primary: wpWindow(20)},
+				{ProviderID: "codex", AccountKey: "k-codex", Email: "a@b.com", ObservedAtMs: 900, Windows: []LimitWindow{wpWindow(20).InSlot(slotPrimary)}},
 			},
 			providerID: "claude", wantAccount: "a@b.com", wantKey: "",
 		},
@@ -711,7 +719,7 @@ func TestSelectAccountWindows(t *testing.T) {
 
 	t.Run("returns a copy the caller cannot use to mutate the pool", func(t *testing.T) {
 		pool := []AccountWindows{
-			{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Primary: wpWindow(10)},
+			{ProviderID: "claude", AccountKey: "k-a", Email: "a@b.com", ObservedAtMs: 100, Windows: []LimitWindow{wpWindow(10).InSlot(slotPrimary)}},
 		}
 		got := SelectAccountWindows(pool, "claude", "a@b.com")
 		if got == nil {
@@ -752,7 +760,7 @@ func TestBorrowedProviderLimits(t *testing.T) {
 			t.Run(c.name, func(t *testing.T) {
 				o := AccountWindows{
 					ProviderID: "claude", AccountKey: wpKeyOAuthFull, Email: c.email,
-					Primary: wpWindow(28), ObservedAtMs: c.observedAtMs, Observer: "OMP",
+					Windows: []LimitWindow{wpWindow(28).InSlot(slotPrimary)}, ObservedAtMs: c.observedAtMs, Observer: "OMP",
 				}
 				got := BorrowedProviderLimits(o, "claude", "Claude", nowMs)
 				if got.Note == nil {
@@ -777,7 +785,7 @@ func TestBorrowedProviderLimits(t *testing.T) {
 		tertiary := wpWindow(3)
 		o := AccountWindows{
 			ProviderID: "opencode", AccountKey: wpKeyOAuthFull, Email: wpEmail,
-			Primary: primary, Secondary: secondary, Tertiary: tertiary,
+			Windows:      []LimitWindow{primary.InSlot(slotPrimary), secondary.InSlot(slotSecondary), tertiary.InSlot(slotTertiary)},
 			ObservedAtMs: nowMs - 60_000, Observer: "OMP",
 		}
 		got := BorrowedProviderLimits(o, "opencode", "OpenCode Go", nowMs)
@@ -787,27 +795,27 @@ func TestBorrowedProviderLimits(t *testing.T) {
 		if got.Label != "OpenCode Go" {
 			t.Fatalf("pass-through: Label = %q, want %q", got.Label, "OpenCode Go")
 		}
-		if got.Primary != primary || got.Secondary != secondary || got.Tertiary != tertiary {
+		if *got.Window(slotPrimary) != primary.InSlot(slotPrimary) || *got.Window(slotSecondary) != secondary.InSlot(slotSecondary) || *got.Window(slotTertiary) != tertiary.InSlot(slotTertiary) {
 			t.Fatalf("pass-through: windows were rebuilt, got Primary=%v Secondary=%v Tertiary=%v",
-				got.Primary, got.Secondary, got.Tertiary)
+				got.Window(slotPrimary), got.Window(slotSecondary), got.Window(slotTertiary))
 		}
 	})
 
 	t.Run("a missing window stays missing", func(t *testing.T) {
 		o := AccountWindows{
 			ProviderID: "claude", AccountKey: "k", Email: wpEmail,
-			Primary: wpWindow(28), ObservedAtMs: nowMs - 60_000, Observer: "OMP",
+			Windows: []LimitWindow{wpWindow(28).InSlot(slotPrimary)}, ObservedAtMs: nowMs - 60_000, Observer: "OMP",
 		}
 		got := BorrowedProviderLimits(o, "claude", "Claude", nowMs)
-		if got.Secondary != nil || got.Tertiary != nil {
-			t.Fatalf("missing window: got Secondary=%v Tertiary=%v, want both nil", got.Secondary, got.Tertiary)
+		if got.Window(slotSecondary) != nil || got.Window(slotTertiary) != nil {
+			t.Fatalf("missing window: got Secondary=%v Tertiary=%v, want both nil", got.Window(slotSecondary), got.Window(slotTertiary))
 		}
 	})
 
 	t.Run("an unset observation time falls back to now", func(t *testing.T) {
 		o := AccountWindows{
 			ProviderID: "claude", AccountKey: "k", Email: wpEmail,
-			Primary: wpWindow(28), ObservedAtMs: 0, Observer: "OMP",
+			Windows: []LimitWindow{wpWindow(28).InSlot(slotPrimary)}, ObservedAtMs: 0, Observer: "OMP",
 		}
 		got := BorrowedProviderLimits(o, "claude", "Claude", nowMs)
 		if got.FetchedAtMs != nowMs {
@@ -845,13 +853,70 @@ func TestObservationAge(t *testing.T) {
 // Kilo publishes one window for the Kilo Gateway: a monthly credit allowance.
 // There is no 5h or 7d vocabulary to map, and an id that is not Kilo's own must
 // stay unmapped rather than be guessed into a short window it does not publish.
-func TestKiloSlotForLimitID(t *testing.T) {
-	if slot, minutes := slotForLimitID("kilo", "kilo-pass:subscription:1mo"); slot != slotTertiary || minutes != 43200 {
-		t.Fatalf("monthly slot = %v/%d", slot, minutes)
+func TestKiloLimitWindowDescriptor(t *testing.T) {
+	const monthly = "kilo-pass:subscription:1mo"
+	if d, ok := describeLimitWindow("kilo", monthly, 0); !ok || d.Slot != slotTertiary || d.WindowMinutes != 43200 || d.ID != monthly {
+		t.Fatalf("monthly descriptor = %+v", d)
 	}
 	for _, id := range []string{"kilo:5h", "kilo:7d", "subscription", "", "kilo-pass:subscription:1h"} {
-		if slot, minutes := slotForLimitID("kilo", id); slot != slotNone || minutes != 0 {
-			t.Fatalf("%q mapped to %v/%d", id, slot, minutes)
+		if d, ok := describeLimitWindow("kilo", id, 0); ok || d != (provider.LimitWindowDescriptor{}) {
+			t.Fatalf("%q mapped to %+v", id, d)
+		}
+	}
+}
+
+func TestAccountWindowsFromOMPAccountKeyTie(t *testing.T) {
+	const recordedAtMs = 1785111000000
+	identified := omp.UsageWindow{
+		Provider: "anthropic", AccountKey: wpKeyOAuthFull, AccountID: wpAccountID, Email: wpEmail,
+		LimitID: "anthropic:5h", RecordedAtMs: recordedAtMs, UsedFraction: 0.28, ResetsAtMs: wpResetsAtMs,
+	}
+	opaque := omp.UsageWindow{
+		Provider: "anthropic", AccountKey: wpKeyOAuthSecret, AccountID: wpAccountID,
+		LimitID: "anthropic:5h", RecordedAtMs: recordedAtMs, UsedFraction: 0.61, ResetsAtMs: wpResetsAtMs - 60_000,
+	}
+
+	// At the same instant the smaller key (oauth|account) wins the whole meter.
+	for _, rows := range [][]omp.UsageWindow{{identified, opaque}, {opaque, identified}} {
+		got := AccountWindowsFromOMP(rows)
+		if len(got) != 1 || len(got[0].Windows) != 1 {
+			t.Fatalf("first key %q: want one account with one window, got %+v", rows[0].AccountKey, got)
+		}
+		o := got[0]
+		if o.ProviderID != "claude" || o.AccountID != wpAccountID || o.ObservedAtMs != recordedAtMs {
+			t.Fatalf("first key %q: wrong account or observation time: %+v", rows[0].AccountKey, o)
+		}
+		w := o.Windows[0]
+		if w.ID != "anthropic:5h" || w.Slot != slotPrimary || !wpNearly(w.UsedPercentage, 28) ||
+			w.ResetsAt == nil || *w.ResetsAt != wpResetsAtSec {
+			t.Fatalf("first key %q: want primary anthropic:5h at 28%% resetting at %d, got %+v", rows[0].AccountKey, wpResetsAtSec, w)
+		}
+	}
+}
+
+func TestAccountWindowsFromOMPOrderedSlotWinners(t *testing.T) {
+	row := func(ordinal, label string, at int64, used float64) omp.UsageWindow {
+		return omp.UsageWindow{Provider: "openai-codex", AccountKey: "account", LimitID: "openai-codex:" + ordinal, WindowLabel: label, RecordedAtMs: at, ResetsAtMs: at + 3600_000, UsedFraction: used}
+	}
+	secondary := row("secondary", "weekly", 1000, 0.25)
+	moved := row("primary", "7 days", 2000, 0.5)
+	latest := row("primary", "5h", 3000, 0.75)
+	// The interim weekly primary must not evict the secondary when primary
+	// is later reused. Deliberately shuffle the input order.
+	got := AccountWindowsFromOMP([]omp.UsageWindow{secondary, latest, moved})
+	if len(got) != 1 || len(got[0].Windows) != 2 || got[0].ObservedAtMs != 3000 {
+		t.Fatalf("slot winners: %+v", got)
+	}
+	first, second := got[0].Windows[0], got[0].Windows[1]
+	if first.Slot != slotPrimary || first.ID != "codex:300m" || first.UsedPercentage != 75 || first.ResetsAt == nil || *first.ResetsAt != 3603 ||
+		second.Slot != slotSecondary || second.ID != "codex:10080m" || second.UsedPercentage != 25 || second.ResetsAt == nil || *second.ResetsAt != 3601 {
+		t.Fatalf("wrong ordered measurements: %+v", got[0].Windows)
+	}
+	moved.RecordedAtMs = secondary.RecordedAtMs
+	for _, rows := range [][]omp.UsageWindow{{moved, secondary}, {secondary, moved}} {
+		got = AccountWindowsFromOMP(rows)
+		if len(got) != 1 || len(got[0].Windows) != 1 || got[0].Windows[0].Slot != slotPrimary || got[0].Windows[0].UsedPercentage != 50 {
+			t.Fatalf("simultaneous identity must have a deterministic winner: %+v", got)
 		}
 	}
 }

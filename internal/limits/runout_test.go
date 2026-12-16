@@ -8,7 +8,9 @@
 package limits
 
 import (
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
 	"math"
+	"reflect"
 	"testing"
 )
 
@@ -30,8 +32,7 @@ func testProvider(primary, secondary *LimitWindow) ProviderLimits {
 		Label:       "P",
 		Source:      "test",
 		FetchedAtMs: runNow,
-		Primary:     primary,
-		Secondary:   secondary,
+		Windows:     limitscore.WindowsFromSlots(identifiedWindow(primary, "session"), secondary, nil),
 	}
 }
 
@@ -59,15 +60,15 @@ func feedPrimaryRamp(slopePerMin, endUsed float64) ProviderLimits {
 
 func TestEnrichRunOut_ShortWindow_WarnsOnBurst(t *testing.T) {
 	p := feedPrimaryRamp(2, 80)
-	if p.Primary == nil || p.Primary.RunOut == nil || !p.Primary.RunOut.EmptyBeforeReset {
-		t.Fatalf("primary runOut=%#v", p.Primary)
+	if p.Window(SlotPrimary) == nil || p.Window(SlotPrimary).RunOut == nil || !p.Window(SlotPrimary).RunOut.EmptyBeforeReset {
+		t.Fatalf("primary runOut=%#v", p.Window(SlotPrimary))
 	}
 }
 
 func TestEnrichRunOut_ShortWindow_SilentWhenIdle(t *testing.T) {
 	p := feedPrimaryRamp(0, 60)
-	if p.Primary != nil && p.Primary.RunOut != nil {
-		t.Fatalf("expected no runOut, got %#v", p.Primary.RunOut)
+	if p.Window(SlotPrimary) != nil && p.Window(SlotPrimary).RunOut != nil {
+		t.Fatalf("expected no runOut, got %#v", p.Window(SlotPrimary).RunOut)
 	}
 }
 
@@ -80,7 +81,7 @@ func TestEnrichRunOut_ShortWindow_ColdStart(t *testing.T) {
 		ResetsAt:       &resetsAt,
 	}, nil)
 	res := EnrichRunOut([]ProviderLimits{p}, UsageHistory{}, runNow, runOpts)
-	if res.Providers[0].Primary != nil && res.Providers[0].Primary.RunOut != nil {
+	if res.Providers[0].Window(SlotPrimary) != nil && res.Providers[0].Window(SlotPrimary).RunOut != nil {
 		t.Fatalf("expected no runOut on cold start")
 	}
 }
@@ -186,7 +187,7 @@ func TestEnrichRunOut_LongWindow_FrontLoadedWarnsAboutPointSevenDay(t *testing.T
 		ResetsAt:       &resetsAt,
 	})
 	res := EnrichRunOut([]ProviderLimits{p}, UsageHistory{}, runNow, runOpts)
-	run := res.Providers[0].Secondary.RunOut
+	run := res.Providers[0].Window(SlotSecondary).RunOut
 	if run == nil || !run.EmptyBeforeReset {
 		t.Fatalf("runOut=%#v", run)
 	}
@@ -207,8 +208,8 @@ func TestEnrichRunOut_LongWindow_EvenPaceNearEndHolds(t *testing.T) {
 		ResetsAt:       &resetsAt,
 	})
 	res := EnrichRunOut([]ProviderLimits{p}, UsageHistory{}, runNow, runOpts)
-	if res.Providers[0].Secondary != nil && res.Providers[0].Secondary.RunOut != nil {
-		t.Fatalf("expected no warning, got %#v", res.Providers[0].Secondary.RunOut)
+	if res.Providers[0].Window(SlotSecondary) != nil && res.Providers[0].Window(SlotSecondary).RunOut != nil {
+		t.Fatalf("expected no warning, got %#v", res.Providers[0].Window(SlotSecondary).RunOut)
 	}
 }
 
@@ -247,7 +248,7 @@ func TestEnrichRunOut_ShortWindowBoundaryRecordsHistory(t *testing.T) {
 				&LimitWindow{UsedPercentage: 10, WindowMinutes: &longWM, ResetsAt: &resetsAt},
 			)
 			res := EnrichRunOut([]ProviderLimits{p}, UsageHistory{}, runNow, runOpts)
-			_, recorded := res.History[keyFor("p", kindPrimary)]
+			_, recorded := res.History[historyKey(p, "session")]
 			wantKeys := 0
 			if tc.wantRecord {
 				wantKeys = 1
@@ -259,11 +260,43 @@ func TestEnrichRunOut_ShortWindowBoundaryRecordsHistory(t *testing.T) {
 	}
 }
 
+func TestEnrichRunOut_UnobservedHistoryHorizon(t *testing.T) {
+	cutoff := runNow - runOpts.History.HorizonMs
+	p := testProvider(nil, nil)
+	p.Windows = []LimitWindow{
+		{ID: "burst", WindowMinutes: intPtr(300), UsedPercentage: 20},
+		{ID: "local", WindowMinutes: intPtr(300), UsedPercentage: 40},
+	}
+	burst, local := historyKey(p, "burst"), historyKey(p, "local")
+	if burst == "" || local == "" || burst == local {
+		t.Fatalf("expected distinct meter keys, got %q and %q", burst, local)
+	}
+	prev := EnrichRunOut([]ProviderLimits{p}, nil, cutoff-1, runOpts).History
+	// Only burst has a final sample exactly on the inclusive boundary.
+	prev = RecordSample(prev, burst, UsageSample{T: cutoff, Used: 21}, runOpts.History)
+	wantPrev := UsageHistory{
+		burst: {{T: cutoff - 1, Used: 20}, {T: cutoff, Used: 21}},
+		local: {{T: cutoff - 1, Used: 40}},
+	}
+	if !reflect.DeepEqual(prev, wantPrev) {
+		t.Fatalf("initial history = %v, want %v", prev, wantPrev)
+	}
+
+	got := EnrichRunOut(nil, prev, runNow, runOpts).History
+	want := UsageHistory{burst: wantPrev[burst]}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("unobserved history = %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(prev, wantPrev) {
+		t.Errorf("input history changed to %v, want %v", prev, wantPrev)
+	}
+}
+
 func TestEnrichRunOut_ExtraWindows_LongAndShortWithoutMutatingInput(t *testing.T) {
 	longWM := week
 	longReset := int64(math.Round(float64(runNow)/1000 + float64(6*day)*60))
 	longWin := &LimitWindow{
-		Label:          "Opus 7d",
+		ID: "opus-weekly", Scope: &LimitScope{ID: "opus", Label: "Opus"},
 		UsedPercentage: 60,
 		WindowMinutes:  &longWM,
 		ResetsAt:       &longReset,
@@ -273,65 +306,65 @@ func TestEnrichRunOut_ExtraWindows_LongAndShortWithoutMutatingInput(t *testing.T
 	shortReset := int64(math.Round(float64(runNow)/1000 + 120*60))
 
 	// Feed a ramp for two short Extra windows (one labeled, one unlabeled)
-	// alongside a long Extra window and a nil slot.
+	// alongside a long Extra window.
 	history := UsageHistory{}
 	var lastRes EnrichRunOutResult
-	var lastInputExtra []*LimitWindow
+	var lastInputExtra []LimitWindow
 	const count = 11
 	for i := count - 1; i >= 0; i-- {
 		ts := runNow - int64(i)*runMin
 		used := 80.0 - 2.0*float64(i)
 		labeledShort := &LimitWindow{
-			Label:          "Burst 5h",
+			ID: "burst", Scope: &LimitScope{ID: "burst", Label: "Burst"},
 			UsedPercentage: used,
 			WindowMinutes:  &shortWM,
 			ResetsAt:       &shortReset,
 		}
-		unlabeledShort := &LimitWindow{
+		unlabeledShort := &LimitWindow{ID: "local",
 			UsedPercentage: used,
 			WindowMinutes:  &shortWM,
 			ResetsAt:       &shortReset,
 		}
-		extraSlice := []*LimitWindow{longWin, labeledShort, unlabeledShort, nil}
+		extraSlice := []LimitWindow{*longWin, *labeledShort, *unlabeledShort}
 		p := testProvider(nil, nil)
-		p.Extra = extraSlice
+		p.Windows = extraSlice
 		lastInputExtra = extraSlice
 		lastRes = EnrichRunOut([]ProviderLimits{p}, history, ts, runOpts)
 		history = lastRes.History
 	}
 
-	gotExtra := lastRes.Providers[0].Extra
-	if len(gotExtra) != 4 {
-		t.Fatalf("len(Extra)=%d want 4", len(gotExtra))
+	gotExtra := lastRes.Providers[0].Windows
+	if len(gotExtra) != 3 {
+		t.Fatalf("len(Extra)=%d want 3", len(gotExtra))
 	}
 
 	// Long window in Extra gets elapsed-average projection without history.
-	if gotExtra[0] == nil || gotExtra[0].RunOut == nil || !gotExtra[0].RunOut.EmptyBeforeReset {
+	if gotExtra[0].RunOut == nil || !gotExtra[0].RunOut.EmptyBeforeReset {
 		t.Fatalf("long Extra[0] runOut=%#v", gotExtra[0])
 	}
 	wantLongMin := (40.0 / 60.0) * float64(day)
 	if math.Abs(gotExtra[0].RunOut.MinutesToEmpty-wantLongMin) > 1 {
 		t.Fatalf("long Extra[0] minutesToEmpty=%v want ~%v", gotExtra[0].RunOut.MinutesToEmpty, wantLongMin)
 	}
-	if _, ok := history["p:extra:Opus 7d"]; ok {
+	if _, ok := history[historyKey(lastRes.Providers[0], "opus-weekly")]; ok {
 		t.Fatalf("long Extra window must not record history: %v", history)
 	}
 
 	// Short windows in Extra get recent-pace projections with stable keys.
-	if gotExtra[1] == nil || gotExtra[1].RunOut == nil || !gotExtra[1].RunOut.EmptyBeforeReset {
+	if gotExtra[1].RunOut == nil || !gotExtra[1].RunOut.EmptyBeforeReset {
 		t.Fatalf("labeled short Extra[1] runOut=%#v", gotExtra[1])
 	}
-	if _, ok := history["p:extra:Burst 5h"]; !ok {
-		t.Fatalf("missing labeled history key p:extra:Burst 5h in %v", history)
+	if _, ok := history[historyKey(lastRes.Providers[0], "burst")]; !ok {
+		t.Fatalf("missing burst history in %v", history)
 	}
-	if gotExtra[2] == nil || gotExtra[2].RunOut == nil || !gotExtra[2].RunOut.EmptyBeforeReset {
+	if gotExtra[2].RunOut == nil || !gotExtra[2].RunOut.EmptyBeforeReset {
 		t.Fatalf("unlabeled short Extra[2] runOut=%#v", gotExtra[2])
 	}
-	if _, ok := history["p:extra:2"]; !ok {
-		t.Fatalf("missing index-fallback history key p:extra:2 in %v", history)
+	if _, ok := history[historyKey(lastRes.Providers[0], "local")]; !ok {
+		t.Fatalf("missing local history in %v", history)
 	}
-	if gotExtra[3] != nil {
-		t.Fatalf("expected nil Extra[3], got %#v", gotExtra[3])
+	if len(history) != 2 {
+		t.Fatalf("unexpected history: %v", history)
 	}
 
 	// Caller's input slice and window structs must not be mutated.
@@ -339,7 +372,7 @@ func TestEnrichRunOut_ExtraWindows_LongAndShortWithoutMutatingInput(t *testing.T
 		t.Fatal("Extra slice backing array was shared with input")
 	}
 	for idx, w := range lastInputExtra {
-		if w != nil && w.RunOut != nil {
+		if w.RunOut != nil {
 			t.Fatalf("input Extra[%d] was mutated with RunOut=%#v", idx, w.RunOut)
 		}
 	}

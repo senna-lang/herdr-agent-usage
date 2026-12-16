@@ -306,8 +306,7 @@ func readStatusLineSnapshot(nowMs int64, path string) statusLineSnapshot {
 	out := ProviderLimits{
 		ProviderID:  "claude",
 		Label:       "Claude",
-		Primary:     parsed.FiveHour,
-		Secondary:   parsed.SevenDay,
+		Windows:     claudeWindows(parsed.FiveHour, parsed.SevenDay, nil, nil),
 		Source:      "claude statusLine cache",
 		FetchedAtMs: fetched,
 	}

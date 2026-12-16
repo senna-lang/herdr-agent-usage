@@ -20,7 +20,7 @@ func TestBuildCollectReport_PinsTheV1FieldNames(t *testing.T) {
 	report := BuildCollectReport(CollectReportInput{
 		Providers: []ProviderLimits{{
 			ProviderID: "claude", Label: "personal", PlanType: &plan,
-			Primary:      &LimitWindow{UsedPercentage: 38, ResetsAt: int64Ptr(nowMs/1000 + 2*3600 + 14*60), WindowMinutes: intPtr(300), RunOut: &RunOutEstimate{MinutesToEmpty: 38, EmptyBeforeReset: true}},
+			Windows:      []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 38, ResetsAt: int64Ptr(nowMs/1000 + 2*3600 + 14*60), WindowMinutes: intPtr(300), RunOut: &RunOutEstimate{MinutesToEmpty: 38, EmptyBeforeReset: true}}},
 			PaneActivity: &ProviderPaneActivity{WindowMinutes: 300, TotalTokens: 10, Panes: []PaneActivityShare{{PaneID: "p1", Label: "api", Tokens: 10, SharePercent: 100}}},
 		}},
 		APIUsage: []APIProviderUsage{{BackendID: "deepseek", Label: "DeepSeek", Windows: []APIUsageWindow{{WindowMinutes: 1440, Tokens: 5}}, Models: []APIModelUsage{{ModelID: "m"}}}},
@@ -151,11 +151,12 @@ func TestBuildCollectReport_DerivesTheTextPanelsWording(t *testing.T) {
 	report := BuildCollectReport(CollectReportInput{
 		Providers: []ProviderLimits{{
 			ProviderID: "codex",
-			Primary:    &LimitWindow{UsedPercentage: 91, ResetsAt: int64Ptr(nowMs/1000 + 44*60), WindowMinutes: intPtr(300), RunOut: &RunOutEstimate{MinutesToEmpty: 31, EmptyBeforeReset: true}},
-			Secondary:  &LimitWindow{UsedPercentage: 56, WindowMinutes: intPtr(10080)},
-			Tertiary:   &LimitWindow{UsedPercentage: 20},
+			Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 91, ResetsAt: int64Ptr(nowMs/1000 + 44*60), WindowMinutes: intPtr(300), RunOut: &RunOutEstimate{MinutesToEmpty: 31, EmptyBeforeReset: true}},
+				{Slot: SlotSecondary, UsedPercentage: 56, WindowMinutes: intPtr(10080)},
+				{Slot: SlotTertiary, UsedPercentage: 20},
+			},
 		}, {
-			ProviderID: "codex-dev", Secondary: &LimitWindow{UsedPercentage: 27}, StaleMinutes: &stale,
+			ProviderID: "codex-dev", Windows: []LimitWindow{{Slot: SlotSecondary, UsedPercentage: 27}}, StaleMinutes: &stale,
 		}, {
 			ProviderID: "grok", Action: "grok login",
 		}},
@@ -180,8 +181,8 @@ func TestBuildCollectReport_DerivesTheTextPanelsWording(t *testing.T) {
 	if got := codex.Windows[1]; got.Tag != "7d" || got.Band != "mid" || got.ResetIn != "" || got.RunOut != nil {
 		t.Fatalf("secondary window = %+v", got)
 	}
-	// A window without WindowMinutes falls back to its slot's tag.
-	if got := codex.Windows[2]; got.Slot != "tertiary" || got.Tag != "30d" || got.Band != "high" {
+	// A slot alone does not establish a duration.
+	if got := codex.Windows[2]; got.Slot != "tertiary" || got.Tag != "—" || got.Band != "high" {
 		t.Fatalf("tertiary window = %+v", got)
 	}
 	if dev := report.Providers[1]; dev.Status != StatusStale || *dev.StaleMinutes != 42 || dev.Windows[0].Slot != "secondary" {

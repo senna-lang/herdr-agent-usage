@@ -1,8 +1,7 @@
 /**
  * The versioned JSON contract of `usagebar collect --format v1`.
  *
- * The legacy `collect` output marshals ProviderLimits as-is, so its field
- * names are Go identifiers and move with refactors. This view is a separate,
+ * The legacy `collect` output uses Go field names. This view is a separate,
  * explicitly tagged document for programs that render the panel themselves
  * (the herdr-app mod): it carries the same facts plus the derived values the
  * text panel computes (window tag, remaining percent, colour band, reset and
@@ -96,7 +95,7 @@ type ProviderReport struct {
 	Status       Status  `json:"status"`
 	StaleMinutes *int    `json:"staleMinutes"`
 	Action       string  `json:"action"`
-	// Windows are in display order (primary, secondary, tertiary) and hold
+	// Windows are in display order (primary, secondary, tertiary, extras) and hold
 	// only the windows the provider reported.
 	Windows      []WindowReport      `json:"windows"`
 	PaneActivity *PaneActivityReport `json:"paneActivity"`
@@ -104,7 +103,11 @@ type ProviderReport struct {
 
 // WindowReport is one limit window with its display values precomputed.
 type WindowReport struct {
-	// Slot is "primary", "secondary" or "tertiary".
+	ID    string      `json:"id,omitempty"`
+	Scope *LimitScope `json:"scope,omitempty"`
+	// DurationTag is the duration alone for rendering beneath a scope heading.
+	DurationTag string `json:"durationTag,omitempty"`
+	// Slot is "primary", "secondary", "tertiary" or "extra".
 	Slot          string  `json:"slot"`
 	Tag           string  `json:"tag"`
 	WindowMinutes *int    `json:"windowMinutes"`
@@ -239,7 +242,6 @@ func emptyMessageFor(filter CollectFilter) string {
 }
 
 func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) ProviderReport {
-	slots := presentLimitSlots(p)
 	out := ProviderReport{
 		ProviderID:        p.ProviderID,
 		Family:            p.Family,
@@ -262,10 +264,10 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 		Status:            p.Status(),
 		StaleMinutes:      p.StaleMinutes,
 		Action:            p.Action,
-		Windows:           make([]WindowReport, 0, len(slots)),
+		Windows:           make([]WindowReport, 0, len(p.Windows)),
 	}
-	for _, slot := range slots {
-		out.Windows = append(out.Windows, windowReport(slot, percent, nowMs))
+	for i := range p.Windows {
+		out.Windows = append(out.Windows, windowReport(&p.Windows[i], percent, nowMs))
 	}
 	if p.PaneActivity != nil {
 		out.PaneActivity = paneActivityReport(*p.PaneActivity)
@@ -273,11 +275,10 @@ func providerReport(p ProviderLimits, percent core.LimitPercent, nowMs int64) Pr
 	return out
 }
 
-func windowReport(slot limitSlot, percent core.LimitPercent, nowMs int64) WindowReport {
-	w := slot.window
-	view := viewWindow(slot, percent, nowMs)
+func windowReport(w *LimitWindow, percent core.LimitPercent, nowMs int64) WindowReport {
+	view := viewWindow(w, percent, nowMs)
 	out := WindowReport{
-		Slot:             view.slot,
+		ID: w.ID, Scope: w.Scope,
 		Tag:              view.tag,
 		WindowMinutes:    w.WindowMinutes,
 		UsedPercent:      w.UsedPercentage,
@@ -287,6 +288,19 @@ func windowReport(slot limitSlot, percent core.LimitPercent, nowMs int64) Window
 		Band:             view.band,
 		ResetsAt:         w.ResetsAt,
 		ResetIn:          view.resetIn,
+	}
+	switch w.Slot {
+	case SlotPrimary:
+		out.Slot = "primary"
+	case SlotSecondary:
+		out.Slot = "secondary"
+	case SlotTertiary:
+		out.Slot = "tertiary"
+	default:
+		out.Slot = "extra"
+	}
+	if w.Scope != nil {
+		out.DurationTag = quotaDuration(w)
 	}
 	if w.RunOut != nil {
 		out.RunOut = &RunOutEntry{

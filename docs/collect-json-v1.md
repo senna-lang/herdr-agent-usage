@@ -46,6 +46,21 @@ and `costText` (includes `$`, or `""` when `hasCost` is false).
 `apiUsage[].models[]` adds `tokensText`. Raw counts and costs stay. Older v1
 binaries omit the new fields.
 
+Each account has one `windows` list in provider order: primary, secondary,
+tertiary, then any number of extras. Absent windows are omitted. `slot` is a
+compatibility position, not a duration or identifier. Optional `id` identifies
+one meter within the account. `scope`, when present, names a resource pool;
+its `id` can be empty when the source supplies only a display label.
+
+`tag` is ready to print (for example `Fable 7d`). Compact views and older
+clients can keep using it. In a full view, group windows with the same
+nonempty `scope.id` **within one account**, in first-seen order. For a group
+of two or more, show `scope.label` once and each `durationTag` beneath it in
+provider order. A missing duration under a heading is `—`. Otherwise show
+`tag` inline, including for older v1 reports without scope data. Do not infer
+identity or period from a label. `windowMinutes` can be null; a scoped window
+without a known duration uses just its scope name as `tag`.
+
 ```jsonc
 {
   "version": 1,
@@ -78,8 +93,11 @@ binaries omit the new fields.
     "staleMinutes": null,            // set with status "stale"
     "action": "",                    // e.g. "grok login" with status "needs-login"
     "windows": [{
-      "slot": "primary",             // primary | secondary | tertiary
-      "tag": "5h",                   // 5h | 24h | 7d | 30d | <n>m
+      "slot": "primary",             // primary | secondary | tertiary | extra
+      "id": "pool-a:session",         // optional, stable within the account
+      "scope": { "id": "pool-a", "label": "Pool A" }, // optional
+      "durationTag": "5h",           // optional, duration alone for grouped rows
+      "tag": "Pool A 5h",            // complete display text
       "windowMinutes": 300,
       "usedPercentage": 38,
       "remainingPercent": 62,

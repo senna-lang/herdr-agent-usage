@@ -171,6 +171,7 @@ func TestCollectQuotasOnly(t *testing.T) {
 			}
 
 			output := captureCollectJSON(t, tc.args)
+			assertLegacyCollectJSON(t, output, tc.wantEmptyProviders)
 			var got struct {
 				Providers []limits.ProviderLimits   `json:"providers"`
 				APIUsage  []limits.APIProviderUsage `json:"apiUsage"`
@@ -180,7 +181,7 @@ func TestCollectQuotasOnly(t *testing.T) {
 			}
 			foundQuota := false
 			for _, provider := range got.Providers {
-				if provider.Primary != nil && provider.Primary.UsedPercentage == 32 {
+				if provider.Window(limits.SlotPrimary) != nil && provider.Window(limits.SlotPrimary).UsedPercentage == 32 {
 					foundQuota = true
 				}
 				if provider.PaneActivity != nil {
@@ -202,6 +203,38 @@ func TestCollectQuotasOnly(t *testing.T) {
 				t.Fatalf("queried Herdr=%v, want %v", didQuery, tc.wantPaneQuery)
 			}
 		})
+	}
+}
+
+// ProviderLimits accepts both wire formats, so check the legacy keys directly.
+func assertLegacyCollectJSON(t *testing.T, output []byte, wantEmptyProviders bool) {
+	t.Helper()
+	var raw struct {
+		Providers []map[string]any `json:"providers"`
+	}
+	if err := json.Unmarshal(output, &raw); err != nil {
+		t.Fatal(err)
+	}
+	foundQuota := false
+	for _, row := range raw.Providers {
+		if _, ok := row["Windows"]; ok {
+			t.Fatalf("legacy collect emitted Windows: %s", output)
+		}
+		for _, slot := range []string{"Primary", "Secondary", "Tertiary", "Extra"} {
+			if _, ok := row[slot]; !ok {
+				t.Fatalf("legacy collect omitted %s: %s", slot, output)
+			}
+		}
+		primary, _ := row["Primary"].(map[string]any)
+		if primary["usedPercentage"] == float64(32) {
+			foundQuota = true
+			if row["Secondary"] != nil || row["Tertiary"] != nil || row["Extra"] != nil {
+				t.Fatalf("expected null unused slots for cached quota: %s", output)
+			}
+		}
+	}
+	if !wantEmptyProviders && !foundQuota {
+		t.Fatalf("missing legacy Primary.usedPercentage=32: %s", output)
 	}
 }
 

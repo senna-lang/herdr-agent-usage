@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
 	"io"
 	"math"
 	"net/http"
@@ -105,9 +106,11 @@ func CollectKimiLimits(nowMs int64, opts CollectKimiLimitsOptions) ProviderLimit
 		return pl
 	}
 	pl.Source = "kimi managed api"
-	pl.Primary = kimiWindow(response.Usages["limit_5h"], 300, nowMs, response)
-	pl.Secondary = kimiWindow(response.Usages["limit_7d"], 10080, nowMs, response)
-	pl.Tertiary = kimiWindow(response.Usages["limit_month_code"], 43200, nowMs, response)
+	pl.Windows = limitscore.WindowsFromSlots(
+		identifiedWindow(kimiWindow(response.Usages["limit_5h"], 300, nowMs, response), "kimi:5h"),
+		identifiedWindow(kimiWindow(response.Usages["limit_7d"], 10080, nowMs, response), "kimi:7d"),
+		identifiedWindow(kimiWindow(response.Usages["limit_month_code"], 43200, nowMs, response), "kimi:month-code"),
+	)
 	if !pl.HasWindows() {
 		pl.Note = strPtr("Kimi reports no verifiable quota windows")
 	}

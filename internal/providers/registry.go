@@ -37,7 +37,7 @@ const (
 	// CapOwnsSubscriptionQuota means the provider's own on-disk state directly
 	// records subscription rate-limit windows, so internal/limits runs a
 	// collector for it (see CollectAllProviderLimits's per-provider specs and
-	// windowpool.go's slotForLimitID).
+	// the provider.LimitWindowDescriber contract).
 	CapOwnsSubscriptionQuota Capability = iota
 	// CapRoutesToCollector means the provider never records its own quota.
 	// Its session data may report a backend id that maps to another

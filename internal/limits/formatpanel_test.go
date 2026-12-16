@@ -19,10 +19,11 @@ func sampleProvider() ProviderLimits {
 	wm1, wm2 := 300, 10080
 	plan := "Plus"
 	return ProviderLimits{
-		ProviderID:  "codex",
-		Label:       "Codex",
-		Primary:     &LimitWindow{UsedPercentage: 10, ResetsAt: &r1, WindowMinutes: &wm1},
-		Secondary:   &LimitWindow{UsedPercentage: 40, ResetsAt: &r2, WindowMinutes: &wm2},
+		ProviderID: "codex",
+		Label:      "Codex",
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 10, ResetsAt: &r1, WindowMinutes: &wm1},
+			{Slot: SlotSecondary, UsedPercentage: 40, ResetsAt: &r2, WindowMinutes: &wm2},
+		},
 		PlanType:    &plan,
 		Source:      "rollout",
 		FetchedAtMs: 1_700_000_000_000,
@@ -108,10 +109,10 @@ func TestFormatProviderBlock_RunOutWarn(t *testing.T) {
 	plan := "Pro"
 	text := FormatProviderBlock(ProviderLimits{
 		ProviderID: "claude", Label: "Claude", PlanType: &plan, Source: "cache",
-		Primary: &LimitWindow{
+		Windows: []LimitWindow{{Slot: SlotPrimary,
 			UsedPercentage: 76, WindowMinutes: &wm,
 			RunOut: &RunOutEstimate{MinutesToEmpty: 57, EmptyBeforeReset: true},
-		},
+		}},
 	}, wide, 0)
 	if !strings.Contains(text, "empty in ~") || !strings.Contains(text, "57m") {
 		t.Fatalf("got:\n%s", text)
@@ -122,10 +123,10 @@ func TestFormatProviderBlock_NoRunOutWhenHolds(t *testing.T) {
 	wm := 300
 	holds := FormatProviderBlock(ProviderLimits{
 		ProviderID: "codex", Label: "Codex", Source: "rollout",
-		Primary: &LimitWindow{
+		Windows: []LimitWindow{{Slot: SlotPrimary,
 			UsedPercentage: 20, WindowMinutes: &wm,
 			RunOut: &RunOutEstimate{MinutesToEmpty: 600, EmptyBeforeReset: false},
-		},
+		}},
 	}, wide, 0)
 	if strings.Contains(holds, "empty in") {
 		t.Fatal("should not warn")
@@ -192,7 +193,7 @@ func TestFormatLimitsPanel_CompactTier(t *testing.T) {
 func TestFormatLimitsPanel_CompactWarn(t *testing.T) {
 	wm := 300
 	warned := sampleProvider()
-	warned.Primary = &LimitWindow{
+	warned.Windows[0] = LimitWindow{Slot: SlotPrimary,
 		UsedPercentage: 90, WindowMinutes: &wm,
 		RunOut: &RunOutEstimate{MinutesToEmpty: 20, EmptyBeforeReset: true},
 	}
@@ -208,13 +209,14 @@ func TestFormatLimitsPanel_NoSoftWrap(t *testing.T) {
 	plan := "Pro"
 	rich := ProviderLimits{
 		ProviderID: "claude", Label: "Claude", PlanType: &plan, Source: "cache",
-		Primary: &LimitWindow{
+		Windows: []LimitWindow{{Slot: SlotPrimary,
 			UsedPercentage: 82, WindowMinutes: &wm1, ResetsAt: &r1,
 			RunOut: &RunOutEstimate{MinutesToEmpty: 23, EmptyBeforeReset: true},
 		},
-		Secondary: &LimitWindow{
-			UsedPercentage: 71, WindowMinutes: &wm2, ResetsAt: &r2,
-			RunOut: &RunOutEstimate{MinutesToEmpty: 4080, EmptyBeforeReset: true},
+			{Slot: SlotSecondary,
+				UsedPercentage: 71, WindowMinutes: &wm2, ResetsAt: &r2,
+				RunOut: &RunOutEstimate{MinutesToEmpty: 4080, EmptyBeforeReset: true},
+			},
 		},
 		PaneActivity: &ProviderPaneActivity{
 			WindowMinutes: 300, TotalTokens: 100,
@@ -289,11 +291,12 @@ func claudeProfileSample(accountEmail string, usedPct float64) ProviderLimits {
 		AccountLabel: accountEmail,
 		ProfileLabel: "profile-" + accountEmail,
 		GroupLabel:   "Claude",
-		Primary:      &LimitWindow{UsedPercentage: usedPct, ResetsAt: &r1, WindowMinutes: &wm1},
-		Secondary:    &LimitWindow{UsedPercentage: usedPct, ResetsAt: &r2, WindowMinutes: &wm2},
-		PlanType:     &plan,
-		Source:       "claude.json cachedUsageUtilization",
-		FetchedAtMs:  1_700_000_000_000,
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: usedPct, ResetsAt: &r1, WindowMinutes: &wm1},
+			{Slot: SlotSecondary, UsedPercentage: usedPct, ResetsAt: &r2, WindowMinutes: &wm2},
+		},
+		PlanType:    &plan,
+		Source:      "claude.json cachedUsageUtilization",
+		FetchedAtMs: 1_700_000_000_000,
 	}
 }
 
@@ -357,7 +360,7 @@ func TestFormatLimitsPanel_FoldedSharesStayOnTheirOwnRows(t *testing.T) {
 	week := 10080
 	anchor := ProviderLimits{
 		ProviderID: "main", Family: codexFamily, Label: "Codex", ProfileLabel: "main", InUse: true,
-		Primary: &LimitWindow{UsedPercentage: 10, WindowMinutes: &week},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 10, WindowMinutes: &week}},
 		PaneActivity: &ProviderPaneActivity{WindowMinutes: week, Panes: []PaneActivityShare{
 			{Label: "alpha", SharePercent: 50},
 		}},
@@ -383,7 +386,7 @@ func TestFormatLimitsPanel_FoldedSharesStayOnTheirOwnRows(t *testing.T) {
 	}
 	only := ProviderLimits{
 		ProviderID: "main", Family: codexFamily, Label: "Codex", ProfileLabel: "main", InUse: true,
-		Primary: &LimitWindow{UsedPercentage: 10, WindowMinutes: &week},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 10, WindowMinutes: &week}},
 	}
 	aliasOnly := FormatLimitsPanel([]ProviderLimits{only, alias}, 1_700_000_000_000, layout)
 	if !strings.Contains(aliasOnly, "build 33.3%") || !strings.Contains(aliasOnly, "laptop") || strings.Contains(aliasOnly, "alpha") {
@@ -397,11 +400,11 @@ func TestFormatLimitsPanel_GroupedRichAliasHintFitsContentWidth(t *testing.T) {
 	rows := []ProviderLimits{
 		{
 			ProviderID: "a", Family: claudeFamily, Label: "Claude", AccountLabel: "home", ProfileLabel: "home", InUse: true,
-			Primary: &LimitWindow{UsedPercentage: 10, WindowMinutes: &week},
+			Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 10, WindowMinutes: &week}},
 		},
 		{
 			ProviderID: "b", Family: claudeFamily, Label: "Claude", AccountLabel: "other", ProfileLabel: "other", InUse: true,
-			Primary: &LimitWindow{UsedPercentage: 20, WindowMinutes: &week},
+			Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 20, WindowMinutes: &week}},
 		},
 		{
 			ProviderID: "c", Family: claudeFamily, Label: "Claude", AccountLabel: "copy", ProfileLabel: long, SameAccountAs: "a", InUse: true,
@@ -454,9 +457,9 @@ func TestFormatUsagePanel_LowCachePaneWarning(t *testing.T) {
 func TestFormatUsagePanel_CollectedHidesUnusedAndKeepsNoData(t *testing.T) {
 	week := 10080
 	rows := []ProviderLimits{
-		{ProviderID: "gone", Label: "Gone", InUse: false, Primary: &LimitWindow{UsedPercentage: 10, WindowMinutes: &week}},
+		{ProviderID: "gone", Label: "Gone", InUse: false, Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 10, WindowMinutes: &week}}},
 		{ProviderID: "quiet", Label: "Quiet", Configured: true, InUse: true, NoReadingYet: true},
-		{ProviderID: "live", Label: "Live", InUse: true, Primary: &LimitWindow{UsedPercentage: 10, WindowMinutes: &week}},
+		{ProviderID: "live", Label: "Live", InUse: true, Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 10, WindowMinutes: &week}}},
 	}
 	shown := FormatUsagePanel(rows, nil, 1_700_000_000_000, PanelLayout{Columns: 80, Rows: 40, Collected: true})
 	if strings.Contains(shown, "Gone") || !strings.Contains(shown, "Quiet") || !strings.Contains(shown, "Live") {
@@ -477,7 +480,7 @@ func codexProfileSample(accountLabel string, usedPct float64) ProviderLimits {
 		AccountLabel: accountLabel,
 		ProfileLabel: "profile-" + accountLabel,
 		GroupLabel:   "Codex",
-		Primary:      &LimitWindow{UsedPercentage: usedPct, ResetsAt: &r1, WindowMinutes: &wm1},
+		Windows:      []LimitWindow{{Slot: SlotPrimary, UsedPercentage: usedPct, ResetsAt: &r1, WindowMinutes: &wm1}},
 		Source:       "codex rollout",
 		FetchedAtMs:  1_700_000_000_000,
 	}

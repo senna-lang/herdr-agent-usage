@@ -133,10 +133,10 @@ func review141Entry(t *testing.T, entries []ProviderLimits, id string) ProviderL
 }
 
 func review141Used(p ProviderLimits) float64 {
-	if p.Primary == nil {
+	if p.Window(SlotPrimary) == nil {
 		return -1
 	}
-	return p.Primary.UsedPercentage
+	return p.Window(SlotPrimary).UsedPercentage
 }
 
 func review141Sidebar(p ProviderLimits) string {
@@ -511,7 +511,7 @@ func TestReview141OnlySharesBeforeFilter(t *testing.T) {
 				}
 				return ProviderLimits{
 					ProviderID: id, Label: label, ProfileLabel: label, Account: "proven-same",
-					Primary: window, FetchedAtMs: fetched, Source: "claude statusLine cache",
+					Windows: []LimitWindow{window.InSlot(SlotPrimary)}, FetchedAtMs: fetched, Source: "claude statusLine cache",
 				}
 			},
 		}

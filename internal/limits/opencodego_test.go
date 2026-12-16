@@ -79,13 +79,14 @@ func TestSumCostAndProviderLimits(t *testing.T) {
 		{CreatedMs: now - 1000, CostUSD: 9, ProviderID: "opencode-go"},
 	}
 	limits := ProviderLimitsFromGoCostEvents(ev, now)
-	if math.Abs(limits.Secondary.UsedPercentage-80) > 1e-5 {
-		t.Fatalf("week %% = %v", limits.Secondary.UsedPercentage)
+	assertWindowIDs(t, limits.Windows, "rolling-5h", "weekly", "monthly")
+	if math.Abs(limits.Window(SlotSecondary).UsedPercentage-80) > 1e-5 {
+		t.Fatalf("week %% = %v", limits.Window(SlotSecondary).UsedPercentage)
 	}
-	if math.Abs(limits.Primary.UsedPercentage-75) > 1e-5 {
-		t.Fatalf("5h %% = %v", limits.Primary.UsedPercentage)
+	if math.Abs(limits.Window(SlotPrimary).UsedPercentage-75) > 1e-5 {
+		t.Fatalf("5h %% = %v", limits.Window(SlotPrimary).UsedPercentage)
 	}
-	if limits.Tertiary == nil || limits.PlanType == nil || *limits.PlanType != "Go" {
+	if limits.Window(SlotTertiary) == nil || limits.PlanType == nil || *limits.PlanType != "Go" {
 		t.Fatalf("%+v", limits)
 	}
 	if limits.Note == nil || !containsStr(*limits.Note, "$30") {
@@ -102,17 +103,18 @@ func TestProviderLimitsFromWebSnapshot(t *testing.T) {
 		Weekly:  &weekly, Monthly: &monthly,
 		WorkspaceID: "wrk_test", Source: "web",
 	}, now)
-	if limits.Primary == nil || limits.Primary.UsedPercentage != 42 {
-		t.Fatalf("%+v", limits.Primary)
+	assertWindowIDs(t, limits.Windows, "rolling-5h", "weekly", "monthly")
+	if limits.Window(SlotPrimary) == nil || limits.Window(SlotPrimary).UsedPercentage != 42 {
+		t.Fatalf("%+v", limits.Window(SlotPrimary))
 	}
-	if limits.Primary.ResetsAt == nil || *limits.Primary.ResetsAt != now/1000+1800 {
-		t.Fatalf("resetsAt=%v", limits.Primary.ResetsAt)
+	if limits.Window(SlotPrimary).ResetsAt == nil || *limits.Window(SlotPrimary).ResetsAt != now/1000+1800 {
+		t.Fatalf("resetsAt=%v", limits.Window(SlotPrimary).ResetsAt)
 	}
-	if limits.Secondary == nil || limits.Secondary.UsedPercentage != 17 {
-		t.Fatalf("%+v", limits.Secondary)
+	if limits.Window(SlotSecondary) == nil || limits.Window(SlotSecondary).UsedPercentage != 17 {
+		t.Fatalf("%+v", limits.Window(SlotSecondary))
 	}
-	if limits.Tertiary == nil || limits.Tertiary.UsedPercentage != 31 {
-		t.Fatalf("%+v", limits.Tertiary)
+	if limits.Window(SlotTertiary) == nil || limits.Window(SlotTertiary).UsedPercentage != 31 {
+		t.Fatalf("%+v", limits.Window(SlotTertiary))
 	}
 	if limits.Source != "web" {
 		t.Fatalf("source=%q", limits.Source)
@@ -248,15 +250,16 @@ func TestCollectOpenCodeLimits_BorrowsWhenWebUnavailable(t *testing.T) {
 	if got.ProviderID != "opencode" || got.Label != "OpenCode" {
 		t.Fatalf("borrowed row must still be OpenCode's, got %q/%q", got.ProviderID, got.Label)
 	}
+	assertWindowIDs(t, got.Windows, "rolling-5h", "weekly", "monthly")
 	if got.Note == nil || *got.Note != openCodeBorrowedNote {
 		t.Fatalf("Note: got %v, want %q", got.Note, openCodeBorrowedNote)
 	}
 	if got.FetchedAtMs != openCodeObservedAtMs {
 		t.Fatalf("FetchedAtMs: got %d, want the observation time %d", got.FetchedAtMs, openCodeObservedAtMs)
 	}
-	checkOpenCodeWindow(t, "Primary", got.Primary, 50, 300, openCodeRollingReset)
-	checkOpenCodeWindow(t, "Secondary", got.Secondary, 25, 10080, openCodeWeeklyReset)
-	checkOpenCodeWindow(t, "Tertiary", got.Tertiary, 12.5, 43200, openCodeMonthlyReset)
+	checkOpenCodeWindow(t, "Primary", got.Window(SlotPrimary), 50, 300, openCodeRollingReset)
+	checkOpenCodeWindow(t, "Secondary", got.Window(SlotSecondary), 25, 10080, openCodeWeeklyReset)
+	checkOpenCodeWindow(t, "Tertiary", got.Window(SlotTertiary), 12.5, 43200, openCodeMonthlyReset)
 }
 
 // The precedence that matters. The local DB is list-price arithmetic over
@@ -284,8 +287,8 @@ func TestCollectOpenCodeLimits_ObservationOutranksLocalEstimate(t *testing.T) {
 			if got.Source != tc.wantSource {
 				t.Fatalf("Source: got %q, want %q", got.Source, tc.wantSource)
 			}
-			if got.Primary == nil || got.Primary.UsedPercentage != tc.wantUsed {
-				t.Fatalf("Primary: got %+v, want %v%% used", got.Primary, tc.wantUsed)
+			if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != tc.wantUsed {
+				t.Fatalf("Primary: got %+v, want %v%% used", got.Window(SlotPrimary), tc.wantUsed)
 			}
 		})
 	}
@@ -328,7 +331,7 @@ func TestCollectOpenCodeLimits_LocalFallbackWithoutObservation(t *testing.T) {
 			if got.Note == nil || *got.Note != tc.wantNote(dbPath) {
 				t.Fatalf("Note: got %v, want %q", got.Note, tc.wantNote(dbPath))
 			}
-			if got.Primary != nil || got.Secondary != nil || got.Tertiary != nil {
+			if got.Window(SlotPrimary) != nil || got.Window(SlotSecondary) != nil || got.Window(SlotTertiary) != nil {
 				t.Fatalf("no windows may be invented, got %+v", got)
 			}
 			if got.FetchedAtMs != openCodeNowMs {
@@ -353,8 +356,8 @@ func TestCollectOpenCodeLimits_BorrowsUnverifiedAccount(t *testing.T) {
 	if got.Note == nil || *got.Note != openCodeUnverifiedNot {
 		t.Fatalf("Note: got %v, want %q", got.Note, openCodeUnverifiedNot)
 	}
-	checkOpenCodeWindow(t, "Primary", got.Primary, 50, 300, openCodeRollingReset)
-	checkOpenCodeWindow(t, "Tertiary", got.Tertiary, 12.5, 43200, openCodeMonthlyReset)
+	checkOpenCodeWindow(t, "Primary", got.Window(SlotPrimary), 50, 300, openCodeRollingReset)
+	checkOpenCodeWindow(t, "Tertiary", got.Window(SlotTertiary), 12.5, 43200, openCodeMonthlyReset)
 }
 
 func TestProviderLimitsFromGoCostEvents_WindowBoundaries(t *testing.T) {
@@ -391,9 +394,9 @@ func TestProviderLimitsFromGoCostEvents_WindowBoundaries(t *testing.T) {
 		wantMinutes int
 		wantReset   int64
 	}{
-		{"5h", got.Primary, 16.7, 300, now.Unix()},
-		{"week", got.Secondary, 50, 10_080, time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC).Unix()},
-		{"month", got.Tertiary, 56.7, 43_200, time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC).Unix()},
+		{"5h", got.Window(SlotPrimary), 16.7, 300, now.Unix()},
+		{"week", got.Window(SlotSecondary), 50, 10_080, time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC).Unix()},
+		{"month", got.Window(SlotTertiary), 56.7, 43_200, time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC).Unix()},
 	}
 	for _, c := range cases {
 		if c.win == nil || c.win.ResetsAt == nil {
@@ -417,7 +420,7 @@ func TestProviderLimitsFromGoCostEvents_PrimaryResetStableAcrossPolls(t *testing
 	want := created.Add(5 * time.Hour).Unix()
 	for _, offset := range []time.Duration{time.Hour - time.Millisecond, time.Hour + time.Millisecond} {
 		nowMs := created.Add(offset).UnixMilli()
-		primary := ProviderLimitsFromGoCostEvents(events, nowMs).Primary
+		primary := ProviderLimitsFromGoCostEvents(events, nowMs).Window(SlotPrimary)
 		if primary == nil || primary.ResetsAt == nil {
 			t.Fatalf("poll at %d: window or reset missing: %+v", nowMs, primary)
 		}

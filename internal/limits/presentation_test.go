@@ -17,11 +17,9 @@ func TestPresentation_MixedInputMatchesPanelAndReport(t *testing.T) {
 	providers := []ProviderLimits{
 		{
 			ProviderID: "claude-home", Family: claudeFamily, Label: "Claude", ProfileLabel: "home", InUse: true,
-			Primary: contractWindow(five, 13, 90),
-			Extra: []*LimitWindow{
-				{Label: "model-β", UsedPercentage: 96, RunOut: &RunOutEstimate{MinutesToEmpty: 17, EmptyBeforeReset: true}},
-				nil,
-				{Label: "model-a", UsedPercentage: 43},
+			Windows: []LimitWindow{contractWindow(five, 13, 90).InSlot(SlotPrimary),
+				{Scope: &LimitScope{ID: "b", Label: "model-β"}, UsedPercentage: 96, RunOut: &RunOutEstimate{MinutesToEmpty: 17, EmptyBeforeReset: true}},
+				{Scope: &LimitScope{ID: "a", Label: "model-a"}, UsedPercentage: 43},
 			},
 			PaneActivity: &ProviderPaneActivity{WindowMinutes: five, TotalTokens: 9, Panes: []PaneActivityShare{
 				{PaneID: "a", Label: "alpha", Tokens: 3, SharePercent: 33.3},
@@ -31,7 +29,7 @@ func TestPresentation_MixedInputMatchesPanelAndReport(t *testing.T) {
 		{
 			ProviderID: "claude-work", Family: claudeFamily, Label: "Claude", ProfileLabel: "work",
 			SameAccountAs: "claude-home", InUse: true,
-			Primary: contractWindow(five, 13, 90),
+			Windows: []LimitWindow{contractWindow(five, 13, 90).InSlot(SlotPrimary)},
 		},
 		{
 			ProviderID: "claude-old", Family: claudeFamily, Label: "Claude", ProfileLabel: "old", InUse: false,
@@ -39,7 +37,7 @@ func TestPresentation_MixedInputMatchesPanelAndReport(t *testing.T) {
 		{
 			ProviderID: "claude-copy", Family: claudeFamily, Label: "Claude", ProfileLabel: "copy",
 			SameAccountAs: "claude-old", InUse: true,
-			Secondary: &LimitWindow{UsedPercentage: 91, WindowMinutes: &week, RunOut: &RunOutEstimate{MinutesToEmpty: 31, EmptyBeforeReset: true}},
+			Windows: []LimitWindow{{Slot: SlotSecondary, UsedPercentage: 91, WindowMinutes: &week, RunOut: &RunOutEstimate{MinutesToEmpty: 31, EmptyBeforeReset: true}}},
 		},
 		{
 			ProviderID: "claude-copy-2", Family: claudeFamily, Label: "Claude", ProfileLabel: "copy-2",
@@ -47,11 +45,11 @@ func TestPresentation_MixedInputMatchesPanelAndReport(t *testing.T) {
 		},
 		{
 			ProviderID: "codex-main", Family: codexFamily, Label: "profile-id", ProfileID: "main", ProfileLabel: "main", InUse: true,
-			Primary: contractWindow(week, 40, 60),
+			Windows: []LimitWindow{contractWindow(week, 40, 60).InSlot(SlotPrimary)},
 		},
 		{
 			ProviderID: "claude-again", Family: claudeFamily, Label: "Claude", ProfileID: "main", ProfileLabel: "main", InUse: true,
-			Tertiary: contractWindow(43200, 20, 10*24*60),
+			Windows: []LimitWindow{contractWindow(43200, 20, 10*24*60).InSlot(SlotTertiary)},
 		},
 		{
 			ProviderID: "zeta-a", Family: "zeta", Label: "Zeta A", GroupLabel: "Zeta", InUse: true,

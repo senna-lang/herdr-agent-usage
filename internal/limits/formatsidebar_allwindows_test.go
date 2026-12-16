@@ -11,9 +11,10 @@ func allWindowsFixture() ProviderLimits {
 	seven := 10080
 	thirty := 43200
 	return ProviderLimits{
-		Primary:   &LimitWindow{UsedPercentage: 28.4, WindowMinutes: &five},
-		Secondary: &LimitWindow{UsedPercentage: 70, WindowMinutes: &seven},
-		Tertiary:  &LimitWindow{UsedPercentage: 62.9, WindowMinutes: &thirty},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 28.4, WindowMinutes: &five},
+			{Slot: SlotSecondary, UsedPercentage: 70, WindowMinutes: &seven},
+			{Slot: SlotTertiary, UsedPercentage: 62.9, WindowMinutes: &thirty},
+		},
 	}
 }
 
@@ -44,7 +45,7 @@ func TestFormatSidebarLimit_CompactMode(t *testing.T) {
 }
 
 func TestFormatSidebarLimit_MultiWindowModesSkipAbsentWindows(t *testing.T) {
-	p := ProviderLimits{Secondary: &LimitWindow{UsedPercentage: 41.6}}
+	p := ProviderLimits{Windows: []LimitWindow{{Slot: SlotSecondary, UsedPercentage: 41.6, WindowMinutes: intPtr(10080)}}}
 
 	for _, mode := range []string{"all", "compact"} {
 		SetSidebarWindows(mode)
@@ -71,9 +72,10 @@ func TestFormatSidebarLimit_CompactIncludesCountdown(t *testing.T) {
 	thirty := 43200
 	nowSec := sidebarNowMs / 1000
 	p := ProviderLimits{
-		Primary:   &LimitWindow{UsedPercentage: 28.4, WindowMinutes: &five, ResetsAt: ptr(nowSec + 3*3600)},
-		Secondary: &LimitWindow{UsedPercentage: 70, WindowMinutes: &seven, ResetsAt: ptr(nowSec + 3*86400)},
-		Tertiary:  &LimitWindow{UsedPercentage: 62.9, WindowMinutes: &thirty, ResetsAt: ptr(nowSec + 12*86400)},
+		Windows: []LimitWindow{{Slot: SlotPrimary, UsedPercentage: 28.4, WindowMinutes: &five, ResetsAt: ptr(nowSec + 3*3600)},
+			{Slot: SlotSecondary, UsedPercentage: 70, WindowMinutes: &seven, ResetsAt: ptr(nowSec + 3*86400)},
+			{Slot: SlotTertiary, UsedPercentage: 62.9, WindowMinutes: &thirty, ResetsAt: ptr(nowSec + 12*86400)},
+		},
 	}
 	if got, want := FormatSidebarLimit(p, sidebarNowMs, ""), "72% 3h · 30% 3d · 37% 12d"; got != want {
 		t.Fatalf("got %q, want %q", got, want)

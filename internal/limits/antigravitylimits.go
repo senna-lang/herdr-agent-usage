@@ -14,6 +14,8 @@ package limits
 import (
 	"time"
 
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
+	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 	"github.com/senna-lang/herdr-agent-usage/internal/providers/antigravity"
 )
 
@@ -21,12 +23,6 @@ import (
 type CollectAntigravityLimitsOptions struct {
 	SessionsDir string
 }
-
-// antigravityWeeklyWindowMinutes is the duration Antigravity itself reports
-// for both quota buckets (a rolling week); recorded here only as a display
-// hint, since ResetsAt (parsed from the payload's own reset_time) is what
-// actually drives the countdown.
-const antigravityWeeklyWindowMinutes = 10080
 
 // CollectAntigravityLimits builds a ProviderLimits from the freshest
 // Antigravity statusLine snapshot across every known session.
@@ -69,11 +65,12 @@ func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions)
 		plan := snap.PlanTier
 		pl.PlanType = &plan
 	}
-	if w, ok := snap.Quota["gemini-weekly"]; ok {
-		pl.Primary = quotaLimitWindow(w)
-	}
-	if w, ok := snap.Quota["3p-weekly"]; ok {
-		pl.Secondary = quotaLimitWindow(w)
+	for _, id := range []string{"gemini-weekly", "3p-weekly"} {
+		if raw, ok := snap.Quota[id]; ok {
+			if d, supported := antigravity.Provider.DescribeLimitWindow(id, 0); supported {
+				pl.Windows = append(pl.Windows, quotaLimitWindow(d, raw))
+			}
+		}
 	}
 	return pl
 }
@@ -82,7 +79,7 @@ func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions)
 // ResetsAt is parsed from the bucket's own absolute reset_time rather than
 // derived from a relative "seconds remaining" figure, which would only be
 // accurate at the instant it was captured.
-func quotaLimitWindow(w antigravity.QuotaWindow) *LimitWindow {
+func quotaLimitWindow(d provider.LimitWindowDescriptor, w antigravity.QuotaWindow) LimitWindow {
 	used := (1 - w.RemainingFraction) * 100
 	if used < 0 {
 		used = 0
@@ -90,12 +87,10 @@ func quotaLimitWindow(w antigravity.QuotaWindow) *LimitWindow {
 	if used > 100 {
 		used = 100
 	}
-	window := LimitWindow{UsedPercentage: used}
-	minutes := antigravityWeeklyWindowMinutes
-	window.WindowMinutes = &minutes
+	window := limitscore.WindowFromDescriptor(d, used)
 	if t, err := time.Parse(time.RFC3339, w.ResetTime); err == nil {
 		resetsAt := t.Unix()
 		window.ResetsAt = &resetsAt
 	}
-	return &window
+	return window
 }

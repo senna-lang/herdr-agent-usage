@@ -4,6 +4,7 @@
 package update
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/core"
@@ -23,7 +24,7 @@ func window(used float64, minutes int) *limits.LimitWindow {
 func TestLimitPublishTargets_SubscriptionPaneGetsMatchingProvider(t *testing.T) {
 	providers := []limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(28, 300),
+		Windows:    []limits.LimitWindow{window(28, 300).InSlot(limits.SlotPrimary)},
 	}}
 	panes := []LimitPublishPane{{
 		PaneID:           "w1:p1",
@@ -43,7 +44,7 @@ func TestLimitPublishTargets_SubscriptionPaneGetsMatchingProvider(t *testing.T) 
 func TestLimitPublishTargets_TwoPanesSameAccount(t *testing.T) {
 	providers := []limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(13, 300),
+		Windows:    []limits.LimitWindow{window(13, 300).InSlot(limits.SlotPrimary)},
 	}}
 	panes := []LimitPublishPane{
 		{PaneID: "w1:p1", Resolved: true, BillingMode: limits.BillingSubscription, LimitsProviderID: "claude"},
@@ -60,8 +61,8 @@ func TestLimitPublishTargets_TwoPanesSameAccount(t *testing.T) {
 
 func TestLimitPublishTargets_RoutesEachPaneToOwnProvider(t *testing.T) {
 	providers := []limits.ProviderLimits{
-		{ProviderID: "claude", Primary: window(28, 300)},
-		{ProviderID: "grok", Primary: window(86, 10080)},
+		{ProviderID: "claude", Windows: []limits.LimitWindow{window(28, 300).InSlot(limits.SlotPrimary)}},
+		{ProviderID: "grok", Windows: []limits.LimitWindow{window(86, 10080).InSlot(limits.SlotPrimary)}},
 	}
 	panes := []LimitPublishPane{
 		{PaneID: "p-claude", Resolved: true, BillingMode: limits.BillingSubscription, LimitsProviderID: "claude"},
@@ -101,7 +102,7 @@ func TestLimitPublishTargets_SkipsEmptyLimit(t *testing.T) {
 func TestLimitPublishTargets_SkipsPayAsYouGo(t *testing.T) {
 	providers := []limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(28, 300),
+		Windows:    []limits.LimitWindow{window(28, 300).InSlot(limits.SlotPrimary)},
 	}}
 	got := LimitPublishTargets(providers, []LimitPublishPane{{
 		PaneID:           "w1:p1",
@@ -117,7 +118,7 @@ func TestLimitPublishTargets_SkipsPayAsYouGo(t *testing.T) {
 func TestLimitPublishTargets_SkipsUnresolved(t *testing.T) {
 	providers := []limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(28, 300),
+		Windows:    []limits.LimitWindow{window(28, 300).InSlot(limits.SlotPrimary)},
 	}}
 	got := LimitPublishTargets(providers, []LimitPublishPane{{
 		PaneID:           "w1:p1",
@@ -133,7 +134,7 @@ func TestLimitPublishTargets_SkipsUnresolved(t *testing.T) {
 func TestLimitPublishTargets_UnknownBillingFailOpen(t *testing.T) {
 	providers := []limits.ProviderLimits{{
 		ProviderID: "opencode",
-		Primary:    window(20, 300),
+		Windows:    []limits.LimitWindow{window(20, 300).InSlot(limits.SlotPrimary)},
 	}}
 	got := LimitPublishTargets(providers, []LimitPublishPane{{
 		PaneID:           "w1:p1",
@@ -149,7 +150,7 @@ func TestLimitPublishTargets_UnknownBillingFailOpen(t *testing.T) {
 func TestLimitPublishTargets_MultiProfileMovesPercentToContext(t *testing.T) {
 	providers := []limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(28, 300),
+		Windows:    []limits.LimitWindow{window(28, 300).InSlot(limits.SlotPrimary)},
 	}}
 	got := LimitPublishTargets(providers, []LimitPublishPane{{
 		PaneID:           "w1:p1",
@@ -174,7 +175,7 @@ func TestLimitPublishTargets_MultiProfileMovesPercentToContext(t *testing.T) {
 func TestLimitPublishTargets_MultiProfileWithoutAccountLabelKeepsLimitRow(t *testing.T) {
 	providers := []limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(28, 300),
+		Windows:    []limits.LimitWindow{window(28, 300).InSlot(limits.SlotPrimary)},
 	}}
 	got := LimitPublishTargets(providers, []LimitPublishPane{{
 		PaneID:           "w1:p1",
@@ -191,7 +192,7 @@ func TestLimitPublishTargets_MultiProfileWithoutAccountLabelKeepsLimitRow(t *tes
 func TestLimitPublishTargets_UsedPercentInvertsSidebarNumber(t *testing.T) {
 	providers := []limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(28, 300),
+		Windows:    []limits.LimitWindow{window(28, 300).InSlot(limits.SlotPrimary)},
 	}}
 	got := LimitPublishTargets(providers, []LimitPublishPane{{
 		PaneID:           "w1:p1",
@@ -240,8 +241,9 @@ func TestApplyLimitPublishTargets_WritesChangedLimitAndContext(t *testing.T) {
 func TestLimitPublishTargets_CarriesBandFamilyForPeriodicRefresh(t *testing.T) {
 	providers := []limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(62, 300),
-		Secondary:  window(4, 10080),
+		Windows: []limits.LimitWindow{window(62, 300).InSlot(limits.SlotPrimary),
+			window(4, 10080).InSlot(limits.SlotSecondary),
+		},
 	}}
 	panes := []LimitPublishPane{{
 		PaneID:           "w1:p1",
@@ -293,7 +295,7 @@ func TestApplyLimitPublishTargets_QuotaChangeRefreshesBandsAndClearsOld(t *testi
 	// Quota drops 72% -> 38% remaining (mid band).
 	targets := LimitPublishTargets([]limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(62, 300),
+		Windows:    []limits.LimitWindow{window(62, 300).InSlot(limits.SlotPrimary)},
 	}}, panes, 0, "")
 	for _, target := range targets {
 		applyLimitPublishTarget(writer, tokens, target)
@@ -303,6 +305,59 @@ func TestApplyLimitPublishTargets_QuotaChangeRefreshesBandsAndClearsOld(t *testi
 	}
 	if !rec.cleared["w1:p1/limit_high"] {
 		t.Fatalf("old high band not cleared: %v", rec.cleared)
+	}
+}
+
+func TestQuotaProfileTransitionOptOut(t *testing.T) {
+	limits.SetSidebarWindows("shortest")
+	for _, tc := range []struct {
+		name, meter, combined string
+	}{
+		{"quota only", "", "5h 72%"},
+		{"with meter", "⛁ 14% (136k)", "5h 72% · ⛁ 14% (136k)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens := map[string]string{}
+			want := map[string]string{}
+			if tc.meter != "" {
+				tokens["context_meter"] = tc.meter
+				want["context_meter"] = tc.meter
+				want["context"] = tc.meter
+			}
+			writer := metadataTokenWriter{
+				set:   func(_, _, name, value string) bool { tokens[name] = value; return true },
+				clear: func(_, _, name string) bool { delete(tokens, name); return true },
+			}
+			pane := LimitPublishPane{
+				PaneID: "p1", Resolved: true, BillingMode: limits.BillingSubscription,
+				MultiProfile: true, AccountLabel: "work", Tokens: tokens,
+			}
+			publish := func(used float64) {
+				t.Helper()
+				row := limits.ProviderLimits{Windows: []limits.LimitWindow{window(used, 300).InSlot(limits.SlotPrimary)}}
+				target, ok := limitPublishTarget(row, pane, 0, "")
+				if !ok {
+					t.Fatal("missing periodic publication")
+				}
+				applyLimitPublishTarget(writer, tokens, target)
+			}
+			publish(28)
+			if tokens["limit"] != "work" || tokens["context"] != tc.combined {
+				t.Fatalf("expected account and initial quota in context, got %v", tokens)
+			}
+
+			pane.MultiProfile = false
+			pane.AccountLabel = ""
+			publish(62)
+			if tokens["limit"] != "5h 38%" {
+				t.Fatalf("expected updated quota in single-profile limit, got %v", tokens)
+			}
+
+			clearDisabledQuotaTokens(writer, pane.PaneID, tokens, pane.MultiProfile, false)
+			if !maps.Equal(tokens, want) {
+				t.Errorf("opt-out after profile transition left %v, want %v", tokens, want)
+			}
+		})
 	}
 }
 
@@ -326,8 +381,9 @@ func TestLimitPublishTargets_MultiProfileConsecutivePublishesKeepOnlyMeter(t *te
 
 	first := LimitPublishTargets([]limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(40, 300),
-		Secondary:  window(80, 10080),
+		Windows: []limits.LimitWindow{window(40, 300).InSlot(limits.SlotPrimary),
+			window(80, 10080).InSlot(limits.SlotSecondary),
+		},
 	}}, []LimitPublishPane{pane}, 0, "")
 	if len(first) != 1 || first[0].ContextToken == nil {
 		t.Fatalf("got %#v", first)
@@ -343,8 +399,9 @@ func TestLimitPublishTargets_MultiProfileConsecutivePublishesKeepOnlyMeter(t *te
 	pane.Tokens["context"] = got
 	second := LimitPublishTargets([]limits.ProviderLimits{{
 		ProviderID: "claude",
-		Primary:    window(50, 300),
-		Secondary:  window(90, 10080),
+		Windows: []limits.LimitWindow{window(50, 300).InSlot(limits.SlotPrimary),
+			window(90, 10080).InSlot(limits.SlotSecondary),
+		},
 	}}, []LimitPublishPane{pane}, 0, "")
 	got2 := *second[0].ContextToken
 	want2 := "5h 50% · 7d 10% · ⛁ 14% (136k)"
@@ -390,7 +447,7 @@ func TestLimitPublishTargets_ConsecutivePublishesWithoutMeter(t *testing.T) {
 					{50, 90, tt.wantSecond},
 				}
 				for i, tick := range ticks {
-					providers := []limits.ProviderLimits{{ProviderID: "claude", Primary: window(tick.usedShort, 300), Secondary: window(tick.usedWeek, 10080)}}
+					providers := []limits.ProviderLimits{{ProviderID: "claude", Windows: []limits.LimitWindow{window(tick.usedShort, 300).InSlot(limits.SlotPrimary), window(tick.usedWeek, 10080).InSlot(limits.SlotSecondary)}}}
 					targets := LimitPublishTargets(providers, []LimitPublishPane{pane}, 0, "")
 					if len(targets) != 1 || targets[0].ContextToken == nil {
 						t.Fatalf("tick %d: missing context target: %#v", i+1, targets)

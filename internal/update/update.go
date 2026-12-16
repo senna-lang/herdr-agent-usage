@@ -6,7 +6,7 @@ package update
 
 import (
 	"os"
-	"slices"
+	"regexp"
 	"strings"
 	"time"
 
@@ -306,7 +306,7 @@ func clearPaneAttributionTokens(writer metadataTokenWriter, paneID string, token
 	writeMetadataTokenWith(writer, tokens, paneID, "limit", "", force)
 	writeLimitBandTokensWith(writer, tokens, paneID, "", -1, force, false)
 	writeWindowBandTokensWith(writer, tokens, paneID, nil, false)
-	writeMetadataTokenWith(writer, tokens, paneID, "context", "", force)
+	writeContextTokensWith(writer, tokens, paneID, "", "", force)
 	writeMetadataTokenWith(writer, tokens, paneID, "context_meter", "", force)
 	writeCacheHitTokensWith(writer, tokens, paneID, "", 0, force, false)
 }
@@ -337,72 +337,145 @@ func isSidebarBurn(text string) bool {
 	return strings.HasPrefix(text, "Σ ")
 }
 
-// Both writers combine a quota (or PAYG) prefix with the raw context meter.
-// Without a meter, discard only a quota summary corroborated by the recorded
-// subscription bands. A bare percentage must match the band's full text.
+// A display label may contain the window separator or duplicate another
+// label. Record the exact quota prefix alongside the row that contains it.
+func writeContextTokensWith(writer metadataTokenWriter, tokens map[string]string, paneID, context, quota string, force bool) {
+	writeMetadataTokenWith(writer, tokens, paneID, "context", context, force)
+	writeMetadataTokenWith(writer, tokens, paneID, "context_quota", quota, false)
+}
+
+func clearDisabledQuotaContext(writer metadataTokenWriter, paneID string, tokens map[string]string, force bool) bool {
+	meter, combined := contextWithoutQuota(tokens)
+	if combined {
+		writeMetadataTokenWith(writer, tokens, paneID, "context", meter, force)
+	}
+	writeMetadataTokenWith(writer, tokens, paneID, "context_quota", "", false)
+	return combined
+}
+
 func contextWithoutQuota(tokens map[string]string) (string, bool) {
-	context := tokens["context"]
-	if meter := tokens["context_meter"]; meter != "" {
+	context, meter := tokens["context"], tokens["context_meter"]
+	if quota := tokens["context_quota"]; quota != "" {
+		if context == quota {
+			return "", true
+		}
+		// A mismatched row has been replaced independently. Never infer
+		// that it still belongs to this quota from its displayed text.
+		return meter, meter != "" && context == combineLimitAndContext(quota, meter)
+	}
+	// Without a recorded prefix, require subscription bands even when the
+	// meter matches. Once opt-out clears the bands, a later pass must leave
+	// independent text ending in the same meter intact.
+	if meter != "" {
 		prefix, combined := strings.CutSuffix(context, " · "+meter)
-		return meter, combined && prefix != "" && !isSidebarBurn(prefix)
+		return meter, combined && prefix != "" && !isSidebarBurn(prefix) && hasSidebarWindowTokens(tokens)
 	}
 	return "", matchesSidebarQuotaSummary(context, tokens)
 }
 
-func matchesSidebarQuotaSummary(text string, tokens map[string]string) bool {
-	if isSidebarBurn(text) {
+var (
+	sidebarQuotaValue    = regexp.MustCompile(`^(100|[1-9]?[0-9])%( [1-9][0-9]*[mhd])?$`)
+	sidebarQuotaDuration = regexp.MustCompile(`^[1-9][0-9]*[mhd]$`)
+	// Current fractional bars and the older solid/empty style.
+	sidebarQuotaBar = regexp.MustCompile(`^([█▏▎▍▌▋▊▉░]{8}|[▰▱]{8})$`)
+)
+
+type sidebarQuotaWindow struct {
+	tag, value   string
+	bar, matched bool
+}
+
+// Read the percentage and optional countdown from the right. Everything
+// before them is the display tag, except for a bar in a band token.
+func parseSidebarQuotaWindow(text string, band bool) (sidebarQuotaWindow, bool) {
+	end := strings.LastIndexByte(text, '%')
+	if end < 0 {
+		return sidebarQuotaWindow{}, false
+	}
+	space := strings.LastIndexByte(text[:end], ' ')
+	w := sidebarQuotaWindow{value: text[space+1:]}
+	if !sidebarQuotaValue.MatchString(w.value) {
+		return sidebarQuotaWindow{}, false
+	}
+	if space >= 0 {
+		w.tag = text[:space]
+		if w.tag == "" || strings.TrimSpace(w.tag) != w.tag {
+			return sidebarQuotaWindow{}, false
+		}
+		if i := strings.LastIndexByte(w.tag, ' '); band && i > 0 && sidebarQuotaBar.MatchString(w.tag[i+1:]) {
+			w.tag, w.bar = w.tag[:i], true
+		}
+	}
+	return w, true
+}
+
+func (band sidebarQuotaWindow) matches(part sidebarQuotaWindow) bool {
+	if part.tag == "" {
+		// Compact omits only unscoped tags. Never drop a countdown here.
+		return part.value == band.value && (band.tag == "" || band.bar && unscopedSidebarTag(band.tag))
+	}
+	if band.tag == "" {
+		// A fixed slot need not have its nominal duration.
+		if !unscopedSidebarTag(part.tag) {
+			return false
+		}
+	} else if part.tag != band.tag {
 		return false
 	}
-	for part := range strings.SplitSeq(text, " · ") {
-		if !matchesSidebarQuotaWindow(part, tokens) {
+	// Shortest and all omit the countdown; compact includes it verbatim.
+	percent, _, _ := strings.Cut(band.value, " ")
+	return part.value == percent || part.value == band.value
+}
+
+func unscopedSidebarTag(tag string) bool {
+	return tag == "—" || sidebarQuotaDuration.MatchString(tag)
+}
+
+func matchesSidebarQuotaSummary(text string, tokens map[string]string) bool {
+	if isSidebarBurn(text) || !strings.Contains(text, "%") {
+		return false
+	}
+	bands := make([]sidebarQuotaWindow, 0, len(limits.SidebarWindowTags))
+	for _, tag := range limits.SidebarWindowTags {
+		for _, suffix := range []string{"high", "mid", "low"} {
+			if band, ok := parseSidebarQuotaWindow(tokens["limit_"+tag+"_"+suffix], true); ok {
+				bands = append(bands, band)
+			}
+		}
+	}
+	if len(bands) == 0 {
+		return false
+	}
+
+	matched := 0
+	for textPart := range strings.SplitSeq(text, " · ") {
+		part, ok := parseSidebarQuotaWindow(textPart, false)
+		if !ok {
+			return false
+		}
+		sameTag := false
+		found := false
+		for i, band := range bands {
+			if !band.matched && band.matches(part) {
+				bands[i].matched = true
+				matched++
+				found = true
+				break
+			}
+			sameTag = sameTag || band.tag == part.tag
+		}
+		if found {
+			continue
+		}
+		// Extras have no fixed token. Require a distinct scope and duration
+		// and corroborate the rest of the summary against every fixed band.
+		space := strings.LastIndexByte(part.tag, ' ')
+		if sameTag || space <= 0 || !sidebarQuotaDuration.MatchString(part.tag[space+1:]) {
 			return false
 		}
 	}
-	return true
-}
-
-func matchesSidebarQuotaWindow(part string, tokens map[string]string) bool {
-	partTag, partPercent, tagged := strings.Cut(part, " ")
-	for _, tag := range limits.SidebarWindowTags {
-		for _, suffix := range []string{"high", "mid", "low"} {
-			windowText := tokens["limit_"+tag+"_"+suffix]
-			if windowText == "" {
-				continue
-			}
-			displayTag := ""
-			first, rest, _ := strings.Cut(windowText, " ")
-			if !strings.HasSuffix(first, "%") {
-				// Bar mode prepends "<tag> <bar> " to the window text.
-				displayTag = first
-				_, windowText, _ = strings.Cut(rest, " ")
-			}
-			percent, _, _ := strings.Cut(windowText, " ")
-			if !strings.HasSuffix(percent, "%") {
-				continue
-			}
-			if part == windowText {
-				return true
-			}
-			if !tagged || partPercent != percent {
-				continue
-			}
-			if displayTag != "" {
-				if partTag == displayTag {
-					return true
-				}
-				continue
-			}
-			// Without bars the band records the percentage, not the display
-			// tag. A window can use a duration other than its fixed slot name.
-			if slices.Contains(limits.SidebarWindowTags, partTag) {
-				return true
-			}
-			if duration, err := time.ParseDuration(partTag); err == nil && duration > 0 {
-				return true
-			}
-		}
-	}
-	return false
+	// Only the shortest-window presentation can omit fixed windows.
+	return matched == len(bands) || matched == 1 && !strings.Contains(text, " · ")
 }
 
 // RunUpdate resolves usage for HERDR_PANE_ID and refreshes its sidebar tokens,
@@ -443,13 +516,8 @@ func RunUpdateForPane(paneID string, force bool) {
 	// by an earlier agent in the same pane is cleared, not shown under this one.
 	// It is cleared while working too: with no provider, nothing will refill it.
 	if p == nil {
-		writeMetadataToken(pane.Tokens, paneID, "limit", "", force, false)
-		writeLimitBandTokens(pane.Tokens, paneID, "", -1, force, false)
-		writeWindowBandTokens(pane.Tokens, paneID, nil, false)
+		clearPaneAttributionTokens(herdrMetadataTokenWriter, paneID, pane.Tokens, force)
 		writeMetadataToken(pane.Tokens, paneID, "provider", *pane.Agent, force, retainExistingOnEmpty)
-		writeMetadataToken(pane.Tokens, paneID, "context", "", force, false)
-		writeMetadataToken(pane.Tokens, paneID, "context_meter", "", force, false)
-		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, false)
 		return
 	}
 
@@ -477,7 +545,9 @@ func RunUpdateForPane(paneID string, force bool) {
 		writeLimitBandTokens(pane.Tokens, paneID, "", -1, force, retainExistingOnEmpty)
 		writeWindowBandTokens(pane.Tokens, paneID, nil, retainExistingOnEmpty)
 		writeMetadataToken(pane.Tokens, paneID, "provider", formatSidebarProvider(*pane.Agent, p.AgentID(), snapshot), force, retainExistingOnEmpty)
-		writeMetadataToken(pane.Tokens, paneID, "context", "", force, retainExistingOnEmpty)
+		if !retainExistingOnEmpty {
+			writeContextTokensWith(herdrMetadataTokenWriter, pane.Tokens, paneID, "", "", force)
+		}
 		writeMetadataToken(pane.Tokens, paneID, "context_meter", "", force, retainExistingOnEmpty)
 		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, retainExistingOnEmpty)
 		return
@@ -552,45 +622,49 @@ func RunUpdateForPane(paneID string, force bool) {
 
 	usage := profiles.resolvePaneUsage(paneID, pane, p, providerID)
 
-	contextPrefix := ""
+	var contextPrefix, contextQuota string
 	if accountText != "" {
 		contextPrefix = limitText
+		if providerLimits != nil && !hasSessionBilling {
+			contextQuota = limitText
+		}
 	}
 
 	if usage != nil && usage.ContextInvalidated {
-		writeMetadataToken(pane.Tokens, paneID, "context", contextPrefix, force, false)
+		writeContextTokensWith(herdrMetadataTokenWriter, pane.Tokens, paneID, contextPrefix, contextQuota, force)
 		writeMetadataToken(pane.Tokens, paneID, "context_meter", "", force, false)
 		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, false)
 		return
 	}
 
-	var retainedContext string
-	var staleQuotaContext bool
-	if quotaDenied {
-		retainedContext, staleQuotaContext = contextWithoutQuota(pane.Tokens)
+	statusText := ""
+	if usage != nil {
+		statusText = formatPaneContextMeter(paneID, *usage, contextPrefix)
 	}
-	contextText := func(statusText string) string {
-		if statusText == "" && retainExistingOnEmpty && staleQuotaContext {
-			statusText = retainedContext
+	marked := pane.Tokens["context_quota"] != ""
+	quotaMovedToLimit := marked && accountText == "" && providerLimits != nil && limitText != ""
+	quotaOptOut := quotaDenied && (retainExistingOnEmpty || marked)
+	if contextPrefix == "" && statusText == "" && (quotaOptOut || quotaMovedToLimit) {
+		// Opt-out and profile changes retire the quota prefix, not an
+		// independent row or a meter from a previous successful read.
+		clearDisabledQuotaContext(herdrMetadataTokenWriter, paneID, pane.Tokens, force)
+	} else {
+		meter := statusText
+		if quotaDenied && retainExistingOnEmpty && meter == "" {
+			if retained, combined := contextWithoutQuota(pane.Tokens); combined {
+				meter = retained
+			}
 		}
-		return combineLimitAndContext(contextPrefix, statusText)
+		context := combineLimitAndContext(contextPrefix, meter)
+		if context != "" || !retainExistingOnEmpty {
+			writeContextTokensWith(herdrMetadataTokenWriter, pane.Tokens, paneID, context, contextQuota, force)
+		}
+		writeMetadataToken(pane.Tokens, paneID, "context_meter", statusText, force, retainExistingOnEmpty)
 	}
-
 	if usage == nil {
-		writeMetadataToken(pane.Tokens, paneID, "context", contextText(""), force, retainExistingOnEmpty && !staleQuotaContext)
-		// Keep the raw meter aligned with $context when the usage read is empty.
-		writeMetadataToken(pane.Tokens, paneID, "context_meter", "", force, retainExistingOnEmpty)
 		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, retainExistingOnEmpty)
 		return
 	}
-
-	statusText := formatPaneContextMeter(paneID, *usage, contextPrefix)
-	writeMetadataToken(pane.Tokens, paneID, "context", contextText(statusText), force, retainExistingOnEmpty && !staleQuotaContext)
-	// The multi-profile periodic publisher rewrites only the limit prefix of
-	// $context. Publishing the raw meter here saves that consumer from parsing
-	// the row, whose first " · " is no longer the prefix boundary once
-	// multi-window limit text carries its own separators.
-	writeMetadataToken(pane.Tokens, paneID, "context_meter", statusText, force, retainExistingOnEmpty)
 	if !limits.ResolvedCacheDisplay() {
 		// Explicit opt-out clears prior cache metadata, including working panes.
 		writeCacheHitTokens(pane.Tokens, paneID, "", 0, force, false)

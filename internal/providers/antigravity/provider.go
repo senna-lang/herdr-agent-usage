@@ -17,10 +17,32 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/provider"
 )
 
+type usageProvider struct{ provider.FuncProvider }
+
 // Provider is the Antigravity CLI UsageProvider.
-var Provider = provider.FuncProvider{
+var Provider = usageProvider{provider.FuncProvider{
 	ID:   "agy",
 	Func: resolveAntigravityUsage,
-}
+}}
 
 func nowUnixMs() int64 { return time.Now().UnixMilli() }
+
+func (usageProvider) DescribeLimitWindow(id string, observedMinutes int) (provider.LimitWindowDescriptor, bool) {
+	var slot provider.LimitWindowSlot
+	var scope provider.LimitScope
+	switch id {
+	case "gemini-weekly":
+		slot = provider.LimitWindowPrimary
+		scope = provider.LimitScope{ID: "gemini", Label: "Gemini"}
+	case "3p-weekly":
+		slot = provider.LimitWindowSecondary
+		scope = provider.LimitScope{ID: "3p", Label: "Third-party"}
+	default:
+		return provider.LimitWindowDescriptor{}, false
+	}
+	d := provider.FixedLimitWindow(id, slot, 10080, observedMinutes)
+	d.Scope = &scope
+	return d, true
+}
+
+var _ provider.LimitWindowDescriber = Provider

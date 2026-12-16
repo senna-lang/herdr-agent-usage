@@ -5,6 +5,7 @@ package limits
 
 import (
 	"encoding/json"
+	"github.com/senna-lang/herdr-agent-usage/internal/limitscore"
 	"math"
 	"os"
 	"path/filepath"
@@ -113,7 +114,7 @@ func WindowFromUtilization(utilization *float64, resetsAtISO *string, windowMinu
 	return w
 }
 
-func clampedLimitWindow(used *float64, resetsAtISO *string, windowMinutes int, label string) *LimitWindow {
+func clampedLimitWindow(used *float64, resetsAtISO *string, windowMinutes int, scope *LimitScope) *LimitWindow {
 	if used == nil || math.IsNaN(*used) || math.IsInf(*used, 0) {
 		return nil
 	}
@@ -122,7 +123,10 @@ func clampedLimitWindow(used *float64, resetsAtISO *string, windowMinutes int, l
 	w := &LimitWindow{
 		UsedPercentage: clamped,
 		WindowMinutes:  &wm,
-		Label:          label,
+		Scope:          scope,
+	}
+	if scope != nil && scope.ID != "" {
+		w.ID = "anthropic:7d:" + scope.ID
 	}
 	if resetsAtISO != nil {
 		if sec := parseResetsAtEpochSeconds(*resetsAtISO); sec != nil {
@@ -137,7 +141,7 @@ func claudeLimitWindowByKind(entries []claudeLimitEntry, kind string, windowMinu
 		if entry.Kind != kind {
 			continue
 		}
-		if w := clampedLimitWindow(entry.usedPercent(), entry.ResetsAt, windowMinutes, ""); w != nil {
+		if w := clampedLimitWindow(entry.usedPercent(), entry.ResetsAt, windowMinutes, nil); w != nil {
 			return w
 		}
 	}
@@ -163,7 +167,11 @@ func scopedWeeklyWindowsFromClaudePayload(p *claudeUsagePayload) []*LimitWindow 
 		if name == "" {
 			continue
 		}
-		if w := clampedLimitWindow(entry.usedPercent(), entry.ResetsAt, claudeWeeklyWindowMinutes, name+" 7d"); w != nil {
+		scope := &LimitScope{Label: name}
+		if id := entry.Scope.Model.ID; id != nil {
+			scope.ID = strings.TrimSpace(*id)
+		}
+		if w := clampedLimitWindow(entry.usedPercent(), entry.ResetsAt, claudeWeeklyWindowMinutes, scope); w != nil {
 			out = append(out, w)
 		}
 	}
@@ -173,17 +181,17 @@ func scopedWeeklyWindowsFromClaudePayload(p *claudeUsagePayload) []*LimitWindow 
 
 	legacy := []struct {
 		win   *utilizationWindow
-		label string
+		scope *LimitScope
 	}{
-		{p.SevenDayFable, "Fable 7d"},
-		{p.SevenDayOpus, "Opus 7d"},
-		{p.SevenDaySonnet, "Sonnet 7d"},
+		{p.SevenDayFable, &LimitScope{ID: "fable", Label: "Fable"}},
+		{p.SevenDayOpus, &LimitScope{ID: "opus", Label: "Opus"}},
+		{p.SevenDaySonnet, &LimitScope{ID: "sonnet", Label: "Sonnet"}},
 	}
 	for _, item := range legacy {
 		if item.win == nil {
 			continue
 		}
-		if w := clampedLimitWindow(item.win.usedPercent(), item.win.ResetsAt, claudeWeeklyWindowMinutes, item.label); w != nil {
+		if w := clampedLimitWindow(item.win.usedPercent(), item.win.ResetsAt, claudeWeeklyWindowMinutes, item.scope); w != nil {
 			out = append(out, w)
 		}
 	}
@@ -207,13 +215,13 @@ func claudeWindowsFromPayload(p *claudeUsagePayload) (primary, secondary, tertia
 		return nil, nil, nil, nil, false
 	}
 	if p.FiveHour != nil {
-		primary = clampedLimitWindow(p.FiveHour.usedPercent(), p.FiveHour.ResetsAt, claudeSessionWindowMinutes, "")
+		primary = clampedLimitWindow(p.FiveHour.usedPercent(), p.FiveHour.ResetsAt, claudeSessionWindowMinutes, nil)
 	}
 	if primary == nil {
 		primary = claudeLimitWindowByKind(p.Limits, "session", claudeSessionWindowMinutes)
 	}
 	if p.SevenDay != nil {
-		secondary = clampedLimitWindow(p.SevenDay.usedPercent(), p.SevenDay.ResetsAt, claudeWeeklyWindowMinutes, "")
+		secondary = clampedLimitWindow(p.SevenDay.usedPercent(), p.SevenDay.ResetsAt, claudeWeeklyWindowMinutes, nil)
 	}
 	if secondary == nil {
 		secondary = claudeLimitWindowByKind(p.Limits, "weekly_all", claudeWeeklyWindowMinutes)
@@ -229,6 +237,12 @@ func claudeWindowsFromPayload(p *claudeUsagePayload) (primary, secondary, tertia
 
 	ok = primary != nil || secondary != nil || tertiary != nil || len(extra) > 0
 	return primary, secondary, tertiary, extra, ok
+}
+
+// Session and account-wide weekly meters have the same identities across
+// native, statusLine, OAuth and borrowed readings.
+func claudeWindows(primary, secondary, tertiary *LimitWindow, extra []*LimitWindow) []LimitWindow {
+	return limitscore.WindowsFromSlots(identifiedWindow(primary, "anthropic:5h"), identifiedWindow(secondary, "anthropic:7d"), tertiary, extra...)
 }
 
 // ProviderLimitsFromClaudeJSON parses all windows from a raw ~/.claude.json
@@ -307,10 +321,7 @@ func limitsAndPlanFromClaudeJSON(rawJSON []byte, nowMs int64, showModelLimits bo
 	out := ProviderLimits{
 		ProviderID:  "claude",
 		Label:       "Claude",
-		Primary:     primary,
-		Secondary:   secondary,
-		Tertiary:    tertiary,
-		Extra:       extra,
+		Windows:     claudeWindows(primary, secondary, tertiary, extra),
 		PlanType:    plan,
 		Source:      "claude.json cachedUsageUtilization",
 		FetchedAtMs: fetchedAtMs,

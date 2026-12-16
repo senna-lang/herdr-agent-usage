@@ -101,7 +101,7 @@ func freshestWithWindows(entries []ProviderLimits, members []int) int {
 // withWindowsOf gives dst src's observation: its windows, age, staleness and
 // note, attributed to the profile it came from. dst keeps its own identity.
 func withWindowsOf(dst, src ProviderLimits) ProviderLimits {
-	dst.Primary, dst.Secondary, dst.Tertiary, dst.Extra = src.Primary, src.Secondary, src.Tertiary, src.Extra
+	dst.Windows = src.Windows
 	dst.FetchedAtMs = src.FetchedAtMs
 	dst.StaleMinutes = src.StaleMinutes
 	dst.Note = src.Note

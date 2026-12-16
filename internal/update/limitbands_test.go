@@ -168,7 +168,7 @@ func TestWriteLimitBandTokens_NegativeHeadroomIsDefaultBandZeroIsLow(t *testing.
 // Only subscription providers with limits report a remaining percentage; a
 // missing snapshot or session billing reports -1 so no band is derived.
 func TestLimitBandSource_ReportsRemainingOnlyForSubscriptionLimits(t *testing.T) {
-	provider := limits.ProviderLimits{ProviderID: "claude", Primary: window(28, 300)}
+	provider := limits.ProviderLimits{ProviderID: "claude", Windows: []limits.LimitWindow{window(28, 300).InSlot(limits.SlotPrimary)}}
 	if got := limitBandSource(nil, false); got != -1 {
 		t.Fatalf("nil limits = %v, want -1", got)
 	}

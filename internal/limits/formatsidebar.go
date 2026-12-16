@@ -78,68 +78,30 @@ func formatCompactTokens(tokens float64) string {
 // (default) vs used presentation; the tag has no left/used suffix.
 func FormatSidebarLimit(provider ProviderLimits, nowMs int64, percent core.LimitPercent) string {
 
-	candidates := []struct {
-		window   *LimitWindow
-		fallback string
-	}{
-		{provider.Primary, "5h"},
-		{provider.Secondary, "7d"},
-		{provider.Tertiary, "30d"},
-	}
-	for _, extra := range provider.Extra {
-		if extra != nil {
-			candidates = append(candidates, struct {
-				window   *LimitWindow
-				fallback string
-			}{extra, ""})
-		}
-	}
-	var fallback *struct {
-		window   *LimitWindow
-		fallback string
-	}
-	var shortest *struct {
-		window   *LimitWindow
-		fallback string
-	}
-	for _, candidate := range candidates {
-		window := candidate.window
-		if window == nil {
-			continue
-		}
-		candidate := candidate
-		if fallback == nil {
-			fallback = &candidate
-		}
-		if window.WindowMinutes == nil || *window.WindowMinutes <= 0 {
-			continue
-		}
-		if shortest == nil || *window.WindowMinutes < *shortest.window.WindowMinutes {
-			shortest = &candidate
-		}
-	}
-	if shortest == nil {
-		shortest = fallback
-	}
-	if shortest == nil {
+	if !provider.HasWindows() {
 		return ""
 	}
 	switch sidebarWindowsMode.Load() {
 	case "all":
-		if text := formatAllWindows(candidates, percent); text != "" {
-			return text
-		}
+		return formatSidebarWindows(provider.Windows, percent, nowMs, false)
 	case "compact":
-		if text := formatCompactWindows(candidates, percent, nowMs); text != "" {
-			return text
+		return formatSidebarWindows(provider.Windows, percent, nowMs, true)
+	}
+	shortest := &provider.Windows[0]
+	for i := range provider.Windows {
+		w := &provider.Windows[i]
+		if w.WindowMinutes == nil || *w.WindowMinutes <= 0 {
+			continue
+		}
+		if shortest.WindowMinutes == nil || *shortest.WindowMinutes <= 0 || *w.WindowMinutes < *shortest.WindowMinutes {
+			shortest = w
 		}
 	}
-	return fmt.Sprintf("%s %d%%", windowTag(shortest.window, shortest.fallback), percent.DisplayPercent(remainingOf(shortest.window.UsedPercentage)))
-
+	return fmt.Sprintf("%s %d%%", windowTag(shortest), percent.DisplayPercent(remainingOf(shortest.UsedPercentage)))
 }
 
 // sidebarWindowsMode selects the $limit presentation: "" (shortest window),
-// "all" (every window, tagged) or "compact" (every window, percentages only).
+// "all" (every window, tagged) or "compact" (short percentages with countdowns).
 // main sets it from [ui] sidebar_windows so the default stays unchanged.
 var sidebarWindowsMode atomic.Value
 
@@ -170,11 +132,11 @@ var SidebarWindowTags = []string{"5h", "7d", "30d"}
 func sidebarWindowPick(tag string, p ProviderLimits) *LimitWindow {
 	switch tag {
 	case "5h":
-		return p.Primary
+		return p.Window(SlotPrimary)
 	case "7d":
-		return p.Secondary
+		return p.Window(SlotSecondary)
 	default:
-		return p.Tertiary
+		return p.Window(SlotTertiary)
 	}
 }
 
@@ -202,10 +164,13 @@ func FormatSidebarWindowBands(p ProviderLimits, percent core.LimitPercent, nowMs
 		text := sidebarWindowText(window, percent, nowMs)
 		band := core.LimitBandFor(remaining)
 		warning := ""
+		if window.Scope != nil && !sidebarBars.Load() {
+			text = windowTag(window) + " " + text
+		}
 		if sidebarBars.Load() {
 			fill := percent.DisplayPercent(remainingOf(window.UsedPercentage))
 			// Let Herdr apply the existing warning colour to the entire row.
-			text = fmt.Sprintf("%s %s %s", windowTag(window, tag), bar.RenderBar(float64(fill), 8), text)
+			text = fmt.Sprintf("%s %s %s", windowTag(window), bar.RenderBar(float64(fill), 8), text)
 			switch bar.ToneForRemaining(float64(remainingOf(window.UsedPercentage))) {
 			case bar.ToneHigh:
 				band = core.LimitHigh
@@ -215,12 +180,12 @@ func FormatSidebarWindowBands(p ProviderLimits, percent core.LimitPercent, nowMs
 				band = core.LimitLow
 			}
 			if window.RunOut != nil && window.RunOut.EmptyBeforeReset {
-				warning = fmt.Sprintf("⚠ %s empty in ~%s", windowTag(window, tag), formatShortDuration(window.RunOut.MinutesToEmpty))
+				warning = fmt.Sprintf("⚠ %s empty in ~%s", windowTag(window), formatShortDuration(window.RunOut.MinutesToEmpty))
 			} else if remaining < 20 {
-				warning = fmt.Sprintf("⚠ %s quota nearly used", windowTag(window, tag))
+				warning = fmt.Sprintf("⚠ %s quota nearly used", windowTag(window))
 			}
 			if remaining <= 0 {
-				warning = fmt.Sprintf("⚠ %s quota exhausted", windowTag(window, tag))
+				warning = fmt.Sprintf("⚠ %s quota exhausted", windowTag(window))
 			}
 		}
 		bands = append(bands, SidebarWindowBand{
@@ -239,12 +204,7 @@ func FormatSidebarWindowBands(p ProviderLimits, percent core.LimitPercent, nowMs
 // colour warns about the 30d window even while 5h is comfortable.
 func MinRemainingPercent(provider ProviderLimits) float64 {
 	minRemaining := -1.0
-	windows := []*LimitWindow{provider.Primary, provider.Secondary, provider.Tertiary}
-	windows = append(windows, provider.Extra...)
-	for _, window := range windows {
-		if window == nil {
-			continue
-		}
+	for _, window := range provider.Windows {
 		remaining := 100 - window.UsedPercentage
 		if remaining < 0 {
 			remaining = 0
@@ -256,36 +216,20 @@ func MinRemainingPercent(provider ProviderLimits) float64 {
 	return minRemaining
 }
 
-// formatAllWindows renders every present window in slot order.
-func formatAllWindows(candidates []struct {
-	window   *LimitWindow
-	fallback string
-}, percent core.LimitPercent) string {
-	parts := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		if candidate.window == nil {
-			continue
+// Compact mode keeps the familiar bare percentages for unscoped readings.
+// Scoped buckets need a name even there to distinguish equal durations.
+func formatSidebarWindows(windows []LimitWindow, percent core.LimitPercent, nowMs int64, compact bool) string {
+	parts := make([]string, len(windows))
+	for i := range windows {
+		w := &windows[i]
+		if compact {
+			parts[i] = sidebarWindowText(w, percent, nowMs)
+			if w.Scope != nil {
+				parts[i] = windowTag(w) + " " + parts[i]
+			}
+		} else {
+			parts[i] = fmt.Sprintf("%s %d%%", windowTag(w), percent.DisplayPercent(remainingOf(w.UsedPercentage)))
 		}
-		parts = append(parts, fmt.Sprintf("%s %d%%",
-			windowTag(candidate.window, candidate.fallback),
-			percent.DisplayPercent(remainingOf(candidate.window.UsedPercentage))))
-	}
-	return strings.Join(parts, " · ")
-}
-
-// formatCompactWindows renders every present window as bare percentages, e.g.
-// "96% · 97% · 37%". Window order is the slot order, so the numbers mean
-// 5h/7d/30d.
-func formatCompactWindows(candidates []struct {
-	window   *LimitWindow
-	fallback string
-}, percent core.LimitPercent, nowMs int64) string {
-	parts := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		if candidate.window == nil {
-			continue
-		}
-		parts = append(parts, sidebarWindowText(candidate.window, percent, nowMs))
 	}
 	return strings.Join(parts, " · ")
 }

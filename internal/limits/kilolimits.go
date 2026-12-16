@@ -273,7 +273,8 @@ func kiloProviderLimits(providerID, label string, q kiloPassQuery, nowMs int64) 
 					"Kilo Pass reported no subscription status, so this period's credit allowance cannot be metered"))
 				return pl, kiloPassFailed
 			}
-			pl.Tertiary = window
+			window.ID = "kilo-pass:subscription:1mo"
+			pl.Windows = []LimitWindow{window.InSlot(SlotTertiary)}
 			plan := "Kilo Pass · monthly credits"
 			pl.PlanType = &plan
 			pl.Note = kiloAccountNote(q.Balance, q.BalanceErr, nil)

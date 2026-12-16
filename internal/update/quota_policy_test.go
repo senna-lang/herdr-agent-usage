@@ -214,7 +214,7 @@ config_dir = "~/claude-work"
 	agent := "claude"
 	PublishCollectedLimitsWith(writer, func(id string) herdrcli.PaneInfo {
 		return herdrcli.PaneInfo{Agent: &agent, Tokens: panes[id]}
-	}, []limits.ProviderLimits{{Family: "claude", ProviderID: "claude", Primary: window(7, 300)}}, 0)
+	}, []limits.ProviderLimits{{Family: "claude", ProviderID: "claude", Windows: []limits.LimitWindow{window(7, 300).InSlot(limits.SlotPrimary)}}}, 0)
 
 	for _, tc := range []struct{ pane, name, want string }{
 		{"subscription", "limit", ""},
@@ -237,6 +237,73 @@ config_dir = "~/claude-work"
 	}
 }
 
+func TestDisabledQuotaContextIdentity(t *testing.T) {
+	const quota = "Fable · Pro 7d 14%"
+	const meter = "⛁ 14% (136k)"
+	for _, tc := range []struct {
+		name, context, raw, band, want string
+	}{
+		{"no fixed band", quota, "", "", ""},
+		{"visible meter", quota + " · " + meter, meter, "", meter},
+		{"old hidden meter", quota, meter, "", ""},
+		{"independent band lookalike", "72%", "", "72%", "72%"},
+		{"different prefix", "Other · " + meter, meter, "", "Other · " + meter},
+		{"different meter", quota + " · 33%", meter, "", quota + " · 33%"},
+		{"burn", "Σ 230k $0.30", "", "", "Σ 230k $0.30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens := map[string]string{
+				"limit": "work", "context": tc.context, "context_quota": quota,
+				"context_meter": tc.raw, "limit_5h_mid": tc.band,
+			}
+			writer := metadataTokenWriter{
+				set:   func(_, _, name, value string) bool { tokens[name] = value; return true },
+				clear: func(_, _, name string) bool { delete(tokens, name); return true },
+			}
+			for pass := 1; pass <= 2; pass++ {
+				clearDisabledQuotaTokens(writer, "p1", tokens, true, false)
+				if tokens["context"] != tc.want || tokens["context_quota"] != "" || tokens["context_meter"] != tc.raw || tokens["limit"] != "work" {
+					t.Errorf("pass %d: want context %q with raw meter %q and account intact, got %v", pass, tc.want, tc.raw, tokens)
+				}
+			}
+		})
+	}
+}
+
+func TestRunUpdateForPane_WorkingQuotaPrefix(t *testing.T) {
+	root, profiles := useDuplicateClaudeSession(t, `["claude"]`)
+	for _, key := range []string{
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+		"ANTHROPIC_BASE_URL", "ANTHROPIC_AWS_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+		"ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL",
+	} {
+		t.Setenv(key, "")
+	}
+	home, haveHome := findClaudeProfile(profiles, "home")
+	work, haveWork := findClaudeProfile(profiles, "work")
+	if !haveHome || !haveWork {
+		t.Fatal("missing home or work fixture profile")
+	}
+	if err := os.Remove(filepath.Join(home.ProjectsRoot, "repo", duplicateClaudeSession+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	const quota = `{"cachedUsageUtilization":{"utilization":{"five_hour":{"utilization":40}}}}`
+	if err := os.WriteFile(work.JSONPath, []byte(quota), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := useQuotaHerdr(t, root, "", fmt.Sprintf(`{"result":{"pane":{"agent":"claude","agent_status":"working","cwd":%q,
+		"agent_session":{"kind":"id","value":%q},"tokens":{}}}}`, root, duplicateClaudeSession))
+
+	RunUpdateForPane("p1", false)
+
+	metadata := quotaMetadata(t, log)
+	for _, want := range []string{"--token limit=work-account\n", "--token context=5h 60% · ", "--token context_quota=5h 60%\n"} {
+		if !strings.Contains(metadata, want) {
+			t.Errorf("working pane missing %q: %q", want, metadata)
+		}
+	}
+}
+
 func TestPublishCollectedLimits_QuotaUsesRoutedOwner(t *testing.T) {
 	root := useSidebarQuotaConfig(t, "[ui]\nproviders = [\"codex\"]\n")
 	session := filepath.Join(root, "routed.jsonl")
@@ -252,7 +319,7 @@ func TestPublishCollectedLimits_QuotaUsesRoutedOwner(t *testing.T) {
 		set:   func(_, _, name, value string) bool { tokens[name] = value; return true },
 		clear: func(_, _, name string) bool { delete(tokens, name); return true },
 	}
-	PublishCollectedLimitsWith(writer, getPane, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Primary: window(20, 300)}}, 0)
+	PublishCollectedLimitsWith(writer, getPane, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Windows: []limits.LimitWindow{window(20, 300).InSlot(limits.SlotPrimary)}}}, 0)
 	if got := tokens["limit"]; got != "5h 80%" {
 		t.Fatalf("route to the allowed quota owner did not refresh $limit: %q", got)
 	}
@@ -276,7 +343,7 @@ func TestPublishCollectedLimits_QuotaUsesRoutedOwner(t *testing.T) {
 			}
 			tokens["limit"] = "5h 72%"
 			tokens["limit_5h_mid"] = "72%"
-			PublishCollectedLimitsWith(writer, getPane, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Primary: window(30, 300)}}, 0)
+			PublishCollectedLimitsWith(writer, getPane, []limits.ProviderLimits{{Family: "codex", ProviderID: "codex", Windows: []limits.LimitWindow{window(30, 300).InSlot(limits.SlotPrimary)}}}, 0)
 			if got := tokens["limit"]; got != "" {
 				t.Fatalf("pane without an allowed route kept $limit: %q", got)
 			}
@@ -286,8 +353,8 @@ func TestPublishCollectedLimits_QuotaUsesRoutedOwner(t *testing.T) {
 
 func TestPublishCollectedLimits_QuotaMatchesFamilyWhenProfileIDsCollide(t *testing.T) {
 	rows := []limits.ProviderLimits{
-		{Family: "claude", ProviderID: "codex", Primary: window(20, 300)},
-		{Family: "codex", ProviderID: "codex", Primary: window(90, 300)},
+		{Family: "claude", ProviderID: "codex", Windows: []limits.LimitWindow{window(20, 300).InSlot(limits.SlotPrimary)}},
+		{Family: "codex", ProviderID: "codex", Windows: []limits.LimitWindow{window(90, 300).InSlot(limits.SlotPrimary)}},
 	}
 	panes := []LimitPublishPane{
 		{PaneID: "p1", Resolved: true, LimitsProviderID: "codex", QuotaFamily: "claude"},
@@ -738,7 +805,7 @@ func TestPublishCollectedLimits_ClaudeAmbiguityRecoversWithoutPaneEvent(t *testi
 				set:   func(_, _, name, value string) bool { tokens[name] = value; return true },
 				clear: func(_, _, name string) bool { delete(tokens, name); return true },
 			}
-			collected := []limits.ProviderLimits{{Family: "claude", ProviderID: "work", Primary: window(72, 300)}}
+			collected := []limits.ProviderLimits{{Family: "claude", ProviderID: "work", Windows: []limits.LimitWindow{window(72, 300).InSlot(limits.SlotPrimary)}}}
 			tick := func() {
 				PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo { return pane }, collected, 0)
 			}
@@ -780,7 +847,7 @@ func TestPublishCollectedLimits_ClaudeAmbiguityRecoversWithoutPaneEvent(t *testi
 			}
 			if tc.quotaAllowed {
 				if tokens["limit"] != "work-account" || tokens["limit_mid"] != "work-account" ||
-					tokens["limit_5h_mid"] != "28%" || tokens["context"] != "5h 28% · "+meter {
+					tokens["limit_5h_mid"] != "28%" || tokens["context"] != "5h 28% · "+meter || tokens["context_quota"] != "5h 28%" {
 					t.Errorf("recovery did not combine the current quota bands and restored meter: %v", tokens)
 				}
 			} else {
@@ -881,7 +948,7 @@ func TestPublishCollectedLimits_ClaudeAmbiguityWaitsForUsableTranscript(t *testi
 				set:   func(_, _, name, value string) bool { tokens[name] = value; return true },
 				clear: func(_, _, name string) bool { delete(tokens, name); return true },
 			}
-			collected := []limits.ProviderLimits{{Family: "claude", ProviderID: "work", Primary: window(72, 300)}}
+			collected := []limits.ProviderLimits{{Family: "claude", ProviderID: "work", Windows: []limits.LimitWindow{window(72, 300).InSlot(limits.SlotPrimary)}}}
 			tick := func() {
 				PublishCollectedLimitsWith(writer, func(string) herdrcli.PaneInfo { return pane }, collected, 0)
 			}
@@ -967,7 +1034,7 @@ func TestPublishCollectedLimits_ReboundDuringAttributionRecovery(t *testing.T) {
 				set:   func(id, _, name, value string) bool { getPane(id).Tokens[name] = value; return true },
 				clear: func(id, _, name string) bool { delete(getPane(id).Tokens, name); return true },
 			}
-			collected := []limits.ProviderLimits{{Family: "claude", ProviderID: "work", Primary: window(72, 300)}}
+			collected := []limits.ProviderLimits{{Family: "claude", ProviderID: "work", Windows: []limits.LimitWindow{window(72, 300).InSlot(limits.SlotPrimary)}}}
 			PublishCollectedLimitsWith(writer, getPane, collected, 0)
 			if want := map[string]string{"provider": "claude"}; !maps.Equal(oldTokens, want) {
 				t.Fatalf("duplicate transcript left %v, want %v before recovery", oldTokens, want)

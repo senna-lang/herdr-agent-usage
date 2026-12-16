@@ -45,6 +45,35 @@ export const bandColors = (t) => ({ high: t.ansi2, mid: t.ansi3, low: t.ansi1 })
 // A bar's fill as a width; the report's fraction is clamped to 0-100%.
 export const fillWidth = (w) => `${Math.round(Math.max(0, Math.min(1, w.barFill)) * 1000) / 10}%`;
 
+// A v1 tag is already complete for compact rows and singletons. Only use
+// structured duration text under a heading; never split an older display tag.
+export function quotaWindowRows(windows) {
+  const groups = [], byScope = new Map();
+  for (const w of windows) {
+    const id = w.scope?.id;
+    let group = id && byScope.get(id);
+    if (!group) {
+      group = [];
+      groups.push(group);
+      if (id) byScope.set(id, group);
+    }
+    group.push(w);
+  }
+  const rows = [];
+  for (const group of groups) {
+    const scope = group[0].scope;
+    const grouped = group.length > 1;
+    for (const [index, w] of group.entries()) {
+      rows.push({
+        window: w,
+        heading: grouped && index === 0 ? scope.label || scope.id : "",
+        tag: grouped ? w.durationTag || "—" : w.tag,
+      });
+    }
+  }
+  return rows;
+}
+
 // Width of the monospace window-tag column for one account: 24 px fits
 // standard 2-3 char tags ("5h", "7d", "30d"); wider bucket tags ("Fable 7d")
 // widen the column so every bar in the account stays aligned.

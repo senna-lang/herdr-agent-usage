@@ -104,15 +104,34 @@ const (
 	LimitWindowTertiary
 )
 
-// LimitWindowSlotter is implemented by providers that own a subscription
-// quota (providers.CapOwnsSubscriptionQuota) and can report their limit-id
-// vocabulary in normalized form: which display slot an observed limit id
-// belongs in, and the window's duration in minutes as a fallback when the
-// observation carries no duration label of its own. Shared window pooling
-// consumes this contract rather than learning any provider's id strings. An
-// unrecognized id must return LimitWindowNone — it is skipped, never
-// guessed into a bar.
-type LimitWindowSlotter interface {
+// LimitScope identifies a resource pool within an account. Label is presentation
+// only; a missing ID means the adapter cannot prove a grouping.
+type LimitScope struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// LimitWindowDescriptor normalizes one supported reading. ID is empty for a
+// recognized window whose meter cannot be identified across observations.
+type LimitWindowDescriptor struct {
+	ID            string
+	Scope         *LimitScope
+	Slot          LimitWindowSlot
+	WindowMinutes int
+}
+
+// FixedLimitWindow uses a provider's named period only in the absence of a
+// measured duration. Ordinal sources must not invent a period or a meter ID.
+func FixedLimitWindow(id string, slot LimitWindowSlot, minutes, observedMinutes int) LimitWindowDescriptor {
+	if observedMinutes > 0 {
+		minutes = observedMinutes
+	}
+	return LimitWindowDescriptor{ID: id, Slot: slot, WindowMinutes: minutes}
+}
+
+// LimitWindowDescriber is implemented by every subscription quota owner.
+// Unknown limit IDs are unsupported (ok=false), even with a measured period.
+type LimitWindowDescriber interface {
 	UsageProvider
-	LimitWindowSlot(limitID string) (slot LimitWindowSlot, windowMinutes int)
+	DescribeLimitWindow(limitID string, observedMinutes int) (descriptor LimitWindowDescriptor, ok bool)
 }

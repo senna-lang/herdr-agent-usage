@@ -72,7 +72,7 @@ func CollectPendingToasts(providers []ProviderLimits, nowMs int64, thresholds []
 	withProviderNotifyState(func(cur ProviderNotifyState) ProviderNotifyState {
 		return checkProviderPrimaryLimitsWith(providers, cur, nowMs, thresholds, func(p ProviderLimits) ratelimit.DeliverFn {
 			return func(bucket ratelimit.Bucket, text ratelimit.NotificationText) bool {
-				toasts = append(toasts, pendingToast(p, "primary", bucket, *p.Primary.ResetsAt, text))
+				toasts = append(toasts, pendingToast(p, "primary", bucket, *p.Window(SlotPrimary).ResetsAt, text))
 				return true
 			}
 		}, claudeProfiles, percent)
@@ -96,7 +96,7 @@ func collectClaudeToasts(providers []ProviderLimits, profiles []claude.ClaudePro
 		if !ok || p.SameAccountAs != "" {
 			continue
 		}
-		fiveHour, sevenDay := rateWindowInput(p.Primary), rateWindowInput(p.Secondary)
+		fiveHour, sevenDay := rateWindowInput(p.Window(SlotPrimary)), rateWindowInput(p.Window(SlotSecondary))
 		if fiveHour == nil && sevenDay == nil {
 			continue
 		}

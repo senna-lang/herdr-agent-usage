@@ -35,14 +35,18 @@ func TestExtractRateLimitsFromLines(t *testing.T) {
 		"plus",
 	)}
 	got := ExtractRateLimitsFromLines(lines)
-	if got == nil || got.Primary == nil || got.Primary.UsedPercentage != 3 {
+	if got == nil {
+		t.Fatal("missing extract")
+	}
+	windows := ProviderLimits{Windows: got.Windows}
+	if windows.Window(SlotPrimary) == nil || windows.Window(SlotPrimary).UsedPercentage != 3 {
 		t.Fatalf("%+v", got)
 	}
-	if got.Primary.ResetsAt == nil || *got.Primary.ResetsAt != 100 {
-		t.Fatalf("primary resets %+v", got.Primary)
+	if windows.Window(SlotPrimary).ResetsAt == nil || *windows.Window(SlotPrimary).ResetsAt != 100 {
+		t.Fatalf("primary resets %+v", windows.Window(SlotPrimary))
 	}
-	if got.Secondary == nil || got.Secondary.UsedPercentage != 10 {
-		t.Fatalf("secondary %+v", got.Secondary)
+	if windows.Window(SlotSecondary) == nil || windows.Window(SlotSecondary).UsedPercentage != 10 {
+		t.Fatalf("secondary %+v", windows.Window(SlotSecondary))
 	}
 	if got.PlanType == nil || *got.PlanType != "plus" {
 		t.Fatalf("plan %+v", got.PlanType)
@@ -59,11 +63,15 @@ func TestExtractRateLimitsFromLines_Latest(t *testing.T) {
 		),
 	}
 	got := ExtractRateLimitsFromLines(lines)
-	if got == nil || got.Primary == nil || got.Primary.UsedPercentage != 50 {
+	if got == nil {
+		t.Fatal("missing extract")
+	}
+	windows := ProviderLimits{Windows: got.Windows}
+	if windows.Window(SlotPrimary) == nil || windows.Window(SlotPrimary).UsedPercentage != 50 {
 		t.Fatalf("%+v", got)
 	}
-	if got.Secondary == nil || got.Secondary.UsedPercentage != 20 {
-		t.Fatalf("%+v", got.Secondary)
+	if windows.Window(SlotSecondary) == nil || windows.Window(SlotSecondary).UsedPercentage != 20 {
+		t.Fatalf("%+v", windows.Window(SlotSecondary))
 	}
 }
 
@@ -137,14 +145,14 @@ func TestCollectCodexLimits_AccountGlobalCwdIndependent(t *testing.T) {
 	gotA := CollectCodexLimits(&cwdA, 1000)
 	gotB := CollectCodexLimits(&cwdB, 1000)
 
-	if gotA.Primary == nil || gotA.Primary.UsedPercentage != 6 {
-		t.Fatalf("cwdA primary = %+v, want freshest 6", gotA.Primary)
+	if gotA.Window(SlotPrimary) == nil || gotA.Window(SlotPrimary).UsedPercentage != 6 {
+		t.Fatalf("cwdA primary = %+v, want freshest 6", gotA.Window(SlotPrimary))
 	}
-	if gotB.Primary == nil || gotB.Primary.UsedPercentage != 6 {
-		t.Fatalf("cwdB primary = %+v, want freshest 6 (must not read projectB's stale 2%%)", gotB.Primary)
+	if gotB.Window(SlotPrimary) == nil || gotB.Window(SlotPrimary).UsedPercentage != 6 {
+		t.Fatalf("cwdB primary = %+v, want freshest 6 (must not read projectB's stale 2%%)", gotB.Window(SlotPrimary))
 	}
-	if gotA.Primary.UsedPercentage != gotB.Primary.UsedPercentage {
-		t.Fatalf("cwd divergence: A=%v B=%v", gotA.Primary.UsedPercentage, gotB.Primary.UsedPercentage)
+	if gotA.Window(SlotPrimary).UsedPercentage != gotB.Window(SlotPrimary).UsedPercentage {
+		t.Fatalf("cwd divergence: A=%v B=%v", gotA.Window(SlotPrimary).UsedPercentage, gotB.Window(SlotPrimary).UsedPercentage)
 	}
 }
 
@@ -158,8 +166,8 @@ func TestCollectCodexLimits_SkipsSnapshotlessNewest(t *testing.T) {
 	writeRollout(t, root, "meta-only", "/repo/b", -1, now) // newest, no rate_limits
 
 	got := CollectCodexLimits(nil, 1000)
-	if got.Primary == nil || got.Primary.UsedPercentage != 7 {
-		t.Fatalf("expected fallback to older snapshot 7, got %+v (note=%v)", got.Primary, got.Note)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 7 {
+		t.Fatalf("expected fallback to older snapshot 7, got %+v (note=%v)", got.Window(SlotPrimary), got.Note)
 	}
 }
 
@@ -203,11 +211,11 @@ func TestCollectCodexLimits_BorrowsObservationWhenNoRollouts(t *testing.T) {
 	if got.Source != "omp usage_history" {
 		t.Fatalf("source = %q, want borrowed observation", got.Source)
 	}
-	if got.Primary == nil || got.Primary.UsedPercentage != 25 {
-		t.Fatalf("primary = %+v, want the borrowed primary window at 25%%", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 25 {
+		t.Fatalf("primary = %+v, want the borrowed primary window at 25%%", got.Window(SlotPrimary))
 	}
-	if got.Secondary == nil || got.Secondary.UsedPercentage != 75 {
-		t.Fatalf("secondary = %+v, want the borrowed secondary window at 75%%", got.Secondary)
+	if got.Window(SlotSecondary) == nil || got.Window(SlotSecondary).UsedPercentage != 75 {
+		t.Fatalf("secondary = %+v, want the borrowed secondary window at 75%%", got.Window(SlotSecondary))
 	}
 	if got.Note == nil || !containsStr(*got.Note, "via OMP") {
 		t.Fatalf("note = %v, want observer attribution", got.Note)
@@ -232,8 +240,8 @@ func TestCollectCodexLimits_RolloutOutranksBorrowed(t *testing.T) {
 	if got.Source != "codex rollout" {
 		t.Fatalf("source = %q, want the first-hand rollout", got.Source)
 	}
-	if got.Primary == nil || got.Primary.UsedPercentage != 8 {
-		t.Fatalf("primary = %+v, want the rollout's 8%%, not the borrowed 25%%", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 8 {
+		t.Fatalf("primary = %+v, want the rollout's 8%%, not the borrowed 25%%", got.Window(SlotPrimary))
 	}
 }
 
@@ -253,8 +261,8 @@ func TestCollectCodexLimits_BorrowsWhenRolloutsCarryNoRateLimits(t *testing.T) {
 	if got.Source != "omp usage_history" {
 		t.Fatalf("source = %q, want borrowed observation", got.Source)
 	}
-	if got.Primary == nil || got.Primary.UsedPercentage != 25 {
-		t.Fatalf("primary = %+v, want the borrowed primary window at 25%%", got.Primary)
+	if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 25 {
+		t.Fatalf("primary = %+v, want the borrowed primary window at 25%%", got.Window(SlotPrimary))
 	}
 }
 
@@ -268,8 +276,8 @@ func TestCollectCodexLimits_NoRolloutsAndNoObservation(t *testing.T) {
 	if got.Source != "none" {
 		t.Fatalf("source = %q, want none", got.Source)
 	}
-	if got.Primary != nil || got.Secondary != nil {
-		t.Fatalf("expected no windows, got %+v / %+v", got.Primary, got.Secondary)
+	if got.Window(SlotPrimary) != nil || got.Window(SlotSecondary) != nil {
+		t.Fatalf("expected no windows, got %+v / %+v", got.Window(SlotPrimary), got.Window(SlotSecondary))
 	}
 	if got.Note == nil || *got.Note != "no rollout jsonl under ~/.codex/sessions" {
 		t.Fatalf("note = %v, want the missing-rollout explanation", got.Note)
@@ -286,10 +294,10 @@ func TestCollectCodexLimitsIn_IndependentHomes(t *testing.T) {
 	gotPersonal := CollectCodexLimitsIn(personal, "codex", "personal", 1000)
 	gotDev := CollectCodexLimitsIn(dev, "dev", "product", 1000)
 
-	if gotPersonal.ProviderID != "codex" || gotPersonal.Primary == nil || gotPersonal.Primary.UsedPercentage != 0 {
+	if gotPersonal.ProviderID != "codex" || gotPersonal.Window(SlotPrimary) == nil || gotPersonal.Window(SlotPrimary).UsedPercentage != 0 {
 		t.Fatalf("personal = %+v", gotPersonal)
 	}
-	if gotDev.ProviderID != "dev" || gotDev.Label != "product" || gotDev.Primary == nil || gotDev.Primary.UsedPercentage != 36 {
+	if gotDev.ProviderID != "dev" || gotDev.Label != "product" || gotDev.Window(SlotPrimary) == nil || gotDev.Window(SlotPrimary).UsedPercentage != 36 {
 		t.Fatalf("dev = %+v", gotDev)
 	}
 }
@@ -316,8 +324,8 @@ func TestCollectCodexLimits_StaleRolloutIsLabeled(t *testing.T) {
 
 			got := CollectCodexLimits(nil, nowMs)
 
-			if got.Primary == nil || got.Primary.UsedPercentage != 12 {
-				t.Fatalf("primary = %+v, want the rollout snapshot regardless of age", got.Primary)
+			if got.Window(SlotPrimary) == nil || got.Window(SlotPrimary).UsedPercentage != 12 {
+				t.Fatalf("primary = %+v, want the rollout snapshot regardless of age", got.Window(SlotPrimary))
 			}
 			if tc.wantNote == "" {
 				if got.Note != nil {
@@ -385,11 +393,11 @@ func TestCollectCodexLimits_FreshestObservationWins(t *testing.T) {
 			if got.Source != tc.wantSource {
 				t.Fatalf("source = %q, want %q (note=%v)", got.Source, tc.wantSource, got.Note)
 			}
-			if got.Primary == nil {
+			if got.Window(SlotPrimary) == nil {
 				t.Fatal("expected a primary window")
 			}
-			if got.Primary.UsedPercentage != tc.wantPrimaryPct {
-				t.Fatalf("primary used = %v%%, want %v%%", got.Primary.UsedPercentage, tc.wantPrimaryPct)
+			if got.Window(SlotPrimary).UsedPercentage != tc.wantPrimaryPct {
+				t.Fatalf("primary used = %v%%, want %v%%", got.Window(SlotPrimary).UsedPercentage, tc.wantPrimaryPct)
 			}
 		})
 	}
@@ -436,10 +444,10 @@ func TestCollectCodexLimits_ExpiryFollowsSnapshotNotRolloutWrites(t *testing.T) 
 		t.Helper()
 		got := EnrichRunOut(CollectAllProviderLimits(nil, at.UnixMilli(), opts), history, at.UnixMilli(), DefaultRunOutOptions)
 		history = got.History
-		if len(got.Providers) != 1 || got.Providers[0].Primary == nil {
+		if len(got.Providers) != 1 || got.Providers[0].Window(SlotPrimary) == nil {
 			t.Fatalf("providers = %+v", got.Providers)
 		}
-		return got.Providers[0].Primary
+		return got.Providers[0].Window(SlotPrimary)
 	}
 
 	// Idle past the reset: nothing new is written.
@@ -472,5 +480,54 @@ func TestCollectCodexLimits_ExpiryFollowsSnapshotNotRolloutWrites(t *testing.T) 
 	}
 	if p.RunOut != nil {
 		t.Fatalf("fresh 2%% snapshot carries run-out warning %+v (history polluted by the stale 96%%)", *p.RunOut)
+	}
+}
+
+func TestCodexWindowIdentityAcrossRolloutAndOMP(t *testing.T) {
+	native := func(primary, secondary map[string]any) ProviderLimits {
+		t.Helper()
+		snapshot := ExtractRateLimitsFromLines([]string{tokenCountRateLine(primary, secondary, "plus")})
+		if snapshot == nil {
+			t.Fatal("missing native windows")
+		}
+		return ProviderLimits{ProviderID: "codex", Windows: snapshot.Windows}
+	}
+	weekly := map[string]any{"used_percent": 25, "window_minutes": 10080}
+	rolling := map[string]any{"used_percent": 60, "window_minutes": 300}
+	both := native(rolling, weekly)
+	assertWindowIDs(t, both.Windows, "codex:300m", "codex:10080m")
+	assertWindowIDs(t, native(weekly, nil).Windows, "codex:10080m")
+	unknown := native(map[string]any{"used_percent": 30}, nil)
+	assertWindowIDs(t, unknown.Windows, "")
+	if unknown.Windows[0].WindowMinutes != nil {
+		t.Fatalf("missing rollout period was inferred: %+v", unknown)
+	}
+
+	home := t.TempDir()
+	rows := codexObservationRows(runNow, 0.75, 0.25)
+	useAgentDB(t, rows...)
+	borrowed := CollectCodexLimitsIn(home, "codex", "Codex", runNow)
+	if borrowed.Source != "omp usage_history" {
+		t.Fatalf("expected borrowed observation: %+v", borrowed)
+	}
+	assertWindowIDs(t, borrowed.Windows, "codex:300m", "codex:10080m")
+
+	// A source switch on the same profile must continue the short-window pace.
+	var history UsageHistory
+	for i := 5; i > 0; i-- {
+		rolling["used_percent"] = 75 - 2*i
+		history = EnrichRunOut([]ProviderLimits{native(rolling, weekly)}, history, runNow-int64(i)*runMin, runOpts).History
+	}
+	result := EnrichRunOut([]ProviderLimits{borrowed}, history, runNow, runOpts)
+	if w := result.Providers[0].Window(SlotPrimary); w == nil || w.RunOut == nil || !w.RunOut.EmptyBeforeReset {
+		t.Fatalf("rollout pace not continued for borrowed window: %+v", w)
+	}
+	rows[0].WindowLabel = "7 days"
+	rows[1].WindowLabel = ""
+	useAgentDB(t, rows...)
+	moved := CollectCodexLimitsIn(home, "codex", "Codex", runNow)
+	assertWindowIDs(t, moved.Windows, "codex:10080m", "")
+	if moved.Windows[0].Slot != SlotPrimary || moved.Windows[1].Slot != SlotSecondary || moved.Windows[1].WindowMinutes != nil {
+		t.Fatalf("weekly primary or unmeasured secondary misidentified: %+v", moved.Windows)
 	}
 }
