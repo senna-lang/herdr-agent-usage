@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -77,8 +78,12 @@ func TestCollectKimiLimits_FixtureAndExpiry(t *testing.T) {
 
 func TestCollectKimiLimits_CredentialStatus(t *testing.T) {
 	unsetKimiOAuthEnv(t)
-	const renewNote = "Kimi quota unavailable until Kimi Code renews its access token"
-	const readNote = "Kimi managed credential could not be read"
+	const (
+		renewNote   = "Kimi quota unavailable until Kimi Code renews its access token"
+		expiredNote = "Run `/login` — Kimi access token expired"
+		unknownNote = "Kimi managed credential has no known access token expiry"
+		decodeNote  = "If this persists, run `/login` — could not decode Kimi credential"
+	)
 	for _, test := range []struct {
 		name       string
 		credential string
@@ -88,8 +93,15 @@ func TestCollectKimiLimits_CredentialStatus(t *testing.T) {
 		{"missing", "", StatusNeedsLogin, "no Kimi managed login — run `/login` in Kimi Code"},
 		{"revoked", `{"access_token":"","expires_at":0}`, StatusNeedsLogin, "no usable Kimi managed login — run `/login` in Kimi Code"},
 		{"expired with refresh token", `{"access_token":"fixture","refresh_token":"fixture-refresh","expires_at":999}`, StatusUnavailable, renewNote},
-		{"malformed", `{"access_token":`, StatusUnavailable, readNote},
-		{"null", `null`, StatusUnavailable, readNote},
+		{"expired without refresh token", `{"access_token":"fixture","expires_at":999}`, StatusNeedsLogin, expiredNote},
+		{"expired with empty refresh token", `{"access_token":"fixture","refresh_token":"","expires_at":999}`, StatusNeedsLogin, expiredNote},
+		{"expired with null refresh token", `{"access_token":"fixture","refresh_token":null,"expires_at":999}`, StatusNeedsLogin, expiredNote},
+		{"exact expiry without refresh token", `{"access_token":"fixture","expires_at":1000}`, StatusNeedsLogin, expiredNote},
+		{"expired with malformed refresh token", `{"access_token":"fixture","refresh_token":123,"expires_at":999}`, StatusUnavailable, decodeNote},
+		{"zero expiry", `{"access_token":"fixture","expires_at":0}`, StatusUnavailable, unknownNote},
+		{"missing expiry", `{"access_token":"fixture"}`, StatusUnavailable, unknownNote},
+		{"malformed", `{"access_token":`, StatusUnavailable, decodeNote},
+		{"null", `null`, StatusUnavailable, decodeNote},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -103,14 +115,29 @@ func TestCollectKimiLimits_CredentialStatus(t *testing.T) {
 				}
 			}
 			got := CollectKimiLimits(1000*1000, CollectKimiLimitsOptions{
-				Home: home,
+				Home:    home,
+				BaseURL: "https://api.kimi.com/coding/v1",
 				Fetch: func(_, _ string) ([]byte, error) {
 					t.Fatal("unusable credential reached the usage endpoint")
 					return nil, nil
 				},
 			})
-			if got.Status() != test.status || got.Note == nil || *got.Note != test.note {
-				t.Fatalf("status = %q, note = %v, want %q, %q", got.Status(), got.Note, test.status, test.note)
+			wantAction := ""
+			if test.status == StatusNeedsLogin {
+				wantAction = "run /login in Kimi Code"
+			}
+			note := ""
+			if got.Note != nil {
+				note = *got.Note
+			}
+			if got.Status() != test.status || got.Action != wantAction || note != test.note {
+				t.Fatalf("status = %q, action = %q, note = %q, want %q, %q, %q", got.Status(), got.Action, note, test.status, wantAction, test.note)
+			}
+			if test.note == expiredNote || test.note == decodeNote {
+				panel := FormatProviderBlock(got, PanelLayout{Columns: 44}, 1000*1000)
+				if !strings.Contains(panel, "`/login`") {
+					t.Fatalf("narrow panel hid login guidance:\n%s", panel)
+				}
 			}
 		})
 	}
