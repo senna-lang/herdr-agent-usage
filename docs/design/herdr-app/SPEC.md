@@ -64,7 +64,7 @@ status. `--quotas-only` is not used by the panel.
 | Stale | window rows at 45% opacity, yellow freshness text | `status = "stale"` and `staleMinutes`, not note-text matching |
 | Needs action | a callout: token expired — `run grok login` | `status = "needs-login"`, with `note`; backtick-delimited commands render as code. Other failure notes remain unboxed |
 | Empty | "No agent panes open" | Report `emptyMessage`, or a local loading/error title before a report exists |
-| Footer | `Updated 21:22 · every 15s` + **Refresh r** | The visible refresh cadence and focused `on_key_down` handler |
+| Footer | **Every 15s** + `Updated 21:22` + **Refresh r** | Click the interval to edit it. Save or Enter confirms the change. Escape or Cancel discards it. |
 
 **Display scope:**
 
@@ -139,7 +139,7 @@ uses for + and −. They follow light and dark themes.
 
 | Need | herdr-app API |
 |---|---|
-| Snapshot | `exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=…", binary, "collect", "--format", "v1", …])`, with `--all` for All and `--panes` from the app. Parse `{code, stdout, stderr}`; refresh every 15s visible, 60s hidden |
+| Snapshot | `exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=…", binary, "collect", "--format", "v1", …])`, with `--all` for All and `--panes` from the app. Parse `{code, stdout, stderr}`; refresh at the saved interval while visible (default 15s), every 60s while hidden |
 | Faster updates | Report `watchFiles` names exact Claude cache files; `watchFolder` on each parent is followed by a content comparison, ignoring history/notify writes. `watchDirs` names input-only Codex sessions trees. Hidden watch events defer to the normal 60s cadence |
 | Open-panes filter | `openPanes(agents(), panes())` supplies a JSON array through `--panes`; no herdr CLI query is needed. A filter change queues the latest request and discards stale completions |
 | Toasts | Always-visible tabs mod calls `notify({...})` (§3), not the hidden panel |

@@ -5,7 +5,7 @@ import {
   HOST_ICON_OVERRIDES, OPEN_COMMAND, bandColors, fillWidth, windowTagWidth, quotaWindowRows, emptyTitle, clock, tilde, sourceText, ago, openPanes,
   groupAccounts, groupName, accountTitle, hint, percentWord, shareLine, accountShareLines, apiWindowParts, apiModelsText,
   noDataText, metaText, calloutParts, compactName, compactPlaceholder, lowCacheText, emptyStateTitle, quotaPolicyTitle,
-  footerText, errorText, toastNotifications, hostIconSpec, GENERIC_USAGE_ICON,
+  footerText, parseRefreshSeconds, errorText, toastNotifications, hostIconSpec, GENERIC_USAGE_ICON,
   usagebarCommand,
 } from "./model.js";
 
@@ -310,10 +310,18 @@ test("emptyStateTitle prefers the report's wording", () => {
   assert.equal(emptyStateTitle({}, null, true), "No usage data yet");
 });
 
+test("refresh intervals use positive whole seconds", () => {
+  assert.equal(parseRefreshSeconds("1"), 1);
+  assert.equal(parseRefreshSeconds(" 600 "), 600);
+  for (const value of [null, "", "0", "-10", "0.9", "15s", "Infinity", "9007199254740991"]) {
+    assert.equal(parseRefreshSeconds(value), null, String(value));
+  }
+});
+
 test("footerText", () => {
-  assert.match(footerText(1, false, 15000), /^Updated \d\d:\d\d · every 15s$/);
-  assert.equal(footerText(null, true, 15000), "Loading…");
-  assert.equal(footerText(null, false, 15000), "");
+  assert.match(footerText(1, false), /^Updated \d\d:\d\d$/);
+  assert.equal(footerText(null, true), "Loading…");
+  assert.equal(footerText(null, false), "");
 });
 
 test("errorText explains a missing binary", () => {

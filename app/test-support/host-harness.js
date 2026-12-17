@@ -83,6 +83,55 @@ function chain() {
   return proxy;
 }
 
+function inputState(host, { value = "" } = {}) {
+  let text = value;
+  let selection = { start: text.length, end: text.length };
+  const handlers = new Map();
+  const state = {
+    focused: false,
+    released: false,
+    value: () => text,
+    set_value(next) {
+      text = typeof next === "string" ? next : next.text;
+      selection = { start: text.length, end: text.length };
+    },
+    selected_range: () => ({ ...selection }),
+    set_selected_range(range) {
+      selection = { ...range };
+    },
+    focus() {
+      if (state.focused || state.released) return;
+      state.focused = true;
+      handlers.get("focus")?.({}, host.cx);
+    },
+    blur() {
+      if (!state.focused) return;
+      state.focused = false;
+      handlers.get("blur")?.({}, host.cx);
+    },
+    on(event, handler) {
+      handlers.set(event, handler);
+      return true;
+    },
+    release() {
+      if (state.released) return false;
+      state.focused = false;
+      state.released = true;
+      handlers.clear();
+      return true;
+    },
+    type(next) {
+      state.set_value(next);
+      handlers.get("change")?.({}, host.cx);
+    },
+    submit(event = {}) {
+      handlers.get("submit")?.(event, host.cx);
+    },
+  };
+  host.inputs.push(state);
+  return state;
+}
+
 // POSIX: exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=...", binary, ...args]).
 // Windows: exec("C:/.../usagebar.exe", ["--config-dir", dir, ...args]).
 // A later host may pass exec(binary, args, { env }). All are accepted here.
@@ -130,8 +179,23 @@ export class Host {
         return p;
       },
       timer: {
+        after: (ms, cb) => {
+          const id = this.scheduleTimeout(ms, cb);
+          return {
+            cancel: () => { this.timeouts.delete(id); },
+            is_done: () => !this.timeouts.has(id),
+          };
+        },
         every: (ms, cb) => {
-          this.intervals.push({ ms, elapsed: 0, cb });
+          const timer = { ms, elapsed: 0, cb };
+          this.intervals.push(timer);
+          return {
+            cancel: () => {
+              const index = this.intervals.indexOf(timer);
+              if (index >= 0) this.intervals.splice(index, 1);
+            },
+            is_done: () => !this.intervals.includes(timer),
+          };
         },
       },
       notify: () => { this.uiNotifies += 1; },
@@ -150,6 +214,7 @@ export class Host {
     this.watched = new Set();
     this.watchLog = [];
     this.reads = [];
+    this.inputs = [];
     this.intervals = [];
     this.timeouts = new Map();
     this.seq = 0;
@@ -175,14 +240,16 @@ export class Host {
     this.shared = new Map();
   }
 
+  scheduleTimeout(ms, fn) {
+    const id = ++this.seq;
+    this.timeouts.set(id, { id, ms, elapsed: 0, fn });
+    return id;
+  }
+
   installGlobals() {
     Date.now = () => this.now;
     globalThis.localStorage = this.storage;
-    globalThis.setTimeout = (fn, ms = 0, ...args) => {
-      const id = ++this.seq;
-      this.timeouts.set(id, { id, ms, elapsed: 0, fn: () => fn(...args) });
-      return id;
-    };
+    globalThis.setTimeout = (fn, ms = 0, ...args) => this.scheduleTimeout(ms, () => fn(...args));
     globalThis.clearTimeout = (id) => { this.timeouts.delete(id); };
     globalThis.setInterval = (fn, ms = 0, ...args) => {
       const id = ++this.seq;
@@ -307,14 +374,17 @@ export class Host {
       t.elapsed += ms;
       while (t.elapsed >= t.ms) {
         t.elapsed -= t.ms;
-        jobs.push(t.cb);
+        jobs.push((cx) => {
+          if (this.intervals.includes(t)) t.cb(cx);
+        });
       }
     }
     for (const t of [...this.timeouts.values()]) {
       t.elapsed += ms;
       if (t.elapsed >= t.ms) {
-        this.timeouts.delete(t.id);
-        jobs.push(t.fn);
+        jobs.push((cx) => {
+          if (this.timeouts.delete(t.id)) t.fn(cx);
+        });
       }
     }
     for (const fn of jobs) fn(this.cx);
@@ -379,10 +449,12 @@ function kitModule() {
   });
 }
 
-function baseModule() {
-  return synthetic("gpui-base", ["v_flex", "h_flex"], function () {
+function baseModule(host) {
+  return synthetic("gpui-base", ["v_flex", "h_flex", "InputState", "Input"], function () {
     this.setExport("v_flex", chain);
     this.setExport("h_flex", chain);
+    this.setExport("InputState", { new: (options) => inputState(host, options) });
+    this.setExport("Input", { new: (state) => chain().inputState(state) });
   });
 }
 
@@ -391,7 +463,7 @@ export async function loadDefault(file, host, { legacy = false } = {}) {
   const stubs = new Map([
     ["herdr", herdrModule(host, legacy)],
     ["gpui-kit", kitModule()],
-    ["gpui-base", baseModule()],
+    ["gpui-base", baseModule(host)],
   ]);
   async function linker(specifier, referencingModule) {
     if (stubs.has(specifier)) return stubs.get(specifier);
