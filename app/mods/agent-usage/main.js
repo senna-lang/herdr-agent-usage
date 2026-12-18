@@ -12,7 +12,9 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, theme, settings } from "herdr";
+import * as herdr from "herdr";
+import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, props as viewProps, theme, settings } from "herdr";
+import { usageVisible } from "./layout-visibility.js";
 import {
   hostIconSpec, bandColors, fillWidth, windowTagWidth, quotaWindowRows, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
   shareLine, accountShareLines, apiWindowParts, apiModelsText, noDataText, metaText, calloutParts, compactName, compactPlaceholder,
@@ -24,33 +26,6 @@ const VISIBLE_MS = 15000;
 const HIDDEN_EVERY = 4; // ticks: 60 s while hidden
 const WATCH_DEBOUNCE_MS = 3000;
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
-// A block that docks this mod outside the Files/Changes panel, if the layout has one.
-function standaloneDock(node) {
-  if (!node || node.id === "panel-body") return null;
-  if (node.content?.mod === "agent-usage") return node;
-  for (const child of node.children ?? []) {
-    const dock = standaloneDock(child);
-    if (dock) return dock;
-  }
-  return null;
-}
-
-function shown() {
-  const root = layout(), dock = standaloneDock(root);
-  if (dock) return !dock.hidden;
-  const panel = find(root, "panel"), body = find(root, "panel-body");
-  return Boolean(panel && !panel.hidden && body?.active === "usage");
-}
-
 function parentDir(file) {
   const i = Math.max(String(file).lastIndexOf("/"), String(file).lastIndexOf("\\"));
   return i <= 0 ? String(file) : String(file).slice(0, i);
@@ -60,6 +35,7 @@ const monoFont = () => settings().font_family ?? "JetBrains Mono";
 
 export default class AgentUsage extends View {
   init(_props, cx) {
+    this.layoutInstance = viewProps()?.layoutInstance;
     this.handle = cx.focus_handle();
     this.report = null; this.error = null; this.busy = false; this.updatedAt = null;
     this.all = localStorage.getItem("filter") === "all";
@@ -77,11 +53,16 @@ export default class AgentUsage extends View {
     });
     cx.timer.every(VISIBLE_MS, (cx) => {
       this.tick += 1;
-      if (shown() || this.tick % HIDDEN_EVERY === 0) this.refresh(cx);
+      if (this.tick % HIDDEN_EVERY === 0 || this.shown()) this.refresh(cx);
     });
     // No one-shot timer in the host. This tick launches a trailing watch refresh
     // once its debounce deadline has passed, without bypassing the hidden cadence.
     cx.timer.every(WATCH_DEBOUNCE_MS, (cx) => this.pumpWatch(cx));
+  }
+
+  shown() {
+    const root = layout();
+    return usageVisible(root, this.layoutInstance, root?.options && herdr.layoutOptions?.());
   }
 
   usagebar(args) {
@@ -123,7 +104,7 @@ export default class AgentUsage extends View {
   // Hidden watches wait for the 60 s timer. Visible ones refresh, coalescing
   // while a collect is in flight or inside the debounce window without dropping the last one.
   requestWatchRefresh(cx) {
-    if (!shown()) return;
+    if (!this.shown()) return;
     const now = Date.now();
     // A busy collect holds a watch event to the debounce deadline, so an early finish cannot rerun it.
     if (this.busy || now - this.lastWatchRefresh < WATCH_DEBOUNCE_MS) {
@@ -137,7 +118,7 @@ export default class AgentUsage extends View {
   }
 
   pumpWatch(cx) {
-    if (!this.watchTrailing || this.busy || !shown() || Date.now() < this.watchDeadline) return;
+    if (!this.watchTrailing || this.busy || Date.now() < this.watchDeadline || !this.shown()) return;
     this.watchTrailing = false;
     this.lastWatchRefresh = Date.now();
     this.refresh(cx);
