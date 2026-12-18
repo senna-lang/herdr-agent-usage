@@ -3,7 +3,7 @@
 // stubs. Time advances only through Host.advance; there is no wall clock.
 // nextCommand waits until deliverCommand. The host routes a mod command as
 // its unprefixed name. layout.select, layout.show, and layout.hide update
-// the layout tree so a test can read panel visibility and the selected child.
+// the raw layout tree. Resolved option values stay separate, as in Desktop.
 import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -30,10 +30,22 @@ const ORIGINALS = {
 export function layoutWith({ panelHidden = false, active = "files" } = {}) {
   return {
     id: "root",
-    children: [
-      { id: "panel", hidden: panelHidden },
-      { id: "panel-body", active },
-    ],
+    type: "row",
+    children: [{
+      id: "panel",
+      type: "column",
+      hidden: panelHidden,
+      children: [{
+        id: "panel-body",
+        type: "stack",
+        active,
+        children: [
+          { id: "files", type: "block", content: { mod: "files" } },
+          { id: "changes", type: "block", content: { mod: "changes" } },
+          { id: "usage", type: "block", content: { mod: "agent-usage" } },
+        ],
+      }],
+    }],
   };
 }
 
@@ -160,6 +172,7 @@ export class Host {
     this.commandWaiters = [];
     this.runs = [];
     this.layout = layoutWith();
+    this.layoutOptionValues = {};
     this.autoResolve = false;
     this.onRead = null;
     this.storage.clear();
@@ -336,7 +349,7 @@ function herdrModule(host, legacy) {
     "agents", "panes", "layout", "theme", "settings",
     "spaces", "run", "openOverlay", "window", "shared", "nextCommand",
     "terminals", "hc", "focused", "props", "setShared", "setAgentOrder", "closeOverlay",
-    ...(legacy ? [] : ["checking"]),
+    ...(legacy ? [] : ["checking", "layoutOptions"]),
   ], function () {
     this.setExport("exec", (command, args, options) => host.noteExec(command, args, options));
     this.setExport("home", () => HOME);
@@ -360,7 +373,10 @@ function herdrModule(host, legacy) {
     this.setExport("nextCommand", () => new Promise((resolve) => { host.commandWaiters.push(resolve); }));
     this.setExport("terminals", () => host.terminals());
     this.setExport("hc", (args) => host.hc(args));
-    if (!legacy) this.setExport("checking", () => host.checking);
+    if (!legacy) {
+      this.setExport("checking", () => host.checking);
+      this.setExport("layoutOptions", () => host.layoutOptionValues);
+    }
     this.setExport("focused", () => null);
     this.setExport("props", () => host.props);
     this.setExport("setShared", (name, value) => host.shared.set(name, value));

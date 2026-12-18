@@ -4,7 +4,7 @@ import { test, before, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import {
-  Host, loadDefault, flush, jsonResult, layoutWith, LOCAL_JSON, HOME, parentDir, VISIBLE_MS,
+  Host, loadDefault, flush, jsonResult, layoutWith, LOCAL_JSON, HOME, parentDir, VISIBLE_MS, DEBOUNCE_MS,
 } from "../../test-support/host-harness.js";
 
 const usageMain = fileURLToPath(new URL("./main.js", import.meta.url));
@@ -12,6 +12,11 @@ const host = new Host();
 const STALE_DIR = "/var/stale-open";
 const ALL_SESSIONS = "/var/fresh-sessions";
 const ALL_CACHE = "/var/fresh-cache/claude-limits-latest.json";
+const DOCK_SESSIONS = "/var/usage-dock-sessions";
+const PANEL_SESSIONS = "/var/usage-panel-sessions";
+const DOCK_INSTANCE = "dock";
+const PANEL_BINARY = "/opt/usagebar";
+const DOCK_BINARY = "/opt/usagebar-dock";
 const OPEN_MS = 111;
 const ALL_MS = 222;
 
@@ -25,7 +30,7 @@ before(async () => {
 beforeEach(() => {
   host.reset();
   host.installGlobals();
-  host.files.set(LOCAL_JSON, JSON.stringify({ binary: "/opt/usagebar", configDir: "/opt/agent-usage" }));
+  host.files.set(LOCAL_JSON, JSON.stringify({ binary: PANEL_BINARY, configDir: "/opt/agent-usage" }));
 });
 
 afterEach(() => host.restoreGlobals());
@@ -58,8 +63,9 @@ test("the panel runs a Windows usagebar.exe with --config-dir instead of /usr/bi
   assert.equal(collect.env.HERDR_PLUGIN_CONFIG_DIR, configDir);
 });
 
-async function startOpenCollect() {
-  const view = new Usage();
+async function startOpenCollect({ layoutInstance, UsageView = Usage } = {}) {
+  const view = new UsageView();
+  host.props = layoutInstance === undefined ? {} : { layoutInstance };
   view.init({}, host.cx);
   await flush();
   const [collect] = host.pending("collect");
@@ -206,6 +212,245 @@ test("a slow same-filter collect that spans two 15s ticks still publishes", asyn
   assert.equal(view.report?.generatedAtMs, 2, "the next slow collect must publish too, not starve");
   assert.equal(host.pending("collect").length, 1, "a later tick still queues exactly one follow-up");
 });
+
+function usageBlock(id, layoutInstance, hidden = false) {
+  const props = layoutInstance === undefined ? {} : { props: { layoutInstance } };
+  return { id, type: "block", hidden, content: { mod: "agent-usage", ...props } };
+}
+
+test("the standalone usage dock follows its own visibility, not Files or Changes", async () => {
+  const dock = usageBlock("usage-column", DOCK_INSTANCE, true);
+  host.layout = layoutWith({ panelHidden: false, active: "changes" });
+  host.layout.children.push(dock);
+  const { collect: initial } = await startOpenCollect({ layoutInstance: DOCK_INSTANCE });
+  initial.settle(jsonResult(report("open-panes")));
+  await flush();
+
+  await host.advance(VISIBLE_MS);
+  assert.equal(host.pending("collect").length, 0);
+
+  dock.hidden = false;
+  await host.advance(VISIBLE_MS);
+  const [collect] = host.pending("collect");
+  assert.ok(collect, "opening Usage must refresh even with Changes selected");
+  collect.settle(jsonResult(report("open-panes")));
+  await flush();
+
+  dock.hidden = true;
+  await host.advance(VISIBLE_MS);
+  assert.equal(host.pending("collect").length, 0);
+});
+
+async function startWatchedUsage({ dir = DOCK_SESSIONS, ...options } = {}) {
+  const { view, collect } = await startOpenCollect(options);
+  collect.settle(jsonResult(report("open-panes", { watchDirs: [dir] })));
+  await flush();
+  return view;
+}
+
+async function assertUsageFastRefresh(visible) {
+  const before = host.count("collect");
+  host.emitWatch(DOCK_SESSIONS);
+  await flush();
+  const afterWatch = before + Number(visible);
+  assert.equal(host.count("collect"), afterWatch, `watch collect when Usage is ${visible ? "shown" : "hidden"}`);
+  await host.advance(VISIBLE_MS);
+  assert.equal(host.count("collect"), afterWatch + Number(visible), `15s collect when Usage is ${visible ? "shown" : "hidden"}`);
+}
+
+test("hiding and showing a standalone Usage ancestor pauses and resumes watch and 15s collects", async () => {
+  host.layout.children = [{
+    id: "dock-column", type: "column", children: [usageBlock("usage-dock")],
+  }];
+  await startWatchedUsage();
+  host.autoResolve = jsonResult(report("open-panes"));
+
+  host.run("layout.hide", { id: "dock-column" });
+  await assertUsageFastRefresh(false);
+  host.run("layout.show", { id: "dock-column" });
+  await assertUsageFastRefresh(true);
+});
+
+test("selecting away from and back to a custom stack child pauses and resumes Usage watch and 15s collects", async () => {
+  host.layout.children = [{
+    id: "dock-stack", type: "stack", active: "dock-body", children: [
+      { id: "dock-body", type: "column", children: [usageBlock("usage-dock")] },
+      { id: "dock-files", type: "block", content: { mod: "files" } },
+    ],
+  }];
+  await startWatchedUsage();
+  host.autoResolve = jsonResult(report("open-panes"));
+
+  host.run("layout.select", { stack: "dock-stack", child: "dock-files" });
+  await assertUsageFastRefresh(false);
+  host.run("layout.select", { stack: "dock-stack", child: "dock-body" });
+  await assertUsageFastRefresh(true);
+});
+
+test("a hidden standalone Usage dock does not pause a visible Usage panel", async () => {
+  host.layout = layoutWith({ active: "usage" });
+  host.layout.children.push(usageBlock("usage-dock", DOCK_INSTANCE, true));
+  await startWatchedUsage();
+  host.autoResolve = jsonResult(report("open-panes"));
+
+  await assertUsageFastRefresh(true);
+});
+
+for (const [selection, active] of [["absent", undefined], ["hidden", "dock-files"]]) {
+  test(`the 15s timer follows the stack fallback when the active child is ${selection}`, async () => {
+    host.layout.children = [{
+      id: "dock-stack", type: "stack", active, children: [
+        { id: "dock-files", type: "block", hidden: true, content: { mod: "files" } },
+        usageBlock("usage-dock"),
+        { id: "dock-changes", type: "block", content: { mod: "changes" } },
+      ],
+    }];
+    const { collect } = await startOpenCollect();
+    collect.settle(jsonResult(report("open-panes")));
+    await flush();
+
+    await host.advance(VISIBLE_MS);
+    assert.equal(host.count("collect"), 2, "the first nonhidden stack child is the visible Usage dock");
+  });
+}
+
+test("the stack fallback does not refresh Usage behind an earlier nonhidden child", async () => {
+  host.layout.children = [{
+    id: "dock-stack", type: "stack", active: "missing", children: [
+      { id: "dock-files", type: "block", content: { mod: "files" } },
+      usageBlock("usage-dock"),
+    ],
+  }];
+  await startWatchedUsage();
+  host.autoResolve = jsonResult(report("open-panes"));
+
+  await assertUsageFastRefresh(false);
+});
+
+test("layout options reveal a saved hidden Usage ancestor and the later choice can hide it", async () => {
+  host.layout.children = [{
+    id: "dock-column", type: "column", hidden: true, children: [usageBlock("usage-dock")],
+  }];
+  host.layout.options = {
+    dock: { kind: "switch", label: "Show dock", default: false, set: { on: { "dock-column": { hidden: false } } } },
+    detail: {
+      kind: "choice", label: "Detail", default: "follow",
+      choices: [{ value: "follow", label: "Follow switch" }, { value: "hide", label: "Hide dock" }],
+      set: { hide: { "dock-column": { hidden: true } } },
+    },
+  };
+  await startWatchedUsage();
+  host.autoResolve = jsonResult(report("open-panes"));
+
+  await assertUsageFastRefresh(false);
+  host.layoutOptionValues = { detail: "follow", dock: true };
+  await assertUsageFastRefresh(true);
+  host.layoutOptionValues = { detail: "hide", dock: true };
+  await assertUsageFastRefresh(false);
+});
+
+test("layout options change the stack fallback when they hide or reveal the selected child", async () => {
+  host.layout.children = [{
+    id: "dock-stack", type: "stack", active: "dock-files", children: [
+      usageBlock("usage-dock"),
+      { id: "dock-files", type: "block", content: { mod: "files" } },
+    ],
+  }];
+  host.layout.options = {
+    focus: {
+      kind: "switch", label: "Focus Usage", default: false,
+      set: { on: { "dock-files": { hidden: true } }, off: { "dock-files": { hidden: false } } },
+    },
+  };
+  await startWatchedUsage();
+  host.autoResolve = jsonResult(report("open-panes"));
+
+  host.layoutOptionValues = { focus: true };
+  await assertUsageFastRefresh(true);
+  host.layoutOptionValues = { focus: false };
+  await assertUsageFastRefresh(false);
+});
+
+test("a legacy host without layoutOptions still refreshes using the raw layout", async () => {
+  host.layout = layoutWith({ active: "usage" });
+  host.layout.options = {
+    dock: { kind: "switch", label: "Hide panel", default: false, set: { on: { panel: { hidden: true } } } },
+  };
+  host.layoutOptionValues = { dock: true };
+  const LegacyUsage = await loadDefault(usageMain, host, { legacy: true });
+  await startWatchedUsage({ UsageView: LegacyUsage });
+  host.autoResolve = jsonResult(report("open-panes"));
+
+  await assertUsageFastRefresh(true);
+});
+
+async function startUsageCopies(panelInstance, dockInstance) {
+  const panel = await startWatchedUsage({ dir: PANEL_SESSIONS, layoutInstance: panelInstance });
+  host.files.set(LOCAL_JSON, JSON.stringify({ binary: DOCK_BINARY, configDir: "/opt/agent-usage" }));
+  const dock = await startWatchedUsage({ layoutInstance: dockInstance });
+  host.autoResolve = jsonResult(report("open-panes"));
+  return [panel, dock];
+}
+
+function copyCollects() {
+  return [PANEL_BINARY, DOCK_BINARY].map((binary) =>
+    host.calls.filter((call) => call.sub === "collect" && call.binary === binary).length);
+}
+
+test("only the visible Usage copy collects on watch and at the next 15s tick after each swap", async () => {
+  host.layout = layoutWith({ active: "usage" });
+  host.layout.children.push(usageBlock("usage-dock", DOCK_INSTANCE));
+  await startUsageCopies(undefined, DOCK_INSTANCE);
+  assert.deepEqual(copyCollects(), [1, 1], "both copies collect on mount");
+
+  host.run("layout.hide", { id: "panel" });
+  host.emitWatch(PANEL_SESSIONS);
+  host.emitWatch(DOCK_SESSIONS);
+  await flush();
+  assert.deepEqual(copyCollects(), [1, 2], "only the visible standalone dock collects from its watch");
+  await host.advance(VISIBLE_MS);
+  assert.deepEqual(copyCollects(), [1, 3], "only the visible standalone dock collects at 15s");
+
+  host.emitWatch(DOCK_SESSIONS);
+  await flush();
+  assert.deepEqual(copyCollects(), [1, 4], "the dock still collects while visible");
+  host.emitWatch(DOCK_SESSIONS);
+  await flush();
+  assert.deepEqual(copyCollects(), [1, 4], "the next watch event is held inside the debounce window");
+
+  host.run("layout.hide", { id: "usage-dock" });
+  host.run("layout.show", { id: "panel" });
+  await host.advance(DEBOUNCE_MS);
+  assert.deepEqual(copyCollects(), [1, 4], "the dock's trailing watch does not collect with only the panel visible");
+  host.emitWatch(DOCK_SESSIONS);
+  host.emitWatch(PANEL_SESSIONS);
+  await flush();
+  assert.deepEqual(copyCollects(), [2, 4], "only the now-visible panel collects from its watch");
+  await host.advance(VISIBLE_MS - DEBOUNCE_MS);
+  assert.deepEqual(copyCollects(), [3, 4], "only the now-visible panel collects at the next 15s tick");
+});
+
+for (const [description, key] of [["unkeyed blocks", undefined], ["duplicate keys", DOCK_INSTANCE]]) {
+  test(`Usage copies with ${description} keep initial and manual collects and the 60s cadence`, async () => {
+    host.layout.children = [usageBlock("usage", key), usageBlock("usage-dock", key, true)];
+    const copies = await startUsageCopies(key, key);
+    assert.deepEqual(copyCollects(), [1, 1], "both copies collect on mount despite ambiguity");
+    host.emitWatch(PANEL_SESSIONS);
+    host.emitWatch(DOCK_SESSIONS);
+    await flush();
+    assert.deepEqual(copyCollects(), [1, 1], "neither ambiguous copy collects from its watch");
+
+    for (const view of copies) view.render(host.cx).attrs.on_key_down({ key: "r" }, host.cx);
+    await flush();
+    assert.deepEqual(copyCollects(), [2, 2], "manual Refresh still works for both copies");
+    for (let tick = 1; tick < 4; tick++) {
+      await host.advance(VISIBLE_MS);
+      assert.deepEqual(copyCollects(), [2, 2], `no fast collect on tick ${tick}`);
+    }
+    await host.advance(VISIBLE_MS);
+    assert.deepEqual(copyCollects(), [3, 3], "both copies still collect at 60s");
+  });
+}
 
 test("the usage panel does not call notify --json", async () => {
   const view = new Usage();

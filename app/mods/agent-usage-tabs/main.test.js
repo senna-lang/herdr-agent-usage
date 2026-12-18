@@ -52,7 +52,7 @@ async function boot() {
 
 function sidePanel(layout) {
   const panel = layout.children.find((node) => node.id === "panel");
-  const body = layout.children.find((node) => node.id === "panel-body");
+  const body = panel?.children.find((node) => node.id === "panel-body");
   return { hidden: panel?.hidden, active: body?.active };
 }
 

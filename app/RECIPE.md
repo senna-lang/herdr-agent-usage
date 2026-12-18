@@ -76,6 +76,14 @@ panel. The preview uses synthetic account data.
 - The panel refreshes every 15s while shown and every 60s while hidden, and
   sooner when a Claude statusLine cache or a Codex session file changes (at
   most once per 3s). Click the panel and press `r` to refresh now.
+- A custom Usage dock can omit props if it is the only Usage block. When
+  adding a dock beside the shipped panel, leave the panel unchanged and set
+  the dock's block `content` to
+  `{ "mod": "agent-usage", "props": { "layoutInstance": "dock" } }`.
+  Use a distinct nonempty `layoutInstance` string for each keyed copy and
+  leave at most one copy unkeyed. Copies with a repeated key or multiple
+  unkeyed copies skip the 15s and file-watch refreshes but still refresh on
+  startup, on demand, and every 60s.
 - Toasts come from the tab bar, which is always visible: it polls every 15s,
   so they arrive even if the panel was never opened. Title
   `Session limit · work` / `Codex limit · personal`, body
