@@ -133,3 +133,19 @@ func TestCollectAntigravityLimits_MissingBucketLeavesWindowNil(t *testing.T) {
 		t.Fatal("Secondary = nil, want the present 3p-weekly bucket")
 	}
 }
+
+func TestCollectAntigravityLimits_FiveHourOnly(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sessions")
+	if err := antigravity.WriteSnapshot(dir, antigravity.Snapshot{
+		SessionID: "partial", UpdatedAtMs: 1000,
+		Quota: map[string]antigravity.QuotaWindow{"3p-5h": {RemainingFraction: 0.25}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := CollectAntigravityLimits(1000, CollectAntigravityLimitsOptions{SessionsDir: dir})
+	assertWindowIDs(t, got.Windows, "3p-5h")
+	if got.Status() != StatusOK || got.Window(SlotPrimary) != nil || got.Window(SlotSecondary) != nil ||
+		got.Window(SlotTertiary) != nil || got.Windows[0].ResetsAt != nil {
+		t.Fatalf("unexpected legacy slot, status or reset for a single 5h reading: %+v", got)
+	}
+}

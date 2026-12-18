@@ -1,7 +1,7 @@
 /**
  * UsageProvider for the Antigravity CLI (`agy`).
  *
- * Antigravity exposes context occupancy and weekly quota only through its
+ * Antigravity supplies context occupancy and account quota through its
  * statusLine, the same delivery mechanism Cursor uses; see the package
  * comment on snapshot.go for why no on-disk usage file is read directly. It
  * is registered as CapOwnsSubscriptionQuota: unlike Cursor, its statusLine
@@ -27,22 +27,28 @@ var Provider = usageProvider{provider.FuncProvider{
 
 func nowUnixMs() int64 { return time.Now().UnixMilli() }
 
-func (usageProvider) DescribeLimitWindow(id string, observedMinutes int) (provider.LimitWindowDescriptor, bool) {
-	var slot provider.LimitWindowSlot
-	var scope provider.LimitScope
-	switch id {
-	case "gemini-weekly":
-		slot = provider.LimitWindowPrimary
-		scope = provider.LimitScope{ID: "gemini", Label: "Gemini"}
-	case "3p-weekly":
-		slot = provider.LimitWindowSecondary
-		scope = provider.LimitScope{ID: "3p", Label: "Third-party"}
-	default:
-		return provider.LimitWindowDescriptor{}, false
+// QuotaWindows lists the statusLine meters in report order. Only the
+// weekly meters own legacy slots. Each pool shares a scope across periods.
+func QuotaWindows() []provider.LimitWindowDescriptor {
+	gemini := &provider.LimitScope{ID: "gemini", Label: "Gemini"}
+	thirdParty := &provider.LimitScope{ID: "3p", Label: "Third-party"}
+	return []provider.LimitWindowDescriptor{
+		{ID: "gemini-weekly", Scope: gemini, Slot: provider.LimitWindowPrimary, WindowMinutes: 10080},
+		{ID: "3p-weekly", Scope: thirdParty, Slot: provider.LimitWindowSecondary, WindowMinutes: 10080},
+		{ID: "gemini-5h", Scope: gemini, WindowMinutes: 300},
+		{ID: "3p-5h", Scope: thirdParty, WindowMinutes: 300},
 	}
-	d := provider.FixedLimitWindow(id, slot, 10080, observedMinutes)
-	d.Scope = &scope
-	return d, true
+}
+
+func (usageProvider) DescribeLimitWindow(id string, observedMinutes int) (provider.LimitWindowDescriptor, bool) {
+	for _, meter := range QuotaWindows() {
+		if meter.ID == id {
+			d := provider.FixedLimitWindow(id, meter.Slot, meter.WindowMinutes, observedMinutes)
+			d.Scope = meter.Scope
+			return d, true
+		}
+	}
+	return provider.LimitWindowDescriptor{}, false
 }
 
 var _ provider.LimitWindowDescriber = Provider
