@@ -137,6 +137,14 @@ without a known duration uses just its scope name as `tag`.
 }
 ```
 
+Rows with `source` `"better-ccflare"` describe Claude accounts behind a
+configured `[ccflare]` proxy, one row per account. `account` is the proxy's
+account id and `label` is `ccflare <name>`. `profileId`, `profileLabel`, `groupLabel` and
+`accountLabel` are empty, because no local profile stands behind the row, and
+`paneActivity` is null. `configured` is nevertheless true although no profile
+entry exists, and `home` is empty. `identity` is set, to the label, only when
+the proxy has a single account; otherwise it is empty.
+
 `account` is an opaque, provider-scoped identity, not an email to display.
 For Antigravity, `identity` includes the login email from the selected
 statusLine snapshot when present. It is included without extra configuration
