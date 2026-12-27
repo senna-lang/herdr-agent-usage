@@ -43,6 +43,19 @@ type GrokProfileCollector = ClaudeProfileCollector
 // OpenCodeProfileCollector is one configured OpenCode profile's collector.
 type OpenCodeProfileCollector = ClaudeProfileCollector
 
+// QuotaAccountSource supplies quota rows for accounts that are not local
+// profiles. Its rows have no billing classification and no pane activity.
+type QuotaAccountSource struct {
+	// Family puts the rows after that family's local rows and under its
+	// [ui] providers policy.
+	Family string
+	// MatchesPane reports positive evidence that a pane uses this source. The
+	// open-panes filter keeps the source only when some pane matches.
+	MatchesPane func(OpenPaneSnapshot) bool
+	// Collect returns the rows. It runs only when they will be displayed.
+	Collect func(nowMs int64) []ProviderLimits
+}
+
 // CollectOptions configures CollectAllProviderLimits.
 type CollectOptions struct {
 	// Each profile family is collected in configuration order. Empty profile
@@ -74,6 +87,10 @@ type CollectOptions struct {
 	// sharing. Families remains a hard exclusion; unrelated families are not
 	// collected.
 	Only map[string]bool
+	// AccountSources adds rows beside the local profiles. Only display paths
+	// set it. Only and the billing filter do not apply to these rows: Families
+	// and, for open panes, MatchesPane decide whether they show.
+	AccountSources []QuotaAccountSource
 
 	// quotaProviders limits both rows and sibling probes to billing-eligible
 	// family/profile pairs (nil = no scoped billing or active-pane filter).
@@ -331,12 +348,59 @@ func quotaProfileSpecFor(family string) *quotaProfileSpec {
 	return nil
 }
 
+// familyRank is a family's position in the report's family order.
+func familyRank(family string) int {
+	for i, spec := range quotaProfileSpecs {
+		if spec.family == family {
+			return i
+		}
+	}
+	for i, spec := range singleCollectorQuotaSpecs {
+		if spec.id == family {
+			return len(quotaProfileSpecs) + i
+		}
+	}
+	return len(quotaProfileSpecs) + len(singleCollectorQuotaSpecs)
+}
+
+// addSourceRows collects each source once and puts its rows after the local
+// rows of its family, or where that family would be when it has none. explicit
+// is MarkInUse's: the user listed the families.
+func addSourceRows(rows []ProviderLimits, sources []QuotaAccountSource, explicit bool, nowMs int64) []ProviderLimits {
+	for _, source := range sources {
+		var added []ProviderLimits
+		for _, row := range source.Collect(nowMs) {
+			row.Family = source.Family
+			added = append(added, expireElapsedWindows(row, nowMs))
+		}
+		added = MarkInUse(added, explicit)
+		rank := familyRank(source.Family)
+		at := slices.IndexFunc(rows, func(p ProviderLimits) bool { return familyRank(p.Family) > rank })
+		if at < 0 {
+			at = len(rows)
+		}
+		rows = slices.Insert(rows, at, added...)
+	}
+	return rows
+}
+
 // CollectAllProviderLimits runs collectors by family, preserving configuration
-// order in the report and during sharing, then attaches pane activity.
-// Families skips excluded collectors entirely. Pass DefaultCollectOptions()
-// for production local collectors.
+// order in the report and during sharing, attaches pane activity, then adds
+// the account sources' rows. Families skips excluded collectors and sources
+// entirely. Pass DefaultCollectOptions() for production local collectors.
 func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []ProviderLimits {
-	if (opts.Families != nil && len(opts.Families) == 0) || (opts.quotaProviders != nil && len(opts.quotaProviders) == 0) {
+	familyAllowed := func(family string) bool {
+		return opts.Families == nil || opts.Families[family]
+	}
+	var sources []QuotaAccountSource
+	for _, source := range opts.AccountSources {
+		if familyAllowed(source.Family) {
+			sources = append(sources, source)
+		}
+	}
+	// A billing filter that leaves no local profile does not rule out sources.
+	noLocalRows := opts.quotaProviders != nil && len(opts.quotaProviders) == 0
+	if (opts.Families != nil && len(opts.Families) == 0) || (noLocalRows && len(sources) == 0) {
 		if opts.Attach != nil {
 			return opts.Attach(nil, nowMs)
 		}
@@ -359,9 +423,6 @@ func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []P
 	inFamily := func(family string, pl ProviderLimits) ProviderLimits {
 		pl.Family = family
 		return pl
-	}
-	familyAllowed := func(family string) bool {
-		return opts.Families == nil || opts.Families[family]
 	}
 	quotaAllowed := func(family, id string) bool {
 		return opts.quotaProviders == nil || opts.quotaProviders[quotaProvider{family, id}]
@@ -439,9 +500,11 @@ func CollectAllProviderLimits(cwd *string, nowMs int64, opts CollectOptions) []P
 	}
 	base = MarkInUse(base, opts.Families != nil)
 	if opts.Attach != nil {
-		return opts.Attach(base, nowMs)
+		base = opts.Attach(base, nowMs)
 	}
-	return base
+	// Added last, so source rows are never joined to a local account and get
+	// no pane activity.
+	return addSourceRows(base, sources, opts.Families != nil, nowMs)
 }
 
 // expireWindowAt treats one window as fully reset when it was observed before a
