@@ -12,7 +12,9 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, theme, settings } from "herdr";
+import * as herdr from "herdr";
+import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, props as viewProps, theme, settings } from "herdr";
+import { usageVisible } from "./layout-visibility.js";
 import {
   hostIconSpec, bandColors, fillWidth, windowTagWidth, quotaWindowRows, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
   shareLine, accountShareLines, apiWindowParts, apiModelsText, noDataText, metaText, calloutParts, compactName, compactPlaceholder,
@@ -25,20 +27,6 @@ const HIDDEN_REFRESH_MS = 60_000;
 const WATCH_DEBOUNCE_MS = 3000;
 const INTERVAL_SAVED_MS = 2500;
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
-function shown() {
-  const root = layout(), panel = find(root, "panel"), body = find(root, "panel-body");
-  return Boolean(panel && !panel.hidden && body?.active === "usage");
-}
-
 function parentDir(file) {
   const i = Math.max(String(file).lastIndexOf("/"), String(file).lastIndexOf("\\"));
   return i <= 0 ? String(file) : String(file).slice(0, i);
@@ -48,6 +36,7 @@ const monoFont = () => settings().font_family ?? "JetBrains Mono";
 
 export default class AgentUsage extends View {
   init(_props, cx) {
+    this.layoutInstance = viewProps()?.layoutInstance;
     this.handle = cx.focus_handle();
     this.report = null; this.error = null; this.busy = false; this.updatedAt = null;
     this.all = localStorage.getItem("filter") === "all";
@@ -75,7 +64,7 @@ export default class AgentUsage extends View {
     });
     this.startVisibleTimer(cx);
     cx.timer.every(HIDDEN_REFRESH_MS, (cx) => {
-      if (!shown()) this.refresh(cx);
+      if (!this.shown()) this.refresh(cx);
     });
     // The trailing watch refresh respects the hidden cadence.
     cx.timer.every(WATCH_DEBOUNCE_MS, (cx) => this.pumpWatch(cx));
@@ -88,7 +77,7 @@ export default class AgentUsage extends View {
   startVisibleTimer(cx) {
     this.visibleTimer?.cancel();
     this.visibleTimer = cx.timer.every(this.refreshSeconds * 1000, (cx) => {
-      if (shown()) this.refresh(cx);
+      if (this.shown()) this.refresh(cx);
     });
   }
 
@@ -133,6 +122,11 @@ export default class AgentUsage extends View {
     this.closeRefreshEditor(cx);
   }
 
+  shown() {
+    const root = layout();
+    return usageVisible(root, this.layoutInstance, root?.options && herdr.layoutOptions?.());
+  }
+
   usagebar(args) {
     const { command, args: argv } = usagebarCommand(this.paths, args);
     return exec(command, argv);
@@ -172,7 +166,7 @@ export default class AgentUsage extends View {
   // Hidden watches wait for the 60 s timer. Visible ones refresh, coalescing
   // while a collect is in flight or inside the debounce window without dropping the last one.
   requestWatchRefresh(cx) {
-    if (!shown()) return;
+    if (!this.shown()) return;
     const now = Date.now();
     // A busy collect holds a watch event to the debounce deadline, so an early finish cannot rerun it.
     if (this.busy || now - this.lastWatchRefresh < WATCH_DEBOUNCE_MS) {
@@ -186,7 +180,7 @@ export default class AgentUsage extends View {
   }
 
   pumpWatch(cx) {
-    if (!this.watchTrailing || this.busy || !shown() || Date.now() < this.watchDeadline) return;
+    if (!this.watchTrailing || this.busy || Date.now() < this.watchDeadline || !this.shown()) return;
     this.watchTrailing = false;
     this.lastWatchRefresh = Date.now();
     this.refresh(cx);

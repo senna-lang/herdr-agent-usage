@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,14 +66,81 @@ func TestCollectKimiLimits_FixtureAndExpiry(t *testing.T) {
 	assertWindowIDs(t, got.Windows, "kimi:5h", "kimi:7d", "kimi:month-code")
 	writeCredential(now/1000 + 60)
 	got = CollectKimiLimits(now, opts)
-	if got.Action == "" || calls != 1 {
-		t.Fatalf("near-expired token fetched: %+v, calls %d", got, calls)
+	if got.Status() != StatusUnavailable || got.Action != "" || calls != 1 {
+		t.Fatalf("near-expired token: status %q, action %q, calls %d", got.Status(), got.Action, calls)
 	}
 	writeCredential(now/1000 + 61)
 	opts.BaseURL = "https://evil.test/coding/v1"
 	got = CollectKimiLimits(now, opts)
 	if calls != 1 || got.HasWindows() {
 		t.Fatalf("unallowed host fetched: %+v", got)
+	}
+}
+
+func TestCollectKimiLimits_CredentialStatus(t *testing.T) {
+	unsetKimiOAuthEnv(t)
+	const (
+		renewNote   = "Kimi quota unavailable until Kimi Code renews its access token"
+		expiredNote = "Run `/login` — Kimi access token expired"
+		unknownNote = "Kimi managed credential has no known access token expiry"
+		decodeNote  = "If this persists, run `/login` — could not decode Kimi credential"
+	)
+	for _, test := range []struct {
+		name       string
+		credential string
+		status     Status
+		note       string
+	}{
+		{"missing", "", StatusNeedsLogin, "no Kimi managed login — run `/login` in Kimi Code"},
+		{"revoked", `{"access_token":"","expires_at":0}`, StatusNeedsLogin, "no usable Kimi managed login — run `/login` in Kimi Code"},
+		{"expired with refresh token", `{"access_token":"fixture","refresh_token":"fixture-refresh","expires_at":999}`, StatusUnavailable, renewNote},
+		{"expired without refresh token", `{"access_token":"fixture","expires_at":999}`, StatusNeedsLogin, expiredNote},
+		{"expired with empty refresh token", `{"access_token":"fixture","refresh_token":"","expires_at":999}`, StatusNeedsLogin, expiredNote},
+		{"expired with null refresh token", `{"access_token":"fixture","refresh_token":null,"expires_at":999}`, StatusNeedsLogin, expiredNote},
+		{"exact expiry without refresh token", `{"access_token":"fixture","expires_at":1000}`, StatusNeedsLogin, expiredNote},
+		{"expired with malformed refresh token", `{"access_token":"fixture","refresh_token":123,"expires_at":999}`, StatusUnavailable, decodeNote},
+		{"zero expiry", `{"access_token":"fixture","expires_at":0}`, StatusUnavailable, unknownNote},
+		{"missing expiry", `{"access_token":"fixture"}`, StatusUnavailable, unknownNote},
+		{"malformed", `{"access_token":`, StatusUnavailable, decodeNote},
+		{"null", `null`, StatusUnavailable, decodeNote},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			if test.credential != "" {
+				dir := filepath.Join(home, "credentials")
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "kimi-code.json"), []byte(test.credential), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := CollectKimiLimits(1000*1000, CollectKimiLimitsOptions{
+				Home:    home,
+				BaseURL: "https://api.kimi.com/coding/v1",
+				Fetch: func(_, _ string) ([]byte, error) {
+					t.Fatal("unusable credential reached the usage endpoint")
+					return nil, nil
+				},
+			})
+			wantAction := ""
+			if test.status == StatusNeedsLogin {
+				wantAction = "run /login in Kimi Code"
+			}
+			note := ""
+			if got.Note != nil {
+				note = *got.Note
+			}
+			if got.Status() != test.status || got.Action != wantAction || note != test.note {
+				t.Fatalf("status = %q, action = %q, note = %q, want %q, %q, %q", got.Status(), got.Action, note, test.status, wantAction, test.note)
+			}
+			if test.note == expiredNote || test.note == decodeNote {
+				panel := FormatProviderBlock(got, PanelLayout{Columns: 44}, 1000*1000)
+				if !strings.Contains(panel, "`/login`") {
+					t.Fatalf("narrow panel hid login guidance:\n%s", panel)
+				}
+			}
+		})
 	}
 }
 

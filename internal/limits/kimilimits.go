@@ -27,6 +27,10 @@ type CollectKimiLimitsOptions struct {
 }
 
 func CollectKimiLimits(nowMs int64, opts CollectKimiLimitsOptions) ProviderLimits {
+	const (
+		loginAction = "run /login in Kimi Code"
+		decodeNote  = "If this persists, run `/login` — could not decode Kimi credential"
+	)
 	pl := ProviderLimits{ProviderID: "kimi", Label: "Kimi", Source: "none", FetchedAtMs: nowMs}
 	home := opts.Home
 	if home == "" {
@@ -41,19 +45,51 @@ func CollectKimiLimits(nowMs int64, opts CollectKimiLimitsOptions) ProviderLimit
 	}
 	path := filepath.Join(home, "credentials", filename)
 	data, err := os.ReadFile(path)
-	if err != nil {
-		pl.Action = "run /login in Kimi Code"
+	if errors.Is(err, os.ErrNotExist) {
+		pl.Action = loginAction
 		pl.Note = strPtr("no Kimi managed login — run `/login` in Kimi Code")
 		return pl
 	}
-	var cred struct {
+	if err != nil {
+		pl.Note = strPtr("Kimi managed credential could not be read")
+		return pl
+	}
+	var cred *struct {
 		AccessToken string `json:"access_token"`
 		ExpiresAt   int64  `json:"expires_at"`
 	}
-	// expires_at is Unix seconds. Keep one minute for clock skew and request time.
-	if json.Unmarshal(data, &cred) != nil || cred.AccessToken == "" || cred.ExpiresAt <= nowMs/1000+60 {
-		pl.Action = "run /login in Kimi Code"
-		pl.Note = strPtr("Kimi login is expired or unavailable — run `/login` in Kimi Code")
+	if json.Unmarshal(data, &cred) != nil || cred == nil {
+		pl.Note = strPtr(decodeNote)
+		return pl
+	}
+	if cred.AccessToken == "" {
+		pl.Action = loginAction
+		pl.Note = strPtr("no usable Kimi managed login — run `/login` in Kimi Code")
+		return pl
+	}
+	if cred.ExpiresAt == 0 {
+		pl.Note = strPtr("Kimi managed credential has no known access token expiry")
+		return pl
+	}
+	// Keep one minute for clock skew and request time.
+	nowSeconds := nowMs / 1000
+	if cred.ExpiresAt <= nowSeconds+60 {
+		if cred.ExpiresAt <= nowSeconds {
+			// Refresh metadata only matters once the access token has expired.
+			var renewal struct {
+				RefreshToken string `json:"refresh_token"`
+			}
+			if json.Unmarshal(data, &renewal) != nil {
+				pl.Note = strPtr(decodeNote)
+				return pl
+			}
+			if renewal.RefreshToken == "" {
+				pl.Action = loginAction
+				pl.Note = strPtr("Run `/login` — Kimi access token expired")
+				return pl
+			}
+		}
+		pl.Note = strPtr("Kimi quota unavailable until Kimi Code renews its access token")
 		return pl
 	}
 	fetch := opts.Fetch
