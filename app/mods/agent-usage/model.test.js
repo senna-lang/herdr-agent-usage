@@ -313,7 +313,7 @@ test("emptyStateTitle prefers the report's wording", () => {
 test("refresh intervals use positive whole seconds", () => {
   assert.equal(parseRefreshSeconds("1"), 1);
   assert.equal(parseRefreshSeconds(" 600 "), 600);
-  for (const value of [null, "", "0", "-10", "0.9", "15s", "Infinity", "9007199254740991"]) {
+  for (const value of [null, "", "0", "-10", "0.9", "1.5", "15s", "Infinity", "9007199254740991"]) {
     assert.equal(parseRefreshSeconds(value), null, String(value));
   }
 });

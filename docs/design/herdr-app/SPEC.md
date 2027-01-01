@@ -139,8 +139,8 @@ uses for + and −. They follow light and dark themes.
 
 | Need | herdr-app API |
 |---|---|
-| Snapshot | `exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=…", binary, "collect", "--format", "v1", …])`, with `--all` for All and `--panes` from the app. Parse `{code, stdout, stderr}`; refresh at the saved interval while visible (default 15s), every 60s while hidden |
-| Faster updates | Report `watchFiles` names exact Claude cache files; `watchFolder` on each parent is followed by a content comparison, ignoring history/notify writes. `watchDirs` names input-only Codex sessions trees. Hidden watch events defer to the normal 60s cadence |
+| Snapshot | `exec("/usr/bin/env", ["HERDR_PLUGIN_CONFIG_DIR=…", binary, "collect", "--format", "v1", …])`, with `--all` for All and `--panes` from the app. Parse `{code, stdout, stderr}`; refresh at the saved interval while visible (default 15s), every 60s while hidden. A refresh skipped while hidden (a watch event, or a visible tick that lands while hidden) is owed and is made up at the next 60s tick, even if the panel is shown again by then |
+| Faster updates | Report `watchFiles` names exact Claude cache files; `watchFolder` on each parent is followed by a content comparison, ignoring history/notify writes. `watchDirs` names input-only Codex sessions trees. Hidden watch events are owed to the next 60s tick |
 | Open-panes filter | `openPanes(agents(), panes())` supplies a JSON array through `--panes`; no herdr CLI query is needed. A filter change queues the latest request and discards stale completions |
 | Toasts | Always-visible tabs mod calls `notify({...})` (§3), not the hidden panel |
 | Panel and button | Vendored tabs mod + layout `panel-body` stack, `layout.select` / `layout.show` / `layout.hide` |

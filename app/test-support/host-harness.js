@@ -211,7 +211,10 @@ export class Host {
         },
       },
       notify: () => { this.uiNotifies += 1; },
-      focus_handle: () => ({ focus() {} }),
+      focus_handle: () => {
+        const handle = { focusCount: 0, focus() { handle.focusCount += 1; } };
+        return handle;
+      },
       stop_propagation: () => {},
     };
     this.reset();

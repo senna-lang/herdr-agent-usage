@@ -263,9 +263,16 @@ test("a saved interval loads without changing the hidden poll", async () => {
 });
 
 test("an invalid stored interval uses the default poll", async () => {
+  host.layout = layoutWith({ panelHidden: false, active: "usage" });
   host.storage.setItem("refresh-seconds", "-1");
-  const { view } = await startOpenCollect();
+  const { view, collect } = await startOpenCollect();
   assert.ok(texts(view.render(host.cx)).includes("Every 15s"));
+  collect.settle(jsonResult(report("open-panes")));
+  await flush();
+  await host.advance(VISIBLE_MS - 1);
+  assert.equal(host.count("collect"), 1);
+  await host.advance(1);
+  assert.equal(host.count("collect"), 2, "a collect starts at the default 15s");
 });
 
 test("an invalid interval leaves the saved cadence in place", async () => {
@@ -313,13 +320,76 @@ test("Escape discards edits and restores the manual refresh shortcut", async () 
   press("r");
   await flush();
   assert.equal(host.count("collect"), 1);
+  assert.equal(view.handle.focusCount, 0);
   press("escape");
+  assert.equal(view.handle.focusCount, 1, "Escape returns focus to the panel");
   assert.equal(elementWithId(view.render(host.cx), "refresh-editor"), undefined);
   assert.equal(host.storage.getItem("refresh-seconds"), null);
   assert.ok(texts(view.render(host.cx)).includes("Every 15s"));
   press("r");
   await flush();
   assert.equal(host.count("collect"), 2);
+});
+
+const SHOWN = () => layoutWith({ panelHidden: false, active: "usage" });
+const HIDDEN = () => layoutWith({ panelHidden: true, active: "usage" });
+const HIDDEN_MS = 60_000;
+
+// Starts a watched panel with a saved interval; every later collect resolves at once.
+async function startWithInterval(seconds, layout) {
+  host.layout = layout;
+  host.storage.setItem("refresh-seconds", String(seconds));
+  const view = await startWatchedUsage();
+  host.autoResolve = jsonResult(report("open-panes", { watchDirs: [DOCK_SESSIONS] }));
+  return view;
+}
+
+test("a watch change seen while hidden is collected at the next 60s tick even if the panel is shown before it", async () => {
+  await startWithInterval(600, HIDDEN());
+  await host.advance(10_000);
+  host.emitWatch(DOCK_SESSIONS);
+  await flush();
+  assert.equal(host.count("collect"), 1, "a hidden watch event does not collect at once");
+  await host.advance(40_000);
+  host.layout = SHOWN();
+  await host.advance(HIDDEN_MS - 50_000 - 1);
+  assert.equal(host.count("collect"), 1);
+  await host.advance(1);
+  assert.equal(host.count("collect"), 2, "the owed refresh is collected at t=60s");
+  await host.advance(HIDDEN_MS);
+  assert.equal(host.count("collect"), 2, "the debt is paid once");
+});
+
+test("a long-interval tick lost while hidden is made up at the next 60s tick", async () => {
+  const view = await startWithInterval(15, SHOWN());
+  // Saving through the editor at t=7s restarts the visible timer out of phase with the 60s one.
+  await host.advance(7000);
+  click(view, "edit-refresh-interval");
+  host.inputs.at(-1).type("300");
+  click(view, "save-refresh-interval");
+  assert.equal(host.storage.getItem("refresh-seconds"), "300");
+  // The visible tick is due at t=307s; the 60s ticks at 300s and 360s.
+  await host.advance(299_000);
+  assert.equal(host.count("collect"), 1, "a shown panel collects neither at 60s ticks nor before 307s");
+  host.layout = HIDDEN();
+  await host.advance(1000);
+  host.layout = SHOWN();
+  await host.advance(HIDDEN_MS - 7000 - 1);
+  assert.equal(host.count("collect"), 1);
+  await host.advance(1);
+  assert.equal(host.count("collect"), 2, "the tick lost at 307s is made up at 360s, not at 607s");
+  await host.advance(HIDDEN_MS);
+  assert.equal(host.count("collect"), 2, "the debt is paid once");
+});
+
+test("a saved interval of 120s collects every 120s on a shown panel, not every 60s", async () => {
+  await startWithInterval(120, SHOWN());
+  const counts = [];
+  for (let t = 60; t <= 240; t += 60) {
+    await host.advance(HIDDEN_MS);
+    counts.push(host.count("collect"));
+  }
+  assert.deepEqual(counts, [1, 2, 2, 3], "collects at 120s and 240s only");
 });
 
 function usageBlock(id, layoutInstance, hidden = false) {

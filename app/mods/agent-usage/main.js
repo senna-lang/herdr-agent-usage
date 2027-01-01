@@ -4,6 +4,8 @@
 // Data comes from the usagebar binary: `collect --format v1` for the panel
 // (docs/collect-json-v1.md). Toasts are polled by the always-shown tabs mod.
 // Collect uses the saved refresh interval while visible and polls every 60 s while hidden.
+// A refresh skipped while hidden (a file change, or a visible tick) is owed: the
+// 60 s timer pays it even if the panel is shown again before that tick.
 // `watchFiles` are exact Claude cache files: the parent folder is watched and
 // a change counts only when that file's content changes. `watchDirs` are Codex
 // sessions trees. Paths come from local.json next to this file (written by
@@ -53,7 +55,7 @@ export default class AgentUsage extends View {
     this.refreshInput.on("submit", (_e, cx) => this.saveRefreshInterval(cx));
     this.watching = new Set(); this.watchedFiles = new Map(); this.fingerprints = new Map();
     this.lastWatchRefresh = 0; this.watchTrailing = false; this.watchDeadline = 0;
-    this.generation = 0; this.rerun = false;
+    this.generation = 0; this.rerun = false; this.refreshOwed = false;
     this.paths = { binary: `${home()}/.local/bin/usagebar`, configDir: `${home()}/.config/agent-usage` };
     cx.spawn(async (cx) => {
       try {
@@ -64,7 +66,7 @@ export default class AgentUsage extends View {
     });
     this.startVisibleTimer(cx);
     cx.timer.every(HIDDEN_REFRESH_MS, (cx) => {
-      if (!this.shown()) this.refresh(cx);
+      if (!this.shown() || this.refreshOwed) this.refresh(cx);
     });
     // The trailing watch refresh respects the hidden cadence.
     cx.timer.every(WATCH_DEBOUNCE_MS, (cx) => this.pumpWatch(cx));
@@ -78,6 +80,8 @@ export default class AgentUsage extends View {
     this.visibleTimer?.cancel();
     this.visibleTimer = cx.timer.every(this.refreshSeconds * 1000, (cx) => {
       if (this.shown()) this.refresh(cx);
+      // A running collect already covers this tick; otherwise the next 60 s tick makes it up.
+      else if (!this.busy) this.refreshOwed = true;
     });
   }
 
@@ -138,6 +142,8 @@ export default class AgentUsage extends View {
     const token = this.generation;
     if (this.busy) { this.rerun = true; return; }
     this.busy = true; this.rerun = false;
+    // This collect pays any refresh skipped while hidden.
+    this.refreshOwed = false;
     const wantAll = this.all;
     const panesArg = JSON.stringify(openPanes(agents(), panes()));
     cx.spawn(async (cx) => {
@@ -163,10 +169,11 @@ export default class AgentUsage extends View {
     cx.notify();
   }
 
-  // Hidden watches wait for the 60 s timer. Visible ones refresh, coalescing
-  // while a collect is in flight or inside the debounce window without dropping the last one.
+  // Hidden watches are owed to the 60 s timer, even while a collect runs (it may have read
+  // the old data). Visible ones refresh, coalescing while a collect is in flight or inside
+  // the debounce window without dropping the last one.
   requestWatchRefresh(cx) {
-    if (!this.shown()) return;
+    if (!this.shown()) { this.refreshOwed = true; return; }
     const now = Date.now();
     // A busy collect holds a watch event to the debounce deadline, so an early finish cannot rerun it.
     if (this.busy || now - this.lastWatchRefresh < WATCH_DEBOUNCE_MS) {
