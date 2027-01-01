@@ -898,7 +898,7 @@ scripts/herdr-app-install.sh uninstall   # remove exactly what install added
   visual checks. CI currently runs only Go checks. The installer excludes test
   files and does not install `app/test-support`.
 - The visible panel refreshes every 15 seconds by default. Click **Every 15s**
-  in the footer, enter a positive whole number of seconds and click **Save**
+  in the footer, enter a whole number of seconds (5 or more) and click **Save**
   or press Enter. The footer confirms the saved interval and the panel
   remembers it across restarts. Escape or **Cancel** discards edits.
   The hidden panel still refreshes every 60 seconds. The setting only

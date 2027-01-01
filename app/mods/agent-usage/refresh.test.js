@@ -250,9 +250,9 @@ test("submitting a new interval saves it and replaces visible polling", async ()
 });
 
 test("a saved interval loads without changing the hidden poll", async () => {
-  host.storage.setItem("refresh-seconds", "4");
+  host.storage.setItem("refresh-seconds", "5");
   const { collect } = await startOpenCollect();
-  assert.equal(host.inputs.at(-1).value(), "4");
+  assert.equal(host.inputs.at(-1).value(), "5");
   collect.settle(jsonResult(report("open-panes")));
   await flush();
 
@@ -262,18 +262,20 @@ test("a saved interval loads without changing the hidden poll", async () => {
   assert.equal(host.count("collect"), 2);
 });
 
-test("an invalid stored interval uses the default poll", async () => {
-  host.layout = layoutWith({ panelHidden: false, active: "usage" });
-  host.storage.setItem("refresh-seconds", "-1");
-  const { view, collect } = await startOpenCollect();
-  assert.ok(texts(view.render(host.cx)).includes("Every 15s"));
-  collect.settle(jsonResult(report("open-panes")));
-  await flush();
-  await host.advance(VISIBLE_MS - 1);
-  assert.equal(host.count("collect"), 1);
-  await host.advance(1);
-  assert.equal(host.count("collect"), 2, "a collect starts at the default 15s");
-});
+for (const stored of ["-1", "4"]) {
+  test(`an invalid stored interval (${stored}) uses the default poll`, async () => {
+    host.layout = layoutWith({ panelHidden: false, active: "usage" });
+    host.storage.setItem("refresh-seconds", stored);
+    const { view, collect } = await startOpenCollect();
+    assert.ok(texts(view.render(host.cx)).includes("Every 15s"));
+    collect.settle(jsonResult(report("open-panes")));
+    await flush();
+    await host.advance(VISIBLE_MS - 1);
+    assert.equal(host.count("collect"), 1);
+    await host.advance(1);
+    assert.equal(host.count("collect"), 2, "a collect starts at the default 15s");
+  });
+}
 
 test("an invalid interval leaves the saved cadence in place", async () => {
   host.layout = layoutWith({ panelHidden: false, active: "usage" });
@@ -284,10 +286,10 @@ test("an invalid interval leaves the saved cadence in place", async () => {
 
   const input = host.inputs.at(-1);
   click(view, "edit-refresh-interval");
-  input.type("0");
+  input.type("4");
   input.submit();
   assert.equal(host.storage.getItem("refresh-seconds"), "6");
-  assert.ok(texts(view.render(host.cx)).includes("Enter whole seconds (1 or more)."));
+  assert.ok(texts(view.render(host.cx)).includes("Enter whole seconds (5 or more)."));
   click(view, "cancel-refresh-interval");
   assert.equal(elementWithId(view.render(host.cx), "refresh-editor"), undefined);
   await host.advance(6000);
@@ -329,6 +331,23 @@ test("Escape discards edits and restores the manual refresh shortcut", async () 
   press("r");
   await flush();
   assert.equal(host.count("collect"), 2);
+});
+
+test("saving works on a host whose InputState has no blur", async () => {
+  const { view, collect } = await startOpenCollect();
+  collect.settle(jsonResult(report("open-panes")));
+  await flush();
+
+  const input = host.inputs.at(-1);
+  delete input.blur;
+  click(view, "edit-refresh-interval");
+  input.type("20");
+  const notifies = host.uiNotifies;
+  click(view, "save-refresh-interval");
+  assert.equal(host.storage.getItem("refresh-seconds"), "20");
+  assert.equal(elementWithId(view.render(host.cx), "refresh-editor"), undefined);
+  assert.ok(host.uiNotifies > notifies, "the panel asks for a redraw");
+  assert.equal(view.handle.focusCount, 1, "the panel handle is focused");
 });
 
 const SHOWN = () => layoutWith({ panelHidden: false, active: "usage" });
@@ -390,6 +409,37 @@ test("a saved interval of 120s collects every 120s on a shown panel, not every 6
     counts.push(host.count("collect"));
   }
   assert.deepEqual(counts, [1, 2, 2, 3], "collects at 120s and 240s only");
+});
+
+test("a watch change seen while hidden and collecting is still owed when that collect ends", async () => {
+  await startWithInterval(600, HIDDEN());
+  host.autoResolve = false;
+  await host.advance(HIDDEN_MS);
+  const [running] = host.pending("collect");
+  assert.ok(running, "the hidden 60s tick starts a collect");
+  host.emitWatch(DOCK_SESSIONS);
+  await flush();
+  running.settle(jsonResult(report("open-panes", { watchDirs: [DOCK_SESSIONS] })));
+  await flush();
+  host.layout = SHOWN();
+  await host.advance(HIDDEN_MS - 1);
+  assert.equal(host.count("collect"), 2);
+  await host.advance(1);
+  assert.equal(host.count("collect"), 3, "that collect may have read old data, so one more runs at t=120s");
+});
+
+test("a visible tick lost while hidden and collecting owes nothing", async () => {
+  host.layout = SHOWN();
+  host.storage.setItem("refresh-seconds", "50");
+  const { collect } = await startOpenCollect();
+  await host.advance(49_000);
+  host.layout = HIDDEN();
+  await host.advance(1000);
+  collect.settle(jsonResult(report("open-panes")));
+  await flush();
+  host.layout = SHOWN();
+  await host.advance(HIDDEN_MS - 50_000);
+  assert.equal(host.count("collect"), 1, "the running collect covered the 50s tick");
 });
 
 function usageBlock(id, layoutInstance, hidden = false) {

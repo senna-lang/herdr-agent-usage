@@ -291,9 +291,12 @@ export function footerText(updatedAt, busy) {
   return updatedAt ? `Updated ${clock(updatedAt)}` : busy ? "Loading…" : "";
 }
 
+// Some quota reads are not cached, so every collect sends their provider a request. This caps that rate.
+export const MIN_REFRESH_SECONDS = 5;
+
 export function parseRefreshSeconds(value) {
   const seconds = Number(value);
-  return seconds >= 1 && Number.isInteger(seconds) && Number.isSafeInteger(seconds * 1000)
+  return seconds >= MIN_REFRESH_SECONDS && Number.isInteger(seconds) && Number.isSafeInteger(seconds * 1000)
     ? seconds
     : null;
 }

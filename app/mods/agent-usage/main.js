@@ -20,7 +20,7 @@ import { usageVisible } from "./layout-visibility.js";
 import {
   hostIconSpec, bandColors, fillWidth, windowTagWidth, quotaWindowRows, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
   shareLine, accountShareLines, apiWindowParts, apiModelsText, noDataText, metaText, calloutParts, compactName, compactPlaceholder,
-  lowCacheText, emptyStateTitle, quotaPolicyTitle, footerText, errorText, parseRefreshSeconds,
+  lowCacheText, emptyStateTitle, quotaPolicyTitle, footerText, errorText, parseRefreshSeconds, MIN_REFRESH_SECONDS,
   usagebarCommand,
 } from "./model.js";
 
@@ -100,7 +100,8 @@ export default class AgentUsage extends View {
 
   closeRefreshEditor(cx) {
     this.editingRefreshInterval = false;
-    this.refreshInput.blur();
+    // Desktop before 0.1.18 has no InputState.blur.
+    this.refreshInput.blur?.();
     this.handle.focus();
     cx.notify();
   }
@@ -492,7 +493,7 @@ export default class AgentUsage extends View {
         .child(h_flex().id("save-refresh-interval").h(26).px(11).flex_none().items_center().rounded(6)
           .bg(t.solid).text_color(t.solid_foreground).font_medium().cursor_pointer().hover((s) => s.opacity(0.88))
           .on_click((_e, cx) => this.saveRefreshInterval(cx)).child("Save")))
-      .when(this.refreshInputError, (el) => el.child(div().text_color(t.ansi1).child("Enter whole seconds (1 or more).")));
+      .when(this.refreshInputError, (el) => el.child(div().text_color(t.ansi1).child(`Enter whole seconds (${MIN_REFRESH_SECONDS} or more).`)));
   }
 
   footer(t) {

@@ -75,9 +75,9 @@ panel. The preview uses synthetic account data.
   a name row plus its windows, with no shares or model details. Both choices persist.
 - The panel refreshes every 15s by default while shown and every 60s while
   hidden. Click **Every 15s** in the footer to save a different visible
-  interval. A Claude statusLine cache or Codex session change can refresh the
-  visible panel sooner (at most once per 3s). Click the panel and press `r`
-  to refresh now.
+  interval (whole seconds, 5 or more). A Claude statusLine cache or Codex
+  session change can refresh the visible panel sooner (at most once per 3s).
+  Click the panel and press `r` to refresh now.
 - A custom Usage dock can omit props if it is the only Usage block. When
   adding a dock beside the shipped panel, leave the panel unchanged and set
   the dock's block `content` to
