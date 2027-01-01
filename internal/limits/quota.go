@@ -41,10 +41,29 @@ func QuotaSubscriptionLimitsProviderID(providerID string, pane OpenPaneSnapshot,
 	return providerID
 }
 
+// matchedAccountSources keeps the sources that some open pane positively uses.
+// An unknown pane list is no evidence.
+func matchedAccountSources(sources []QuotaAccountSource, panes []OpenPaneSnapshot, panesOK bool) []QuotaAccountSource {
+	if !panesOK {
+		return nil
+	}
+	var matched []QuotaAccountSource
+	for _, source := range sources {
+		if source.MatchesPane != nil && slices.ContainsFunc(panes, source.MatchesPane) {
+			matched = append(matched, source)
+		}
+	}
+	return matched
+}
+
 // FilterQuotaProviders applies subscription billing and optionally requires an
 // open pane. A configured family policy keeps profiles scoped to their family;
-// an unset policy retains the legacy provider-ID filters.
+// an unset policy retains the legacy provider-ID filters. Account sources have
+// no billing classification: only the open-pane requirement filters them.
 func (opts *CollectOptions) FilterQuotaProviders(panes []OpenPaneSnapshot, panesOK, activeOnly bool) {
+	if activeOnly {
+		opts.AccountSources = matchedAccountSources(opts.AccountSources, panes, panesOK)
+	}
 	billingDeps := opts.billingDeps
 	if billingDeps == nil {
 		billingDeps = DefaultBillingDeps

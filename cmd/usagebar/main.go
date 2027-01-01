@@ -368,6 +368,12 @@ type panelSnapshot struct {
 // paneSource lists the open agent panes and whether the list is trustworthy.
 type paneSource func() ([]limits.OpenPaneSnapshot, bool)
 
+// displayAccountSources lists the optional account sources. Only the display
+// paths attach them, so notifications and sidebar updates never touch them.
+var displayAccountSources = func(cfg setup.PluginConfig) []limits.QuotaAccountSource {
+	return limits.CcflareAccountSources(cfg.Ccflare)
+}
+
 // Quota-only dashboards need Herdr only when filtering by open panes.
 // The family policy applies whether or not we have panes.
 func collectSnapshot(nowMs int64, activeOnly, includeActivity bool, listPanes paneSource, cfg setup.PluginConfig, opts limits.CollectOptions) panelSnapshot {
@@ -445,6 +451,7 @@ func runLimitsPane(args []string, cfg setup.PluginConfig, configDir string) erro
 	activeOnly := !hasFlag(args, "--all")
 	collectPanel := func(nowMs int64) panelSnapshot {
 		opts := limits.DefaultCollectOptionsWithFamilies(cfg.QuotaPolicy.Families)
+		opts.AccountSources = displayAccountSources(cfg)
 		return collectSnapshot(nowMs, activeOnly, true, openPaneSnapshots, cfg, opts)
 	}
 	formatPanel := func(snap panelSnapshot, nowMs int64) string {
@@ -886,6 +893,7 @@ func runCollectJSON(args []string, cfg setup.PluginConfig) {
 	nowMs := time.Now().UnixMilli()
 	activeOnly := !hasFlag(args, "--all")
 	opts := limits.DefaultCollectOptionsForReport(cfg)
+	opts.AccountSources = displayAccountSources(cfg)
 	snap := collectSnapshot(nowMs, activeOnly, !hasFlag(args, "--quotas-only"), listPanes, cfg, opts)
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
