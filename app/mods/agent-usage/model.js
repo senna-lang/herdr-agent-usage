@@ -287,8 +287,18 @@ export function emptyStateTitle(report, error, all) {
   return all ? "No usage data yet" : "No agent panes open";
 }
 
-export function footerText(updatedAt, busy, everyMs) {
-  return updatedAt ? `Updated ${clock(updatedAt)} · every ${everyMs / 1000}s` : busy ? "Loading…" : "";
+export function footerText(updatedAt, busy) {
+  return updatedAt ? `Updated ${clock(updatedAt)}` : busy ? "Loading…" : "";
+}
+
+// Some quota reads are not cached, so every collect sends their provider a request. This caps that rate.
+export const MIN_REFRESH_SECONDS = 5;
+
+export function parseRefreshSeconds(value) {
+  const seconds = Number(value);
+  return seconds >= MIN_REFRESH_SECONDS && Number.isInteger(seconds) && Number.isSafeInteger(seconds * 1000)
+    ? seconds
+    : null;
 }
 
 // A failed usagebar run as a one-line message.
