@@ -22,8 +22,13 @@ import (
 // grokLoginAction is the command that restores a missing or expired Grok login.
 const grokLoginAction = "grok login"
 
+// grokCursorAuthKey is the auth.json entry of a login made through Cursor.
+const grokCursorAuthKey = "cursor::session"
+
 // GrokAuthEntry is one auth.json entry.
 type GrokAuthEntry struct {
+	// ViaCursor marks a login that bills a Cursor plan instead of an xAI account.
+	ViaCursor bool
 	Email     *string
 	AuthMode  *string
 	TeamID    *string
@@ -31,7 +36,8 @@ type GrokAuthEntry struct {
 	Key       *string
 }
 
-// ParseGrokAuthJSON prefers SuperGrok (auth.x.ai).
+// ParseGrokAuthJSON prefers SuperGrok (auth.x.ai), then an older xAI login, then
+// a Cursor login, then whatever single entry remains.
 func ParseGrokAuthJSON(raw string) *GrokAuthEntry {
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
@@ -57,6 +63,11 @@ func ParseGrokAuthJSON(raw string) *GrokAuthEntry {
 		}
 	}
 	if preferredKey == "" {
+		if v, ok := obj[grokCursorAuthKey]; ok {
+			preferredKey, preferredVal = grokCursorAuthKey, v
+		}
+	}
+	if preferredKey == "" {
 		for _, v := range obj {
 			preferredVal = v
 			break
@@ -66,7 +77,7 @@ func ParseGrokAuthJSON(raw string) *GrokAuthEntry {
 	if !ok {
 		return nil
 	}
-	entry := &GrokAuthEntry{}
+	entry := &GrokAuthEntry{ViaCursor: preferredKey == grokCursorAuthKey}
 	if s, ok := vm["email"].(string); ok {
 		entry.Email = &s
 	}
@@ -297,6 +308,16 @@ func CollectGrokLimits(nowMs int64, opts CollectGrokLimitsOptions) ProviderLimit
 		}
 		note := "no ~/.grok/auth.json — run `" + grokLoginAction + "`"
 		return ProviderLimits{ProviderID: "grok", Label: "Grok", Source: "none", FetchedAtMs: nowMs, Note: &note, Action: grokLoginAction}
+	}
+
+	// A Cursor login bills a Cursor plan. Stop before any xAI step: grok.com must
+	// not receive its token, and a borrowed xAI window is another account's.
+	if auth.ViaCursor {
+		note := "signed in through Cursor · plan limits are not supported"
+		return ProviderLimits{
+			ProviderID: "grok", Label: "Grok",
+			Source: "grok auth.json (identity only)", FetchedAtMs: nowMs, Note: &note,
+		}
 	}
 
 	if auth.ExpiresAt != nil {

@@ -319,3 +319,64 @@ func TestCollectGrokLimits_RefusesAnotherAccountsObservation(t *testing.T) {
 		})
 	}
 }
+
+func TestParseGrokAuthJSON_CursorLogin(t *testing.T) {
+	const (
+		cursor  = `"cursor::session":{"key":"cursor-key"}`
+		xai     = `"https://auth.x.ai::abc":{"key":"xai-key"}`
+		legacy  = `"https://accounts.x.ai/sign-in":{"key":"legacy-key"}`
+		unknown = `"https://idp.example.com::abc":{"key":"sso-key"}`
+	)
+	for _, tc := range []struct {
+		name, raw, wantKey string
+		wantViaCursor      bool
+	}{
+		{"cursor alone", cursor, "cursor-key", true},
+		{"xAI wins over cursor", cursor + "," + xai, "xai-key", false},
+		{"older xAI login wins over cursor", cursor + "," + legacy, "legacy-key", false},
+		{"cursor wins over an unknown entry", unknown + "," + cursor, "cursor-key", true},
+		{"unknown entry is not cursor", unknown, "sso-key", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Repeated because Go randomizes map order.
+			for range 20 {
+				got := ParseGrokAuthJSON("{" + tc.raw + "}")
+				if got == nil || got.Key == nil || *got.Key != tc.wantKey || got.ViaCursor != tc.wantViaCursor {
+					t.Fatalf("got %+v, want key %q, ViaCursor %v", got, tc.wantKey, tc.wantViaCursor)
+				}
+			}
+		})
+	}
+}
+
+// A Cursor login holds a Cursor token and names no email. No xAI source may
+// receive that token, and an xAI account observed by another agent must not be
+// shown in its place.
+func TestCollectGrokLimits_CursorLoginReachesNoXAISource(t *testing.T) {
+	useAgentDB(t, grokObservationRows(grokAccountEmail, grokAccountID)...)
+	path := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(path, []byte(`{"cursor::session":{"key":"made-up-cursor-token","auth_mode":"oidc","email":null}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := CollectGrokLimits(grokNowMs, CollectGrokLimitsOptions{
+		AuthPath: path,
+		FetchPlanTier: func(string) *string {
+			t.Error("the Cursor token was sent to the grok.com subscription endpoint")
+			return nil
+		},
+		FetchWebBilling: func(string) *LimitWindow {
+			t.Error("the Cursor token was sent to the grok.com billing endpoint")
+			return nil
+		},
+		TryBillingRPC: func(int64, *string) *ProviderLimits {
+			t.Error("the xAI billing probe ran for a Cursor login")
+			return nil
+		},
+	})
+	if got.HasWindows() {
+		t.Fatalf("showed another account's windows: %+v", got.Windows)
+	}
+	if got.Note == nil || !containsStr(*got.Note, "Cursor") || got.Action != "" {
+		t.Fatalf("note %v, action %q, want a Cursor explanation and no login prompt", got.Note, got.Action)
+	}
+}

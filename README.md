@@ -1012,7 +1012,7 @@ and usage observations.
 Network requests happen in the following cases:
 
 - `opencode.ai` — only when a session is available: `OPENCODE_GO_COOKIE`, or an `opencode.ai` cookie in a local Chromium profile. Results are cached for 2 minutes (10 after a failure), so a sidebar refresh does not mean a request. Disable with `USAGEBAR_DISABLE_BROWSER_COOKIES=1`
-- `grok.com` — only when `~/.grok/auth.json` exists (you ran `grok login`)
+- `grok.com` — only when `~/.grok/auth.json` exists (you ran `grok login`) and the login was not made through Cursor
 - `api.kimi.com` or `api.kimi.ai` — only with an unexpired Kimi Code managed OAuth login. One read-only GET per collection to the official `/coding/v1/usages` endpoint. Custom hosts and redirects are rejected; the access token is never refreshed or stored by this plugin.
 - `api.kilo.ai` — only when `~/.local/share/kilo/auth.json` holds a Kilo Gateway device login (you ran `kilo auth login`). Two GETs per refresh: the credit balance and the Kilo Pass allowance. The host is pinned and redirects are not followed, so the login is never replayed elsewhere; `KILO_API_URL` is deliberately not honoured. Results are cached for 2 minutes (10 after a failure) and keyed to the login, so a second account never sees the first one's numbers. The gateway token is never written to disk
 - the `api_server_url` recorded in `~/.local/share/devin/credentials.toml` (`server.codeium.com` by default) — only when that file holds a Devin CLI login (you ran `devin login`). One POST per refresh: the seat status carrying daily/weekly quota. The host must be https, redirects are not followed, and results are cached for 2 minutes (10 after a failure) keyed to the login's hash; the key itself is never written to disk
