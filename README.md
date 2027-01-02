@@ -958,6 +958,9 @@ Borrowing is deliberately conservative:
   account, nothing is borrowed — showing another account's numbers is worse
   than showing none. When no observer named the account, a borrow happens only
   if exactly one account was observed for that provider.
+- **A Cursor login is not an xAI account.** When the Grok CLI is signed in
+  through Cursor, its own panes show no limit. An xAI account used through
+  another agent still appears on the Grok row and on that agent's panes.
 - **A borrowed row says so.** It carries the account (or `account unverified`),
   the observer, and the age of the observation, e.g.
   `account you@example.com · via OMP · ~3m ago`.
