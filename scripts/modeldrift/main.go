@@ -45,10 +45,13 @@ var ignoredModels = map[string]bool{
 	"claude-4-opus-20250514":     true,
 	"claude-4-sonnet-20250514":   true,
 	"claude-opus-4-20250514":     true,
-	// Project Glasswing / research preview. Same 1M window as Fable 5,
-	// which is already in modelwindows.go. Unknown models fall back to
-	// absolute tokens, so omitting these only drops the % display.
+	// Gated Mythos models (Project Glasswing / CVP & LSVP research preview),
+	// not Claude Code paid-plan models. Same 1M window as Fable 5, which is
+	// already in modelwindows.go. Unknown models fall back to absolute tokens,
+	// so omitting these only drops the % display.
 	"claude-mythos-5":       true,
+	"claude-mythos-5-1":     true,
+	"claude-mythos-5-2":     true,
 	"claude-mythos-preview": true,
 }
 

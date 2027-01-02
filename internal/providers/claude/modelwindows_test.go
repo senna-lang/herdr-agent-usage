@@ -107,3 +107,24 @@ func TestContextWindowFor_Unknown(t *testing.T) {
 		t.Fatalf("got %#v", got)
 	}
 }
+
+func TestContextWindowFor_Haiku55(t *testing.T) {
+	oneM := []string{
+		"claude-haiku-5-5",
+		"claude-haiku-5-5-20261101",
+		"claude-haiku-5-5[1m]",
+		"us.anthropic.claude-haiku-5-5-20261101-v1:0",
+	}
+	for _, m := range oneM {
+		got := ContextWindowFor(m)
+		if got == nil || *got != 1_000_000 {
+			t.Errorf("%s => %#v, want 1M", m, got)
+		}
+	}
+	for _, m := range []string{"claude-haiku-4-5", "claude-haiku-4-5-20251001"} {
+		got := ContextWindowFor(m)
+		if got == nil || *got != 200_000 {
+			t.Errorf("%s => %#v, want 200k", m, got)
+		}
+	}
+}
