@@ -26,13 +26,6 @@ type CollectAntigravityLimitsOptions struct {
 
 // CollectAntigravityLimits builds a ProviderLimits from the freshest
 // Antigravity statusLine snapshot across every known session.
-//
-// Antigravity tracks two separate weekly allotments rather than one quota on
-// multiple time windows: "gemini-weekly" for its own model family and
-// "3p-weekly" for third-party models (Claude, GPT, ...) routed through it.
-// gemini-weekly is shown as Primary since Antigravity's own model is the
-// account's native quota; 3p-weekly as Secondary. A pane actively spending
-// third-party quota still sees both numbers, just not as the headline one.
 func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions) ProviderLimits {
 	const providerID = "agy"
 	const label = "Antigravity"
@@ -65,11 +58,9 @@ func CollectAntigravityLimits(nowMs int64, opts CollectAntigravityLimitsOptions)
 		plan := snap.PlanTier
 		pl.PlanType = &plan
 	}
-	for _, id := range []string{"gemini-weekly", "3p-weekly"} {
-		if raw, ok := snap.Quota[id]; ok {
-			if d, supported := antigravity.Provider.DescribeLimitWindow(id, 0); supported {
-				pl.Windows = append(pl.Windows, quotaLimitWindow(d, raw))
-			}
+	for _, meter := range antigravity.QuotaWindows() {
+		if raw, ok := snap.Quota[meter.ID]; ok {
+			pl.Windows = append(pl.Windows, quotaLimitWindow(meter, raw))
 		}
 	}
 	return pl

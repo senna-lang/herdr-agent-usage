@@ -234,3 +234,13 @@ func TestSnapshotFromStatusLine_LabelFallbacks(t *testing.T) {
 		t.Errorf("Cwd = %q, want fallback to workspace.current_dir", snap.Cwd)
 	}
 }
+
+func TestDescribeLimitWindow_ObservedPeriodKeepsPool(t *testing.T) {
+	for _, meter := range QuotaWindows() {
+		d, ok := Provider.DescribeLimitWindow(meter.ID, 60)
+		if !ok || d.ID != meter.ID || d.Slot != meter.Slot || d.WindowMinutes != 60 ||
+			d.Scope == nil || *d.Scope != *meter.Scope {
+			t.Errorf("measured period changed meter %q: %+v", meter.ID, d)
+		}
+	}
+}

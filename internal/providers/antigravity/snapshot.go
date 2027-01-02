@@ -25,7 +25,7 @@ import (
 	"github.com/senna-lang/herdr-agent-usage/internal/fsutil"
 )
 
-// QuotaWindow is one weekly allotment observation from the statusLine's
+// QuotaWindow is one quota observation from the statusLine's
 // "quota" map. RemainingFraction is 0-1; ResetTime is the absolute RFC3339
 // instant Antigravity itself computed, preferred over ResetInSeconds because
 // the latter is only accurate relative to the moment it was captured.
@@ -51,12 +51,9 @@ type Snapshot struct {
 	// synthesize one — SessionCache is intentionally left unset wherever this
 	// snapshot feeds core.ContextUsage.
 	Cache *core.CacheUsage `json:"cache,omitempty"`
-	// Quota is one weekly allotment per model family, keyed by Antigravity's
-	// own bucket id ("gemini-weekly", "3p-weekly"). Account-wide, not
-	// session-scoped: the limits collector reads whichever snapshot is
-	// freshest across every session rather than one matching a particular
-	// pane, because any pane's observation of a shared Google account speaks
-	// for that whole account.
+	// Quota is keyed by the CLI's bucket ID for each model pool and period.
+	// Usage is account-wide, so the collector reads the freshest snapshot
+	// across sessions.
 	Quota map[string]QuotaWindow `json:"quota,omitempty"`
 	// PlanTier is Antigravity's own label for the account's plan (e.g.
 	// "Antigravity Starter Quota").

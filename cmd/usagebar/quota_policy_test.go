@@ -419,3 +419,52 @@ func TestCollectAntigravityIdentityV1(t *testing.T) {
 		t.Fatalf("want a display identity without an account join key: %s", got.stdout)
 	}
 }
+
+func TestCollectAntigravityScopedWindowsV1(t *testing.T) {
+	root := review141Sandbox(t, false)
+	writeQuotaConfig(t, root, `["agy"]`)
+	stdin := `{
+        "conversation_id": "11111111-2222-4333-8444-555555555555",
+        "context_window": {"total_input_tokens": 900},
+        "quota": {
+            "3p-5h": {"remaining_fraction": 0, "reset_time": "2030-01-01T03:00:00Z"},
+            "gemini-5h": {"remaining_fraction": 0.5, "reset_time": "2030-01-01T02:00:00Z"},
+            "3p-weekly": {"remaining_fraction": 1, "reset_time": "2030-01-06T00:00:00Z"},
+            "gemini-weekly": {"remaining_fraction": 0.75, "reset_time": "2030-01-05T00:00:00Z"},
+            "unknown": {"remaining_fraction": 0.25}
+        }
+    }`
+	if got := review141Run(t, root, &stdin, "antigravity-statusline"); got.code != 0 {
+		t.Fatalf("record statusLine: %+v", got)
+	}
+	result := review141Run(t, root, nil, "collect", "--format", "v1", "--all", "--quotas-only", "--panes", "[]")
+	report := readQuotaCollectReport(t, result)
+	if len(report.Providers) != 1 || report.Providers[0].ProviderID != "agy" {
+		t.Fatalf("expected one Antigravity account: %s", result.stdout)
+	}
+	windows := report.Providers[0].Windows
+	want := []struct {
+		id, slot, pool, label, duration string
+		minutes                         int
+		used                            float64
+		reset                           string
+	}{
+		{"gemini-weekly", "primary", "gemini", "Gemini", "7d", 10080, 25, "2030-01-05T00:00:00Z"},
+		{"3p-weekly", "secondary", "3p", "Third-party", "7d", 10080, 0, "2030-01-06T00:00:00Z"},
+		{"gemini-5h", "extra", "gemini", "Gemini", "5h", 300, 50, "2030-01-01T02:00:00Z"},
+		{"3p-5h", "extra", "3p", "Third-party", "5h", 300, 100, "2030-01-01T03:00:00Z"},
+	}
+	if len(windows) != len(want) {
+		t.Fatalf("unexpected windows: %s", result.stdout)
+	}
+	for i, expected := range want {
+		w := windows[i]
+		if w.ID != expected.id || w.Slot != expected.slot || w.Scope == nil ||
+			w.Scope.ID != expected.pool || w.Scope.Label != expected.label ||
+			w.DurationTag != expected.duration || w.Tag != expected.label+" "+expected.duration ||
+			w.WindowMinutes == nil || *w.WindowMinutes != expected.minutes || w.UsedPercent != expected.used ||
+			w.ResetsAt == nil || time.Unix(*w.ResetsAt, 0).UTC().Format(time.RFC3339) != expected.reset {
+			t.Errorf("window %d: got %+v (scope %+v), want %+v", i, w, w.Scope, expected)
+		}
+	}
+}
