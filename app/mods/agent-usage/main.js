@@ -3,7 +3,9 @@
 //
 // Data comes from the usagebar binary: `collect --format v1` for the panel
 // (docs/collect-json-v1.md). Toasts are polled by the always-shown tabs mod.
-// Collect runs every 15 s while the panel shows and every 60 s while hidden.
+// Collect uses the saved refresh interval while visible and polls every 60 s while hidden.
+// A refresh skipped while hidden (a file change, or a visible tick) is owed: the
+// 60 s timer pays it even if the panel is shown again before that tick.
 // `watchFiles` are exact Claude cache files: the parent folder is watched and
 // a change counts only when that file's content changes. `watchDirs` are Codex
 // sessions trees. Paths come from local.json next to this file (written by
@@ -11,20 +13,21 @@
 // The pure data-to-display logic lives in ./model.js (tested with `node --test`).
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import * as herdr from "herdr";
 import { exec, home, appHome, readTextFile, watchFolder, agents, panes, layout, props as viewProps, theme, settings } from "herdr";
 import { usageVisible } from "./layout-visibility.js";
 import {
   hostIconSpec, bandColors, fillWidth, windowTagWidth, quotaWindowRows, openPanes, groupAccounts, groupName, accountTitle, hint, percentWord,
   shareLine, accountShareLines, apiWindowParts, apiModelsText, noDataText, metaText, calloutParts, compactName, compactPlaceholder,
-  lowCacheText, emptyStateTitle, quotaPolicyTitle, footerText, errorText,
+  lowCacheText, emptyStateTitle, quotaPolicyTitle, footerText, errorText, parseRefreshSeconds, MIN_REFRESH_SECONDS,
   usagebarCommand,
 } from "./model.js";
 
-const VISIBLE_MS = 15000;
-const HIDDEN_EVERY = 4; // ticks: 60 s while hidden
+const DEFAULT_REFRESH_SECONDS = 15;
+const HIDDEN_REFRESH_MS = 60_000;
 const WATCH_DEBOUNCE_MS = 3000;
+const INTERVAL_SAVED_MS = 2500;
 
 function parentDir(file) {
   const i = Math.max(String(file).lastIndexOf("/"), String(file).lastIndexOf("\\"));
@@ -40,9 +43,19 @@ export default class AgentUsage extends View {
     this.report = null; this.error = null; this.busy = false; this.updatedAt = null;
     this.all = localStorage.getItem("filter") === "all";
     this.compact = localStorage.getItem("view") === "compact";
+    this.refreshSeconds = parseRefreshSeconds(localStorage.getItem("refresh-seconds")) ?? DEFAULT_REFRESH_SECONDS;
+    this.refreshInput = InputState.new({ value: String(this.refreshSeconds) });
+    this.editingRefreshInterval = false;
+    this.refreshInputError = false;
+    this.refreshIntervalSaved = false;
+    this.refreshInput.on("change", (_e, cx) => {
+      this.refreshInputError = false;
+      cx.notify();
+    });
+    this.refreshInput.on("submit", (_e, cx) => this.saveRefreshInterval(cx));
     this.watching = new Set(); this.watchedFiles = new Map(); this.fingerprints = new Map();
     this.lastWatchRefresh = 0; this.watchTrailing = false; this.watchDeadline = 0;
-    this.generation = 0; this.rerun = false; this.tick = 0;
+    this.generation = 0; this.rerun = false; this.refreshOwed = false;
     this.paths = { binary: `${home()}/.local/bin/usagebar`, configDir: `${home()}/.config/agent-usage` };
     cx.spawn(async (cx) => {
       try {
@@ -51,13 +64,67 @@ export default class AgentUsage extends View {
       } catch { /* defaults */ }
       this.refresh(cx);
     });
-    cx.timer.every(VISIBLE_MS, (cx) => {
-      this.tick += 1;
-      if (this.tick % HIDDEN_EVERY === 0 || this.shown()) this.refresh(cx);
+    this.startVisibleTimer(cx);
+    cx.timer.every(HIDDEN_REFRESH_MS, (cx) => {
+      if (!this.shown() || this.refreshOwed) this.refresh(cx);
     });
-    // No one-shot timer in the host. This tick launches a trailing watch refresh
-    // once its debounce deadline has passed, without bypassing the hidden cadence.
+    // The trailing watch refresh respects the hidden cadence.
     cx.timer.every(WATCH_DEBOUNCE_MS, (cx) => this.pumpWatch(cx));
+  }
+
+  close() {
+    this.refreshInput.release();
+  }
+
+  startVisibleTimer(cx) {
+    this.visibleTimer?.cancel();
+    this.visibleTimer = cx.timer.every(this.refreshSeconds * 1000, (cx) => {
+      if (this.shown()) this.refresh(cx);
+      // A running collect already covers this tick; otherwise the next 60 s tick makes it up.
+      else if (!this.busy) this.refreshOwed = true;
+    });
+  }
+
+  openRefreshEditor(cx) {
+    const value = String(this.refreshSeconds);
+    this.editingRefreshInterval = true;
+    this.refreshInputError = false;
+    this.refreshIntervalSaved = false;
+    this.refreshInput.set_value(value);
+    this.refreshInput.set_selected_range({ start: 0, end: value.length });
+    cx.notify();
+    cx.timer.after(0, () => {
+      if (this.editingRefreshInterval) this.refreshInput.focus();
+    });
+  }
+
+  closeRefreshEditor(cx) {
+    this.editingRefreshInterval = false;
+    // Desktop before 0.1.18 has no InputState.blur.
+    this.refreshInput.blur?.();
+    this.handle.focus();
+    cx.notify();
+  }
+
+  saveRefreshInterval(cx) {
+    const seconds = parseRefreshSeconds(this.refreshInput.value());
+    if (seconds === null) {
+      this.refreshInputError = true;
+      cx.notify();
+      return;
+    }
+    localStorage.setItem("refresh-seconds", String(seconds));
+    if (this.refreshSeconds !== seconds) {
+      this.refreshSeconds = seconds;
+      this.startVisibleTimer(cx);
+    }
+    this.refreshIntervalSaved = true;
+    this.savedNoticeTimer?.cancel();
+    this.savedNoticeTimer = cx.timer.after(INTERVAL_SAVED_MS, (cx) => {
+      this.refreshIntervalSaved = false;
+      cx.notify();
+    });
+    this.closeRefreshEditor(cx);
   }
 
   shown() {
@@ -76,6 +143,8 @@ export default class AgentUsage extends View {
     const token = this.generation;
     if (this.busy) { this.rerun = true; return; }
     this.busy = true; this.rerun = false;
+    // This collect pays any refresh skipped while hidden.
+    this.refreshOwed = false;
     const wantAll = this.all;
     const panesArg = JSON.stringify(openPanes(agents(), panes()));
     cx.spawn(async (cx) => {
@@ -101,10 +170,11 @@ export default class AgentUsage extends View {
     cx.notify();
   }
 
-  // Hidden watches wait for the 60 s timer. Visible ones refresh, coalescing
-  // while a collect is in flight or inside the debounce window without dropping the last one.
+  // Hidden watches are owed to the 60 s timer, even while a collect runs (it may have read
+  // the old data). Visible ones refresh, coalescing while a collect is in flight or inside
+  // the debounce window without dropping the last one.
   requestWatchRefresh(cx) {
-    if (!this.shown()) return;
+    if (!this.shown()) { this.refreshOwed = true; return; }
     const now = Date.now();
     // A busy collect holds a watch event to the debounce deadline, so an early finish cannot rerun it.
     if (this.busy || now - this.lastWatchRefresh < WATCH_DEBOUNCE_MS) {
@@ -208,7 +278,15 @@ export default class AgentUsage extends View {
     return v_flex().id("agent-usage").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)
       .text_color(t.foreground).text_size(13).track_focus(this.handle)
       .on_mouse_down("left", () => this.handle.focus())
-      .on_key_down((e, cx) => { if (e.key === "r") { this.refresh(cx); cx.stop_propagation(); } })
+      .on_key_down((e, cx) => {
+        if (this.editingRefreshInterval && e.key === "escape") {
+          this.closeRefreshEditor(cx);
+          cx.stop_propagation();
+        } else if (!this.editingRefreshInterval && e.key === "r") {
+          this.refresh(cx);
+          cx.stop_propagation();
+        }
+      })
       .child(this.header(t, count, cx))
       .when(Boolean(this.error), (el) => el.child(div().px(14).py(6).text_size(11.5).text_color(t.ansi1).border_b(1).border_color(t.border).child(this.error)))
       .child(!hasRows ? this.empty(t) : v_flex().id("agent-usage-list").flex_1().min_h(0).overflow_y_scrollbar()
@@ -223,7 +301,7 @@ export default class AgentUsage extends View {
         ]))
         .when((this.report?.lowCachePanes ?? []).length > 0, (el) => el.child(div().px(14).py(8).text_size(11.5).text_color(t.ansi1)
           .child(lowCacheText(this.report)))))
-      .child(this.footer(t, cx));
+      .child(this.footer(t));
   }
 
   header(t, count, cx) {
@@ -399,17 +477,48 @@ export default class AgentUsage extends View {
         .child("Limits show for providers with an open agent pane. Choose All to see every configured account.")));
   }
 
-  footer(t, cx) {
+  refreshEditor(t) {
+    return v_flex().id("refresh-editor").px(14).pb(8).gap(4).bg(t.chrome).border_b(1).border_color(t.border)
+      .child(h_flex().pt(8).gap(7).items_center()
+        .child(div().text_color(t.foreground).font_medium().child("Auto-refresh"))
+        .child(h_flex().w(54).h(26).px(7).flex_none().items_center().rounded(6).bg(t.background).border_1()
+          .border_color(this.refreshInputError ? t.ansi1 : t.accent)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Input.new(this.refreshInput).id("refresh-seconds").h_full().w_full().text_color(t.foreground)))
+        .child(div().child("s"))
+        .child(div().flex_1())
+        .child(h_flex().id("cancel-refresh-interval").h(26).px(8).flex_none().items_center().rounded(6)
+          .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => this.closeRefreshEditor(cx)).child("Cancel"))
+        .child(h_flex().id("save-refresh-interval").h(26).px(11).flex_none().items_center().rounded(6)
+          .bg(t.solid).text_color(t.solid_foreground).font_medium().cursor_pointer().hover((s) => s.opacity(0.88))
+          .on_click((_e, cx) => this.saveRefreshInterval(cx)).child("Save")))
+      .when(this.refreshInputError, (el) => el.child(div().text_color(t.ansi1).child(`Enter whole seconds (${MIN_REFRESH_SECONDS} or more).`)));
+  }
+
+  footer(t) {
     const seg = (id, label, on, action) => div().id(id).px(6).h(20).flex().items_center().rounded(5).text_size(11)
       .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised)).cursor_pointer().on_click(action).child(label);
-    return h_flex().h(40).flex_none().px(14).gap(8).items_center().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
-      .child(div().flex_1().min_w(0).truncate().child(footerText(this.updatedAt, this.busy, VISIBLE_MS)))
-      .child(h_flex().gap(1)
-        .child(seg("view-full", "Full", !this.compact, (_e, cx) => this.setCompact(false, cx)))
-        .child(seg("view-compact", "Compact", this.compact, (_e, cx) => this.setCompact(true, cx))))
-      .child(h_flex().id("refresh").h(26).px(10).gap(6).items_center().rounded(7).bg(t.raised).text_size(12).text_color(t.foreground)
-        .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.refresh(cx))
-        .child(div().text_color(this.busy ? t.dim : t.foreground).child("Refresh"))
-        .child(div().font_family(monoFont()).text_size(11).text_color(t.dim).child("r")));
+    const interval = `${this.refreshSeconds}s`;
+    const intervalLabel = this.refreshIntervalSaved ? `✓ Saved · ${interval}` : `Every ${interval}`;
+    return v_flex().flex_none().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
+      .when(this.editingRefreshInterval, (el) => el.child(this.refreshEditor(t)))
+      .child(h_flex().h(40).px(14).gap(8).items_center()
+        .child(h_flex().id("edit-refresh-interval").h(26).px(8).gap(4).flex_none().items_center().rounded(6)
+          .border_1().border_color(t.border)
+          .text_color(this.refreshIntervalSaved ? t.ansi2 : t.muted)
+          .when(this.editingRefreshInterval, (el) => el.bg(t.raised))
+          .cursor_pointer().hover((s) => s.bg(t.hover))
+          .tooltip("Change the auto-refresh interval")
+          .on_click((_e, cx) => this.editingRefreshInterval ? this.closeRefreshEditor(cx) : this.openRefreshEditor(cx))
+          .child(intervalLabel))
+        .child(div().flex_1().min_w(0).truncate().child(footerText(this.updatedAt, this.busy)))
+        .child(h_flex().gap(1)
+          .child(seg("view-full", "Full", !this.compact, (_e, cx) => this.setCompact(false, cx)))
+          .child(seg("view-compact", "Compact", this.compact, (_e, cx) => this.setCompact(true, cx))))
+        .child(h_flex().id("refresh").h(26).px(10).gap(6).items_center().rounded(7).bg(t.raised).text_size(12).text_color(t.foreground)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.refresh(cx))
+          .child(div().text_color(this.busy ? t.dim : t.foreground).child("Refresh"))
+          .child(div().font_family(monoFont()).text_size(11).text_color(t.dim).child("r"))));
   }
 }
