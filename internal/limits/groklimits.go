@@ -22,8 +22,13 @@ import (
 // grokLoginAction is the command that restores a missing or expired Grok login.
 const grokLoginAction = "grok login"
 
+// grokCursorAuthKey is the auth.json entry of a login made through Cursor.
+const grokCursorAuthKey = "cursor::session"
+
 // GrokAuthEntry is one auth.json entry.
 type GrokAuthEntry struct {
+	// ViaCursor marks a login that bills a Cursor plan instead of an xAI account.
+	ViaCursor bool
 	Email     *string
 	AuthMode  *string
 	TeamID    *string
@@ -31,7 +36,8 @@ type GrokAuthEntry struct {
 	Key       *string
 }
 
-// ParseGrokAuthJSON prefers SuperGrok (auth.x.ai).
+// ParseGrokAuthJSON prefers SuperGrok (auth.x.ai), then an older xAI login, then
+// a Cursor login, then whatever single entry remains.
 func ParseGrokAuthJSON(raw string) *GrokAuthEntry {
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
@@ -57,6 +63,11 @@ func ParseGrokAuthJSON(raw string) *GrokAuthEntry {
 		}
 	}
 	if preferredKey == "" {
+		if v, ok := obj[grokCursorAuthKey]; ok {
+			preferredKey, preferredVal = grokCursorAuthKey, v
+		}
+	}
+	if preferredKey == "" {
 		for _, v := range obj {
 			preferredVal = v
 			break
@@ -66,7 +77,7 @@ func ParseGrokAuthJSON(raw string) *GrokAuthEntry {
 	if !ok {
 		return nil
 	}
-	entry := &GrokAuthEntry{}
+	entry := &GrokAuthEntry{ViaCursor: preferredKey == grokCursorAuthKey}
 	if s, ok := vm["email"].(string); ok {
 		entry.Email = &s
 	}
@@ -163,6 +174,9 @@ type CollectGrokLimitsOptions struct {
 	// TryBillingRPC replaces the agent stdio x.ai/billing probe. When set, no grok
 	// process is launched, and a nil answer is reported as a failed probe.
 	TryBillingRPC func(nowMs int64, email *string) *ProviderLimits
+	// FeedsRoutedPanes marks the row that panes routed from other harnesses draw
+	// on. Only then does a Cursor login keep an observed xAI account.
+	FeedsRoutedPanes bool
 }
 
 // grokRPCEnv opts in to the agent stdio billing probe. Only the exact value
@@ -276,7 +290,9 @@ func tryGrokBillingRPC(nowMs int64, email *string) (*ProviderLimits, string) {
 // When opts fetchers are nil, production HTTP implementations are used.
 // Every dead end falls back to another agent's observation of the same xAI
 // account (see windowpool.go): Grok's meters need a fresh `grok login`, which
-// a subscription driven through another harness never performs.
+// a subscription driven through another harness never performs. A Cursor login
+// is the exception: the observed account is not its own, so it is returned
+// RoutedOnly.
 func CollectGrokLimits(nowMs int64, opts CollectGrokLimitsOptions) ProviderLimits {
 	path := opts.AuthPath
 	if path == "" {
@@ -297,6 +313,24 @@ func CollectGrokLimits(nowMs int64, opts CollectGrokLimitsOptions) ProviderLimit
 		}
 		note := "no ~/.grok/auth.json — run `" + grokLoginAction + "`"
 		return ProviderLimits{ProviderID: "grok", Label: "Grok", Source: "none", FetchedAtMs: nowMs, Note: &note, Action: grokLoginAction}
+	}
+
+	// A Cursor login bills a Cursor plan. Stop before any xAI step: grok.com must
+	// not receive its token. An xAI account observed by another harness is not
+	// this login's, so only panes routed to xAI from another harness may draw on
+	// it, and only the row they draw on borrows it.
+	if auth.ViaCursor {
+		if opts.FeedsRoutedPanes {
+			if b := borrowGrokWindows(nil, nil, nowMs); b != nil {
+				b.RoutedOnly = true
+				return *b
+			}
+		}
+		note := "signed in through Cursor · plan limits are not supported"
+		return ProviderLimits{
+			ProviderID: "grok", Label: "Grok",
+			Source: "grok auth.json (identity only)", FetchedAtMs: nowMs, Note: &note,
+		}
 	}
 
 	if auth.ExpiresAt != nil {
@@ -385,7 +419,9 @@ func CollectGrokLimits(nowMs int64, opts CollectGrokLimitsOptions) ProviderLimit
 
 // borrowGrokWindows takes another agent's observation of this xAI account
 // when Grok's own meters are unavailable. A plan tier already resolved from
-// grok.com is kept: it is first-hand even when the windows are not.
+// grok.com is kept: it is first-hand even when the windows are not. With a nil
+// email it takes the only observed account, and the caller decides how that may
+// be shown.
 func borrowGrokWindows(email *string, plan *string, nowMs int64) *ProviderLimits {
 	account := ""
 	if email != nil {

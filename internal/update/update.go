@@ -585,7 +585,8 @@ func RunUpdateForPane(paneID string, force bool) {
 		collectOptions.Only = map[string]bool{limitsProviderID: true}
 		collected := limits.CollectAllProviderLimits(snapshot.Cwd, nowMs, collectOptions)
 		if len(collected) > 0 {
-			providerLimits = &collected[0]
+			shown := collected[0].ForPane(limitsProviderID != providerID)
+			providerLimits = &shown
 		}
 	}
 	fallbackProviderText := formatSidebarProvider(*pane.Agent, p.AgentID(), snapshot)

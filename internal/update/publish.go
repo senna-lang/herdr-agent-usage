@@ -27,9 +27,12 @@ type LimitPublishPane struct {
 	BillingMode      limits.BillingMode
 	LimitsProviderID string
 	QuotaFamily      string
-	MultiProfile     bool
-	AccountLabel     string
-	Tokens           map[string]string
+	// Routed is true when the pane's quota owner is a provider other than its own
+	// harness, so it may show routed-only windows.
+	Routed       bool
+	MultiProfile bool
+	AccountLabel string
+	Tokens       map[string]string
 }
 
 // LimitPublishTarget is one metadata write. A nil ContextToken leaves $context
@@ -78,6 +81,7 @@ func limitPublishTarget(row limits.ProviderLimits, pane LimitPublishPane, nowMs 
 	if !pane.Resolved || pane.BillingMode == limits.BillingPayAsYouGo {
 		return LimitPublishTarget{}, false
 	}
+	row = row.ForPane(pane.Routed)
 	limitText := limits.FormatSidebarLimit(row, nowMs, percent)
 	if limitText == "" {
 		return LimitPublishTarget{}, false
@@ -315,6 +319,7 @@ func PublishCollectedLimitsWith(
 				PaneID:       snap.PaneID,
 				Resolved:     true,
 				BillingMode:  limits.PaneBillingMode(providerID, snap, billing),
+				Routed:       limitsProviderID != providerID,
 				MultiProfile: multi,
 				AccountLabel: account,
 				Tokens:       pane.Tokens,

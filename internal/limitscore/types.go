@@ -87,6 +87,9 @@ type ProviderLimits struct {
 	// CurrentLoginEmail is optional local login information for display. It
 	// does not identify which account a quota reading belongs to.
 	CurrentLoginEmail string `json:",omitempty"`
+	// RoutedOnly marks windows that belong to an account another harness uses.
+	// Only panes routed to that account draw on them; ForPane drops them elsewhere.
+	RoutedOnly bool `json:",omitempty"`
 	// Account is the opaque join key for one family when the adapter can prove
 	// the account, else "". It is not a display email and never a path: two
 	// entries of one family with the same Account are the same account seen
@@ -196,6 +199,16 @@ func (p ProviderLimits) Window(slot providercontract.LimitWindowSlot) *LimitWind
 
 // HasWindows reports whether any limit window is present.
 func (p ProviderLimits) HasWindows() bool { return len(p.Windows) != 0 }
+
+// ForPane returns the snapshot as shown to a pane. Routed-only windows are
+// withheld from panes that do not draw on that account.
+func (p ProviderLimits) ForPane(routed bool) ProviderLimits {
+	if !p.RoutedOnly || routed {
+		return p
+	}
+	p.Windows = nil
+	return p
+}
 
 // Status derives the entry's health from the structured fields adapters set
 // (Action, StaleMinutes, windows); it never inspects Note. A required login
