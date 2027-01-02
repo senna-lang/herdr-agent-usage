@@ -184,7 +184,10 @@ func defaultCollectOptions(families map[string]bool, reportConfig *setup.PluginC
 				if !profile.Implicit {
 					authPath = filepath.Join(profile.Home, "auth.json")
 				}
-				pl := CollectGrokLimits(nowMs, CollectGrokLimitsOptions{AuthPath: authPath})
+				pl := CollectGrokLimits(nowMs, CollectGrokLimitsOptions{
+					AuthPath:         authPath,
+					FeedsRoutedPanes: profile.ID == grokFamily,
+				})
 				pl.ProviderID = profile.ID
 				pl.Label = profile.Label
 				return applyGrokProfileGrouping(pl, profile, multiGrok)

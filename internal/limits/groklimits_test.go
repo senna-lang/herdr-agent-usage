@@ -319,3 +319,140 @@ func TestCollectGrokLimits_RefusesAnotherAccountsObservation(t *testing.T) {
 		})
 	}
 }
+
+func TestParseGrokAuthJSON_CursorLogin(t *testing.T) {
+	const (
+		cursor  = `"cursor::session":{"key":"cursor-key"}`
+		xai     = `"https://auth.x.ai::abc":{"key":"xai-key"}`
+		legacy  = `"https://accounts.x.ai/sign-in":{"key":"legacy-key"}`
+		unknown = `"https://idp.example.com::abc":{"key":"sso-key"}`
+	)
+	for _, tc := range []struct {
+		name, raw, wantKey string
+		wantViaCursor      bool
+	}{
+		{"cursor alone", cursor, "cursor-key", true},
+		{"xAI wins over cursor", cursor + "," + xai, "xai-key", false},
+		{"older xAI login wins over cursor", cursor + "," + legacy, "legacy-key", false},
+		{"cursor wins over an unknown entry", unknown + "," + cursor, "cursor-key", true},
+		{"unknown entry is not cursor", unknown, "sso-key", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Repeated because Go randomizes map order.
+			for range 20 {
+				got := ParseGrokAuthJSON("{" + tc.raw + "}")
+				if got == nil || got.Key == nil || *got.Key != tc.wantKey || got.ViaCursor != tc.wantViaCursor {
+					t.Fatalf("got %+v, want key %q, ViaCursor %v", got, tc.wantKey, tc.wantViaCursor)
+				}
+			}
+		})
+	}
+}
+
+// Two Grok profiles can hold the same Cursor login. Only the row that routed
+// panes draw on (the family id) may borrow OMP's observed xAI account. The other
+// profile must keep its own Cursor explanation.
+func TestGrokProfiles_CursorLoginBorrowsOnlyForRoutedRow(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", filepath.Join(root, "plugin"))
+	t.Setenv("USAGEBAR_STATE_DIR", filepath.Join(root, "state"))
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+	const cursorAuth = `{"cursor::session":{"key":"made-up-cursor-token","auth_mode":"oidc"}}`
+	config := ""
+	for _, id := range []string{"grok", "grok-work"} {
+		home := filepath.Join(root, id)
+		writeFile(t, filepath.Join(home, "auth.json"), cursorAuth)
+		config += "[[grok.profiles]]\nid = \"" + id + "\"\ngrok_home = \"" + home + "\"\n\n"
+	}
+	writeFile(t, filepath.Join(root, "plugin", "config.toml"), config)
+	useAgentDB(t, grokObservationRows(grokAccountEmail, grokAccountID)...)
+
+	byID := map[string]ProviderLimits{}
+	for _, row := range CollectAllProviderLimits(nil, grokNowMs, DefaultCollectOptionsWithFamilies(map[string]bool{"grok": true})) {
+		byID[row.ProviderID] = row
+	}
+	family, ok := byID["grok"]
+	if !ok {
+		t.Fatalf("no row for the family id grok in %v", byID)
+	}
+	if !family.HasWindows() || !family.RoutedOnly {
+		t.Fatalf("family row: want routed-only observed windows, got windows %+v routedOnly %v", family.Windows, family.RoutedOnly)
+	}
+	work, ok := byID["grok-work"]
+	if !ok {
+		t.Fatalf("no row for grok-work in %v", byID)
+	}
+	if work.HasWindows() || work.RoutedOnly {
+		t.Fatalf("grok-work row borrowed another account's windows: %+v routedOnly %v", work.Windows, work.RoutedOnly)
+	}
+	if work.Note == nil || !containsStr(*work.Note, "Cursor") {
+		t.Fatalf("grok-work note %v, want the Cursor explanation", work.Note)
+	}
+}
+
+// A Cursor login holds a Cursor token. No xAI source may receive that token.
+// An xAI account observed by OMP is kept only as routed-only windows: OMP or Pi
+// panes routed from xai-oauth bill that account, while the Grok pane itself
+// must not show it.
+func TestCollectGrokLimits_CursorLoginReachesNoXAISource(t *testing.T) {
+	noXAISource := func(t *testing.T) CollectGrokLimitsOptions {
+		return CollectGrokLimitsOptions{
+			FetchPlanTier: func(string) *string {
+				t.Error("the Cursor token was sent to the grok.com subscription endpoint")
+				return nil
+			},
+			FetchWebBilling: func(string) *LimitWindow {
+				t.Error("the Cursor token was sent to the grok.com billing endpoint")
+				return nil
+			},
+			TryBillingRPC: func(int64, *string) *ProviderLimits {
+				t.Error("the xAI billing probe ran for a Cursor login")
+				return nil
+			},
+		}
+	}
+	writeCursorAuth := func(t *testing.T) string {
+		path := filepath.Join(t.TempDir(), "auth.json")
+		if err := os.WriteFile(path, []byte(`{"cursor::session":{"key":"made-up-cursor-token","auth_mode":"oidc","email":null}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("observed xAI windows are routed-only", func(t *testing.T) {
+		useAgentDB(t, grokObservationRows(grokAccountEmail, grokAccountID)...)
+		opts := noXAISource(t)
+		opts.AuthPath = writeCursorAuth(t)
+		opts.FeedsRoutedPanes = true
+		got := CollectGrokLimits(grokNowMs, opts)
+		if !got.HasWindows() || !got.RoutedOnly {
+			t.Fatalf("want routed-only observed windows, got windows %+v routedOnly %v", got.Windows, got.RoutedOnly)
+		}
+		if ids := []string{got.Windows[0].ID, got.Windows[1].ID}; ids[0] != "xai-oauth:credits:1w" || ids[1] != "xai-oauth:included:1mo" {
+			t.Fatalf("window ids %v, want the two observed xAI meters", ids)
+		}
+		if got.Note == nil || *got.Note != grokBorrowedNote || got.Action != "" {
+			t.Fatalf("note %v, action %q, want %q and no login prompt", got.Note, got.Action, grokBorrowedNote)
+		}
+		if own := got.ForPane(false); own.HasWindows() {
+			t.Fatalf("Grok pane showed observed windows: %+v", own.Windows)
+		}
+		if routed := got.ForPane(true); len(routed.Windows) != 2 {
+			t.Fatalf("routed pane lost observed windows: %+v", routed.Windows)
+		}
+	})
+
+	t.Run("no observation keeps the Cursor explanation", func(t *testing.T) {
+		useAgentDB(t)
+		opts := noXAISource(t)
+		opts.AuthPath = writeCursorAuth(t)
+		got := CollectGrokLimits(grokNowMs, opts)
+		if got.HasWindows() || got.RoutedOnly {
+			t.Fatalf("showed windows without an observation: %+v routedOnly %v", got.Windows, got.RoutedOnly)
+		}
+		if got.Note == nil || !containsStr(*got.Note, "Cursor") || got.Action != "" {
+			t.Fatalf("note %v, action %q, want a Cursor explanation and no login prompt", got.Note, got.Action)
+		}
+	})
+}
