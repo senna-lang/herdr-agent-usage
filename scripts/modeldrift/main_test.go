@@ -210,3 +210,25 @@ func TestRunCheckerFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestRunIssue154ModelsNoDrift(t *testing.T) {
+	const fixture = `{
+		"claude-haiku-5-5": {"litellm_provider": "anthropic", "max_input_tokens": 1000000},
+		"claude-mythos-5-1": {"litellm_provider": "anthropic", "max_input_tokens": 1000000},
+		"claude-mythos-5-2": {"litellm_provider": "anthropic", "max_input_tokens": 1000000}
+	}`
+	useTransport(t, serve(http.StatusOK, fixture))
+
+	var stdout, stderr bytes.Buffer
+	code := run("https://example.test/map.json", &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	const want = "No model-window drift: all tracked Anthropic models match LiteLLM.\n"
+	if stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", stdout.String(), want)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", stderr.String())
+	}
+}
