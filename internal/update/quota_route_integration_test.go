@@ -1,13 +1,17 @@
 package update
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/senna-lang/herdr-agent-usage/internal/limits"
+	_ "modernc.org/sqlite"
 )
 
 func TestRunUpdateForPane_QuotaRoutesOnlyToAllowedOwner(t *testing.T) {
@@ -98,6 +102,104 @@ func TestSidebarQuotaOptOut_MixedWindowSummary(t *testing.T) {
 					if _, clear := contextWithoutQuota(tokens); clear {
 						t.Errorf("independent context cleared: %v", tokens)
 					}
+				}
+			})
+		}
+	}
+}
+
+// writeRoutedXAIObservationDB writes OMP's agent.db with one xAI meter observed
+// a minute ago at 90% used, so the borrowed remaining figure is 10%.
+func writeRoutedXAIObservationDB(t *testing.T, path string, nowMs int64) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE usage_history (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		recorded_at INTEGER NOT NULL,
+		provider TEXT NOT NULL,
+		account_key TEXT NOT NULL,
+		email TEXT,
+		account_id TEXT,
+		limit_id TEXT NOT NULL,
+		label TEXT NOT NULL,
+		window_label TEXT,
+		used_fraction REAL,
+		status TEXT,
+		resets_at INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO usage_history
+		(recorded_at, provider, account_key, email, account_id, limit_id,
+		 label, window_label, used_fraction, status, resets_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		nowMs-60_000, "xai-oauth", "oauth|account:acct|email:xai@example.com", "xai@example.com", "acct",
+		"xai-oauth:credits:1w", "Grok", "", 0.9, "ok", nowMs+24*3_600_000); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Cursor-signed Grok login has no xAI token, so Grok's own meters stay empty.
+// OMP panes routed from xai-oauth still bill that xAI account, so they keep its
+// observed windows on both the event and periodic publish paths.
+func TestCursorLoginKeepsRoutedXAIQuota(t *testing.T) {
+	for _, agent := range []string{"omp", "grok"} {
+		for _, path := range []string{"event", "periodic"} {
+			t.Run(agent+"/"+path, func(t *testing.T) {
+				nowMs := time.Now().UnixMilli()
+				root := useSidebarQuotaConfig(t, "[ui]\nproviders = [\"grok\"]\n")
+				// Any xAI request or grok launch would fail here, not reach a network.
+				t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+				t.Setenv("HTTP_PROXY", "http://127.0.0.1:9")
+				t.Setenv("USAGEBAR_ENABLE_GROK_RPC", "")
+				grokHome := filepath.Join(root, "grok")
+				if err := os.MkdirAll(grokHome, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				const auth = `{"cursor::session":{"key":"made-up-cursor-token","auth_mode":"oidc"}}`
+				if err := os.WriteFile(filepath.Join(grokHome, "auth.json"), []byte(auth), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("GROK_HOME", grokHome)
+				dbPath := filepath.Join(root, "agent.db")
+				writeRoutedXAIObservationDB(t, dbPath, nowMs)
+				t.Setenv("USAGEBAR_OMP_AGENT_DB", dbPath)
+				session := filepath.Join(root, "routed.jsonl")
+				const transcript = `{"type":"message","message":{"role":"assistant","provider":"xai-oauth","model":"grok-4","usage":{"totalTokens":100}}}`
+				if err := os.WriteFile(session, []byte(transcript+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				sessionRef := fmt.Sprintf(`"agent_session":{"kind":"path","value":%q}`, session)
+				log := useQuotaHerdr(t,
+					root,
+					fmt.Sprintf(`{"result":{"panes":[{"pane_id":"p1","agent":%q,%s}]}}`, agent, sessionRef),
+					fmt.Sprintf(`{"result":{"pane":{"agent":%q,"agent_status":"working",%s}}}`, agent, sessionRef),
+				)
+
+				if path == "event" {
+					RunUpdateForPane("p1", false)
+				} else {
+					rows := limits.CollectAllProviderLimits(nil, nowMs, limits.DefaultCollectOptionsWithFamilies(map[string]bool{"grok": true}))
+					PublishCollectedLimits(rows, nowMs)
+				}
+
+				// A pane that writes nothing leaves no log behind.
+				data, err := os.ReadFile(log)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				metadata := string(data)
+				if agent == "omp" {
+					if !strings.Contains(metadata, "--token limit=7d 10%\n") {
+						t.Errorf("routed pane lost the observed xAI quota: %q", metadata)
+					}
+					return
+				}
+				if strings.Contains(metadata, "--token limit") {
+					t.Errorf("Grok pane showed routed xAI quota: %q", metadata)
 				}
 			})
 		}
